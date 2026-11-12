@@ -148,6 +148,11 @@ Order matters: steps P → F → H. Every step is reversible (§5.5). Nothing he
 | P2 | HA › Settings › Devices & services: is **MQTT** listed and not in error? | MQTT present and connected to the hub broker. If absent: *Add integration › MQTT*, broker `<BROKER_HOST>`, port 1883, HA's own broker login. Then re-check |
 | P3 | On the broker, create an account for Frigate (`<MQTT_USER>`/`<MQTT_PASSWORD>`) with publish/subscribe on `frigate/#`. Skip if the broker allows anonymous clients, and then omit `user`/`password` in F2 | account exists. [UNVERIFIED: broker product and ACL syntax unknown to this spec] |
 | P4 | HA › Settings › Devices & services: is an **EZVIZ** or **Generic camera** entry already present for these cameras? | Note it for H6 |
+| P5 | Fix the value of `<FRIGATE_HOST>`: a **DHCP-reserved IP** for the laptop, or a LAN hostname the hub resolves. *(Builder check; my call.)* | the same value opens `https://<FRIGATE_HOST>:8971` on the phone. It feeds both the integration URL and, through it, the RTSP URL (§2.4), so a later address change silently breaks live view |
+| P6 | Note W-16's outcome for :8554: open without login, login (have `<RTSP_USER>`/`<RTSP_PASSWORD>` ready), or loopback-only. If loopback-only, **stop and raise it**, because HA live video cannot work (§4, R6) | outcome known before H3 |
+| P7 | Reachability from the laptop (Joachim at the laptop terminal): `nc -zv <BROKER_HOST> 1883` | `succeeded`. If it fails, F4 will fail silently (§2.3); fix the network first |
+
+**Broker notes for P3** *(builder check)*. The hub's HA is the `home-assistant-snap` (HA OS's Mosquitto add-on does not apply), and the broker answering on 1883 is presumably the `nanomq` snap from the sibling repo. [UNVERIFIED: hub not inspected.] So P3 is done in the broker's own config at the hub, not from the phone. **If the broker uses ACLs,** HA's existing broker account also needs subscribe on `frigate/#` and publish on `frigate/+/+/set` (switches, numbers, camera on/off). Without that, H7 fails with no visible error.
 
 ### 5.2 Frigate side (laptop; Frigate UI `https://<FRIGATE_HOST>:8971`, admin login)
 
@@ -175,24 +180,28 @@ If F4 fails: an auth ERROR in F3 means fix P3/F2 credentials. Silence in F3 mean
 
 | # | Do | Verify |
 |---|---|---|
-| H1 | Install **Frigate** (v5.15.6 or newer): Settings › Marketplace (HA ≥ 2026.11) or HACS › Integrations › search "Frigate" › Install. Restart HA if prompted. [UNVERIFIED: listing in the 2026.11 Marketplace catalogue, expected since it was in the HACS default list] | "Frigate" appears under *Add integration* |
+| H1 | Install **Frigate** (v5.15.6 or newer): Settings › Marketplace (HA ≥ 2026.11) or HACS › Integrations › search "Frigate" › Install. Restart HA if prompted. [UNVERIFIED: listing in the 2026.11 Marketplace catalogue, expected since it was in the HACS default list.] **If HA < 2026.11 and HACS is not installed, stop here.** Installing HACS on the snap is its own task (the snap's README points to a companion HACS snap), and this runbook does not cover it | "Frigate" appears under *Add integration* |
 | H2 | Settings › Devices & services › *Add integration* › **Frigate**: URL `https://<FRIGATE_HOST>:8971`, **Validate SSL: off**, username `<HA_FRIGATE_USER>`, password `<HA_FRIGATE_PASSWORD>` (D1, D5) | the flow finishes without `cannot_connect`. A `cannot_connect` with validate SSL on is the expected failure of option (a′) |
 | H3 | Frigate entry › *Configure* (options): **Enable WebRTC: off** (D6); **RTSP URL template:** empty, or the D7 template if W-16 added a restream login; **Notification proxy: off** (D8); media browser: on | options saved; the integration reloads |
 | H4 | Settings › Devices: the Frigate server device plus **2** camera devices | exactly 2 camera devices from Frigate |
-| H5 | Open `camera.<cam>` for each camera | live video plays on the phone. Then walk in front: `binary_sensor.<cam>_<obj>_occupancy` → on, `image.<cam>_<obj>` updates, `sensor.<cam>_<obj>_count` ≥ 1 |
-| H6 | If P4 found an EZVIZ entry: keep it only if its controls are wanted (Q3), and **disable its camera entities** (Settings › Entities › select › Disable). Remove any *Generic camera* entries for these cameras | only Frigate's `camera.` entities remain enabled for the two cameras |
+| H5 | Open `camera.<cam>` for each camera | live video plays on the phone. Then walk in front: `binary_sensor.<cam>_<obj>_occupancy` → on, `image.<cam>_<obj>` updates, `sensor.<cam>_<obj>_count` ≥ 1. **If the still picture updates but live video stays black, that is the codec, not the setup** (see H5 note): it is not a rollback trigger. Try another browser/device and record the result |
+| H6 | If P4 found an EZVIZ entry: keep it only if its controls are wanted (Q3), and **disable its camera entities** (Settings › Entities › select › Disable). For *Generic camera* entries of these cameras, **disable** their entities too. Do not delete them, because deleting cannot be undone without their RTSP URL *(builder check; my call)* | only Frigate's `camera.` entities remain enabled for the two cameras |
 | H7 | Toggle `switch.<cam>_detect` off, then on | Frigate UI shows detect toggled for that camera, which proves the MQTT command path |
+
+**H5 note — the stream HA gets is H265 + AAC.** For both cameras, the first `live.streams` entry (the one HA pulls, §2.4) is a single direct camera source, with no `ffmpeg:` transcode, no `#video=h264` and no `#audio=opus`. [VERIFIED: loopback `/config` probe, counts only.] So HA receives the cameras' native H265 video and AAC audio. Whether a phone browser plays H265 in HA's player (WebRTC through HA's go2rtc, or HLS) depends on the browser and the hardware decoder. Expect **no live audio** over WebRTC, because WebRTC carries Opus and not AAC. [UNVERIFIED: HA's player behaviour was not exercised.] If H265 does not play, the remedy is a follow-up for Frigate's config: point HA at an H264 stream via the D7 template (a go2rtc `ffmpeg:…#video=h264#audio=opus` stream) or reorder `live.streams`. It is out of scope here.
 
 ### 5.4 Not to do
 Do not use :5000. Do not enable "Enable WebRTC". Do not share HA *Download diagnostics* for the Frigate integration without redacting go2rtc stream URLs (R4). Do not add the cameras again through Generic camera.
 
-### 5.5 Rollback (any order; each step stands alone)
+### 5.5 Rollback (run in this order; any prefix leaves a consistent state)
+
+Order matters *(builder check)*. RB2 must come before RB3, or Frigate republishes the retained topics on its next reconnect. RB2 must also come before RB5, or Frigate loops on auth errors.
 
 | # | Undo |
 |---|---|
 | RB1 | HA › Devices & services › Frigate › ⋮ › *Delete*. Then Marketplace/HACS › Frigate › *Remove*. Restart HA. This removes all Frigate devices and entities |
 | RB2 | Frigate Config editor: set `mqtt: enabled: false` (or restore the one-line block) › Save & Restart |
-| RB3 | Clear retained topics on the broker: every `frigate/#` topic, **including retained snapshot JPEGs** `frigate/<cam>/<obj>/snapshot`. Use any MQTT client's "delete retained" (for example MQTT Explorer), or publish an empty retained payload to each topic |
+| RB3 | Clear retained topics on the broker: every `frigate/#` topic, **including retained snapshot JPEGs** `frigate/<cam>/<obj>/snapshot`. From the phone: HA › MQTT › *Configure* › listen to `frigate/#` to list them, then *Publish a packet* with an empty payload and **retain on**, one topic at a time. From the laptop: MQTT Explorer's "delete retained". [UNVERIFIED: whether HA's publish form exposes a retain toggle in the hub's HA version; if not, use the laptop route] |
 | RB4 | Frigate UI › Users: delete `<HA_FRIGATE_USER>` |
 | RB5 | Broker: delete `<MQTT_USER>` |
 | RB6 | If an EZVIZ entry's camera entities were disabled in H6, re-enable them |
@@ -224,6 +233,7 @@ Do not use :5000. Do not enable "Enable WebRTC". Do not share HA *Download diagn
 - **R7 — No certificate pinning.** With validate SSL off, HA would accept any certificate, including an attacker's (D1). The integration has no pinning option.
 - **R8 — Self-signed cert expiry (365 d, no auto-renew).** It does not affect HA while validation is off. It would hard-fail under D2 if a trusted cert lapses.
 - **R9 — Notification proxy** (if later enabled): unauthenticated access to event media, by event id, while not expired (D8).
+- **R11 — H265 live view in HA** may not play on every phone browser, and live audio (AAC) likely does not carry over WebRTC (H5 note). Detections, images and switches are unaffected.
 - **R10 — MQTT path never exercised in this snap** (§2.2). F3/F4 is the first runtime observation. An AppArmor denial is not expected, because `network` covers inet stream sockets, but it is unproven.
 
 ## 8. Out of scope
@@ -235,6 +245,8 @@ Changing the go2rtc restream (:8554) login or bind (that is **W-16**). Any snap 
 - Upstream sources were read at the pinned refs given in §2 (integration v5.15.6, HA core 2026.11.1, go2rtc v1.9.13 plus master `990f4de`, Frigate from the installed snap rev 5). They were cloned into a scratch directory, not into the repo.
 - Probes against production were loopback-only and read-only: `GET 127.0.0.1:5001/{version,config}` with the admin headers (counts and booleans printed only), `ss -ltn`, and `stat` on config paths. One extra read-only loopback `GET 127.0.0.1:1984/api` printed go2rtc's version field. That is outside the brief's listed probes and is noted here for transparency; the same version is pinned in `snap/snapcraft.yaml:319`.
 - No request went to HA, the broker, the hub or the cameras.
+
+- **Builder check** (fresh subagent, cold read of the runbook) raised 7 points. All were folded in as the builder's own calls, none needed Joachim. Broker identity and ACLs: P3 notes. W-16 state: P6. H265 playback: H5 note, backed by a new probe. Marketplace/HACS: H1 stop condition. Generic camera entries: disable, not delete (H6). Rollback order: §5.5. `<FRIGATE_HOST>` stability: P5. The questions for Joachim (§10) did not change.
 
 ## 10. Open questions for Joachim (asked in the item's Q&A)
 
