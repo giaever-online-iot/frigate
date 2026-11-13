@@ -1,13 +1,13 @@
 # W-18 Design Spec: lock down the hub (host firewall + logins on its MQTT broker)
 
 **Date:** 2026-11-13 · **Branch:** `spec/hub-broker-lockdown` (from `origin/main` at `a39bfb0`)
-**Status:** draft for Joachim's review. Nothing in the runbook is applied to the hub without his direct go.
+**Status:** draft for Joachim's review, **revision 2** (firewall half rebuilt on the Canonical `ufw` snap that Joachim installed on the hub, §3.7; the own-script design stays as the documented fallback). Nothing in the runbook is applied to the hub without his direct go.
 
-**Classification: bounded.** This is an operator change on one device: one root-owned shell script, one systemd unit, and edits to three NanoMQ config files. There is no snap code, no build and no new daemon in any of our snaps, and none of the other projects' snaps changes. It is not a spike, because every mechanism used is standard, documented iptables/systemd/NanoMQ behaviour, cited below. It is not architectural, because nothing in how the hub's services are put together changes. What stays open is policy (the holes list, §6) and the runtime checks (§8).
+**Classification: bounded.** This is an operator change on one device: `ufw` rules and two `ufw` defaults in the already installed `ufw` snap, one small root-owned guard script with one boot-guard unit (the lock-out safety net), and edits to three NanoMQ config files. There is no snap code, no build and no new daemon in any of our snaps, and none of the other projects' snaps changes. It is not a spike, because every mechanism used is standard, documented ufw/iptables/systemd/NanoMQ behaviour, cited below, and the ufw snap's own code was read at the hub's revision. It is not architectural, because nothing in how the hub's services are put together changes. What stays open is policy (the holes list, §6) and the runtime checks (§8).
 
 **Scope.** (A) a host firewall on the hub: default drop inbound, with a short list of holes, which survives reboots and snap refreshes and can never lock out SSH. (B) logins and per-application ACLs on the hub's NanoMQ broker. (C) an inventory of what actually talks to the hub before anything is closed. (D) the operator runbook with a rollback for every step. An optional laptop-side UFW section is included (§11).
 
-**Placeholders** (the repo is public, so no real addresses, names or secrets appear anywhere): `<HUB_HOST>` (the hub as the LAN reaches it), `<FRIGATE_HOST>` (the laptop test bench running the Frigate snap), `<LAN_CIDR>` (the home LAN, IPv4 CIDR), `<LAN6_CIDR>` (the LAN's IPv6 prefix, only if it has one), `<HUB_SSH>` (Joachim's SSH target for the hub), `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>`, `<MQTT_USER_PROBE>`, and the matching `<…_PASSWORD>` names. A password is only ever typed at the hub by Joachim.
+**Placeholders** (the repo is public, so no real addresses, names or secrets appear anywhere): `<HUB_HOST>` (the hub as the LAN reaches it), `<FRIGATE_HOST>` (the laptop test bench running the Frigate snap), `<LAN_CIDR_1>` (the hub's own IPv4 network), `<LAN_CIDR_2>` (the routed home network the laptop and phones use on Wi-Fi; `<LAN_CIDR_3>`… if P1f finds more). *Revision 2:* the home LAN is **not one network** (H14). Wherever the text says `<LAN_CIDR>`, it means **each** of `<LAN_CIDR_1>`, `<LAN_CIDR_2>`, …, one rule per network. `<LAN6_CIDR>` (the LAN's IPv6 prefix, only if it has one), `<HUB_SSH>` (Joachim's SSH target for the hub), `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>`, `<MQTT_USER_PROBE>`, and the matching `<…_PASSWORD>` names. A password is only ever typed at the hub by Joachim.
 
 **Evidence tags.** **[VERIFIED: how]** means checked in this session or in the orchestrator's read-only hub session, and says which. **[RESEARCHED: source + version]** means read in upstream source or docs at the stated version. **[UNVERIFIED]** means not checked, with the reason. I had no access to the hub. Every hub fact below comes from the W-18 card or from the orchestrator's messages, and each one is labelled that way.
 
@@ -22,7 +22,7 @@
 **Exit.**
 1. From another LAN machine, only the ports the holes table keeps open (§6) answer. Everything else times out. (V4)
 2. SSH survives: a new SSH session works after apply and after a reboot. (V3, V6)
-3. Docker's iptables chains are unchanged by the apply. (V5)
+3. Docker's iptables chains are unchanged by the apply, and the forward policy is what it was. (V5)
 4. The broker refuses anonymous clients and wrong passwords, and a client cannot subscribe outside its ACL. (V7–V9)
 5. The phones, the wall kiosk and the Cloudflare tunnel still reach HA. (V10)
 
@@ -33,7 +33,7 @@
 | # | Fact | Tag |
 |---|---|---|
 | H1 | Ubuntu Core. Snaps: home-assistant (HA in a Docker container, via the docker snap), nanomq 0.23.1 (candidate), node-red, zwave-js-ui, charmed-cloudflared, ubuntu-frame + wpe-webkit (kiosk), go-core, docker | [VERIFIED by orchestrator, read-only, 2026-11-13 ~01:40] |
-| H2 | No UFW (Core has no apt). An empty `/etc/ufw` exists. **`iptables -V` and `ip6tables -V` print `v1.8.11 (nf_tables)`**: `/usr/sbin/iptables` is `iptables-nft`. The legacy binaries (`iptables-legacy*`, `xtables-legacy-multi`) also exist. The kernel has **both** `nf_tables`/`nft_compat` and `ip_tables`/`iptable_filter`/`ip6table_filter` loaded. There is no `nft` binary. The modules `xt_LOG`, `xt_limit`, `nft_log`, `nft_limit`, `xt_conntrack`, `xt_multiport` and the matching `libxt_*` extension files exist, so the LOG, limit and conntrack rules in §7.2 will build. **Which backend holds Docker's chains, and whether any rules are active now, is unknown** (reading them needs root; P1c). *(Corrected in review: the brief first said "legacy".)* | [VERIFIED by orchestrator, read-only, 2026-11-13 ~02:05] / rules and Docker's backend [UNVERIFIED; orchestrator's guess: the docker snap's own iptables is legacy] |
+| H2 | No UFW from apt (Core has no apt); *revision 2: the ufw **snap** is now installed, H11*. An empty `/etc/ufw` exists. **`iptables -V` and `ip6tables -V` print `v1.8.11 (nf_tables)`**: `/usr/sbin/iptables` is `iptables-nft`. The legacy binaries (`iptables-legacy*`, `xtables-legacy-multi`) also exist. The kernel has **both** `nf_tables`/`nft_compat` and `ip_tables`/`iptable_filter`/`ip6table_filter` loaded. There is no `nft` binary. The modules `xt_LOG`, `xt_limit`, `nft_log`, `nft_limit`, `xt_conntrack`, `xt_multiport` and the matching `libxt_*` extension files exist, so the LOG, limit and conntrack rules in §7.2 will build. **Which backend holds Docker's chains, and whether any rules are active now, is unknown** (reading them needs root; P1c). *(Corrected in review: the brief first said "legacy".)* | [VERIFIED by orchestrator, read-only, 2026-11-13 ~02:05] / rules and Docker's backend [UNVERIFIED; orchestrator's guess: the docker snap's own iptables is legacy] |
 | H3 | TCP listeners on all interfaces: 22 (also IPv6), 1880, 1883, 3000, 8083, 8091, 8123 (also IPv6), 18555. Loopback only: 18554, 39000, DNS stub. **Nothing on 443.** UDP: 1900, 5353 and two unidentified high ports | [VERIFIED by orchestrator, `ss` without `-p`, so no owners] |
 | H4 | NanoMQ config `/var/snap/nanomq/current/nanomq.conf`: `allow_anonymous = true`, `no_match = allow`, password and ACL includes commented out, no TLS. Both include files are NanoMQ's stock examples and neither is referenced. The data dir is world-readable (files 0644) | [VERIFIED by orchestrator] |
 | H5 | No client connected to the broker at one snapshot (01:36). The HA team knows of no MQTT client on the hub broker (nanomq was installed in Sept 2026). The NanoMQ REST API (8081) is not listening | [VERIFIED by orchestrator] / HA team's records [UNVERIFIED] |
@@ -42,6 +42,10 @@
 | H8 | 18554 (loopback) and 18555 (all interfaces) belong to HA's built-in go2rtc | [RESEARCHED: home-assistant/core `dev`, `homeassistant/components/go2rtc/server.py:53,56`: `rtsp: listen: "127.0.0.1:18554"`, `webrtc: listen: ":18555/tcp"`]. That this is the owning process on the hub is [UNVERIFIED: needs `sudo ss -ltnp`] |
 | H9 | 3000 is probably zwave-js-ui's Z-Wave JS websocket server, which HA's `zwave_js` integration uses | [UNVERIFIED: owner needs root] |
 | H10 | The HA project may later run add-ons, possibly a Mosquitto broker, on a Docker bridge `ha-addons`. Ports are published to **127.0.0.1 by default**, and a LAN-wide publish (`0.0.0.0:1883:1883`) is an explicit opt-in | [VERIFIED: read `home-assistant/docs/superpowers/specs/2026-07-09-addons-phase3-design.md` decisions 1–2]. Not deployed today [orchestrator] |
+| H11 | *(revision 2)* Joachim installed the Canonical `ufw` snap on the hub (2026-11-13, 17:16 UTC): revision 658, version 0.36.2, from `latest/candidate`. Its `firewall-control` plug is connected. The service `ufw.srv` is enabled but inactive. At first, ufw itself was not enabled and had no rules. **Later the same evening, Joachim enabled ufw** with allow rules only for the hub's own network `<LAN_CIDR_1>`: 8123/tcp, 5353/udp and 1900/udp (H14). The SSH user has passwordless sudo. Whether those rules include 22/tcp, and which routed default is in force, is not stated [UNVERIFIED; P1g reads both] | [VERIFIED by orchestrator, read-only, 2026-11-13] |
+| H14 | *(revision 2)* **The home LAN is at least two IPv4 networks.** The hub is on one network (`<LAN_CIDR_1>`). Joachim's laptop is on another (`<LAN_CIDR_2>`, Wi-Fi, routed via the router). With ufw on and rules for `<LAN_CIDR_1>` only, 8123 **timed out from the laptop** until a rule for its network was added. That also shows the router forwards between them **without NAT**: the hub sees the laptop's own address | [VERIFIED by orchestrator, 2026-11-13]. "No NAT" is my inference from the timeout [UNVERIFIED directly] |
+| H12 | *(revision 2)* What rev 658 contains. Its `snap.yaml` declares **no `base`**, so it runs on `core` (Ubuntu 16.04). It bundles its own **iptables 1.6.0** (`sbin/iptables` → `xtables-multi`, manifest `iptables=1.6.0-2ubuntu3`), which only speaks the **legacy** `ip_tables` backend. Its wrappers put `$SNAP/sbin` first on `PATH`, and `ufw-init-functions` sets `PATH=/sbin:/bin:/usr/sbin:/usr/bin`, which inside the snap is also the 16.04 base. **So ufw's rules land in the legacy tables, not in the nf_tables view that the hub's `iptables` command shows (H2).** On arm64, `latest/stable` and `latest/candidate` are both rev 658. `latest/edge` is rev 735, 0.37+git, built on `core20` | [VERIFIED: downloaded rev 658 with `UBUNTU_STORE_ARCH=arm64 snap download ufw --channel=latest/candidate` (assertion says `snap-revision: 658`), unpacked it with `unsquashfs` and read `meta/snap.yaml`, `snap/snapcraft.yaml`, `snap/manifest.yaml`, the wrappers, `bin/srv`, `lib/ufw/ufw-init*`, the shipped `etc/` and the Python package; channel map from the store API, `architecture=arm64`, 2026-11-13]. That the hub's file is byte-identical is [UNVERIFIED: same revision number and architecture] |
+| H13 | *(revision 2)* Owner answers. The HA orchestrator says: **8123 stays open to the LAN**; **8091, 1880 and 3000 need only loopback**; **18555 and 18554 are HA's go2rtc**. NanoMQ: **no client on 1883/8083** across a 9-hour overnight sample. The orchestrator's sampler saw **one always-on remote client on 8123** (the wall kiosk or similar). Frigate will sit on the hub, so its `:5000` stays loopback-only | [relayed by the orchestrator, 2026-11-13: HA orchestrator's answer and the orchestrator's own §7.1 sample; I did not see the raw samples] |
 
 **Owners.** Other projects own these services. The runbook therefore makes asking each owner a step before anything of theirs is closed (P2). §6 names the owner of each port.
 
@@ -55,19 +59,21 @@
 - **So a plain systemd unit in `/etc/systemd/system/` plus a script in `/root/hub-fw/` survives reboots.** Snap refreshes do not touch either path. A base (`core26`) refresh replaces only the read-only image [RESEARCHED: same files; the writable data lives in `/writable/system-data`].
 - **Own snap with `firewall-control`.** The interface is `deny-auto-connection: true` [RESEARCHED: canonical/snapd master `interfaces/builtin/firewall_control.go:24-30`]. Outside the store, that means installing with `--dangerous` (no refreshes, no signature) or uploading a private snap, then `snap connect` by hand. It adds a package, a build and a store identity, only to run the same iptables commands. Rejected (§4).
 - **Gadget or cloud-init.** The gadget would mean rebuilding the device image. cloud-init on Core runs at first boot, and whether it is even enabled on this hub is [UNVERIFIED]. Rejected.
-- **iptables-persistent / netfilter-persistent** are Debian packages, and Core has no apt. Their unit's ordering pattern (`DefaultDependencies=no`, `Before=network-pre.target`) is the model for ours [RESEARCHED: Debian `netfilter-persistent.service`].
+- **iptables-persistent / netfilter-persistent** are Debian packages, and Core has no apt. Their unit's ordering pattern (`DefaultDependencies=no`, `Before=network-pre.target`) is the model for the fallback unit [RESEARCHED: Debian `netfilter-persistent.service`].
+- **The Canonical `ufw` snap** *(revision 2)*. Joachim has installed it (H11), and it is now the preferred mechanism (D2). §3.7 answers how it persists, which backend it uses and how it sits next to Docker. The own-script design (§7.2, §7.3, §8.4) stays as the fallback.
 
 ### 3.2 Coexistence with Docker and snapd
 
 - Docker creates `DOCKER-USER`, `DOCKER-FORWARD`, `DOCKER`, `DOCKER-BRIDGE`, `DOCKER-INTERNAL`, `DOCKER-CT` and `DOCKER-INGRESS` in `filter`, and `DOCKER` in `nat`. It also adds a drop rule in `raw PREROUTING` for routed access to container addresses. Docker adds **no rules for host networking** [RESEARCHED: docs.docker.com/engine/network/firewall-iptables and /packet-filtering-firewalls, fetched 2026-11-13]. Neither page mentions Docker writing to `INPUT`.
 - **Published ports bypass `INPUT`.** Published container traffic is DNAT'ed in `nat PREROUTING` and goes through `FORWARD`, "before it reaches the INPUT and OUTPUT chains" [RESEARCHED: same]. The place to filter it is `DOCKER-USER`, matching on `--ctorigdstport` [RESEARCHED: same].
 - **Consequence for this hub.** HA uses host networking (H6), so 8123 and 18555 traffic **does** pass through `INPUT` and our chain filters it. A bridge-published LAN port would not be filtered. P1 lists `nat DOCKER` DNAT rules to show whether one exists today. HA project add-ons are loopback-published by default (H10), and those are unreachable from the LAN anyway.
-- **Design rule (D3).** The firewall owns one chain per family (`HUB-INPUT`) and one jump at the top of `INPUT`. It never flushes `INPUT`, never changes a chain policy, and never touches any `DOCKER*` chain, `FORWARD`, `nat` or `raw`. Restarting Docker therefore cannot undo it, and turning it off cannot break Docker.
+- **Design rule (D3).** With the ufw snap (preferred): ufw owns only its `ufw-*`/`ufw6-*` chains plus their jumps in the **legacy** `INPUT`/`OUTPUT`/`FORWARD`, and the legacy built-in policies. It never touches `nat`, `mangle` or `raw` (`MANAGE_BUILTINS=no`), and never any `DOCKER*` chain (§3.7). Fallback (own script): one chain per family (`HUB-INPUT`) and one jump at the top of `INPUT`; it never flushes `INPUT`, never changes a chain policy, and never touches any `DOCKER*` chain, `FORWARD`, `nat` or `raw`. Either way, restarting Docker cannot undo the rules, and turning the firewall off cannot break Docker.
 - **snapd** adds no iptables rules of its own that I know of [UNVERIFIED: P1c's saves show the baseline].
 - **Backend (corrected in review).** The hub's `iptables` front end is nf_tables, and the legacy `ip_tables` tables are loaded too (H2). Docker may write to either one; the docker snap may ship its own (legacy) iptables [UNVERIFIED].
-  - **The design does not depend on the backend.** Our chain and jump live wherever the front end `iptables`/`ip6tables` puts them (nf_tables). Every command in §7.2, the revert timer included, uses only that front end. We never touch Docker's chains, so it does not matter which backend holds them.
+  - **Fallback design: does not depend on the backend.** Its chain and jump live wherever the front end `iptables`/`ip6tables` puts them (nf_tables). Every command in §7.2, the revert timer included, uses only that front end. It never touches Docker's chains, so it does not matter which backend holds them.
+  - **ufw design: always legacy** (H12), whatever the front end is. It does not touch Docker's chains either, but **its forward policy does interact with Docker** (§3.7, D16).
   - **Mixed backends: both are evaluated.** The nf_tables and legacy `INPUT` hooks each see every packet, and a DROP in either one drops it. An ACCEPT in one does **not** override a DROP in the other [RESEARCHED: netfilter hook semantics; both tables register on the same hook]. So our nf_tables DROP applies whatever a legacy INPUT says, and a legacy INPUT DROP rule (if one exists) would still drop traffic our chain accepts. P1c therefore lists `INPUT` rules in **both** views, and stops if there are any.
-  - Conntrack is shared between them, so our `ESTABLISHED,RELATED` sees every connection.
+  - Conntrack is shared between them, so an `ESTABLISHED,RELATED` accept in either backend sees every connection.
   - P1c records both views, and V5 compares both views before and after.
 
 ### 3.3 IPv6
@@ -77,6 +83,11 @@ SSH and HA listen on IPv6 (H3). `ip6tables` gets the same chain. **ICMPv6 must b
 ### 3.4 Discovery traffic (mDNS 5353, SSDP 1900)
 
 HA's zeroconf and SSDP discovery send multicast queries. The answers come back as multicast (mDNS, to 224.0.0.251:5353 / ff02::fb) or as unicast from the device's port 1900 (SSDP). Conntrack does not link those answers to the query, because the original destination was a multicast group. A default-drop chain therefore **silently breaks HA discovery** (new devices stop showing up as "Discovered") and HA's own mDNS announcement, which the companion app uses to find HA, unless 5353 and 1900 are allowed from the LAN. [UNVERIFIED: reasoning from conntrack semantics; not tested on this hub.] Q2 asks him to choose. The recommendation is to keep both open to the LAN.
+
+*(Revision 2, H14.)* **Discovery is only needed for the hub's own network, `<LAN_CIDR_1>`.**
+- mDNS (`224.0.0.251`, `ff02::fb`) is link-local multicast, which routers do not forward [RESEARCHED: RFC 6762 §11, with source-address check on received packets; RFC 5771, 224.0.0.0/24 not forwarded].
+- SSDP's `239.255.255.250` crosses a router only if it does multicast routing, or if a relay or mDNS reflector runs there [RESEARCHED: UPnP Device Architecture 2.0 §1.1, multicast TTL default 2]. Whether this router does that is [UNVERIFIED]. Without it, nothing on `<LAN_CIDR_2>` discovers or is discovered by the hub, so the discovery rules go on `<LAN_CIDR_1>` only.
+- The TCP holes (8123, 8971, 18555) are needed **from every network** people use.
 
 ### 3.5 NanoMQ 0.23.1: logins and ACLs (read in upstream source)
 
@@ -97,8 +108,65 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 ### 3.6 Exact Frigate and HA topics (from W-15, `spec/home-assistant-hookup` at `7b65909`)
 
 - Frigate: prefix `frigate`, client id `frigate`. It publishes `frigate/available` (retained, last will `offline`), `frigate/<cam>/…` state, `frigate/<cam>/<obj>/snapshot` (retained JPEG), events, reviews and stats, and it **subscribes `frigate/#`**. So the account needs pubsub on `frigate/#` (W-15 §2.3) [VERIFIED by W-15: Frigate source read].
-- HA's Frigate integration subscribes `frigate/#` and publishes on `frigate/+/+/set` (switches, numbers, camera on/off) (W-15 P3 notes). HA's own MQTT integration uses the discovery prefix `homeassistant/#`, including `homeassistant/status` for birth and will [RESEARCHED: HA MQTT docs, default discovery prefix]. Any other HA MQTT topics are [UNVERIFIED: none known, H5].
+- Frigate's account needs subscribe on `frigate/#` **only for its own prefix**: it reads the `…/set` and `…/ptz` commands that HA publishes there. Nothing outside `frigate/` [W-15 rev 2 at `ec6b271`, relayed by the orchestrator].
+- HA's Frigate integration subscribes `frigate/#` and publishes on `frigate/+/+/set` (switches, numbers, camera on/off) (W-15 P3 notes). *(Revision 2)* At v5.15.6 it also publishes **`frigate/profile/set`** (`select.py:62`) and **`frigate/<cam>/ptz`** (`camera.py:469`) [W-15 rev 2 at `ec6b271`: a grep of `async_publish`, relayed by the orchestrator; I did not re-read the integration]. HA's own MQTT integration uses the discovery prefix `homeassistant/#`, including `homeassistant/status` for birth and will [RESEARCHED: HA MQTT docs, default discovery prefix]. Any other HA MQTT topics are [UNVERIFIED: none known, H5].
 - In the target state, Frigate's `mqtt.host` is `127.0.0.1` (W-15 F2 with `<BROKER_HOST>` = `127.0.0.1`).
+
+### 3.7 The ufw snap, rev 658 (revision 2)
+
+Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file named], unless it is tagged otherwise. I did not run the snap's code: a dry run on the laptop was refused by the session's permission check, so the command syntax in §7.5 is checked against ufw's parser source, not executed.
+
+**(1) Persistence.**
+- **Where the config lives.** In `$SNAP_DATA/etc` = `/var/snap/ufw/current/etc/`, not `/etc/ufw`. That covers `default/ufw` (the policies), `ufw/ufw.conf` (`ENABLED`, `LOGLEVEL`), `ufw/user.rules` and `ufw/user6.rules` (the rules added by `ufw allow`), the before/after rules and `ufw/sysctl.conf`. The CLI wrapper runs ufw with `--rootdir=$SNAP --datadir=$SNAP_DATA` (`bin/cli`). On first run, `bin/srv` copies `$SNAP/etc` into `$SNAP_DATA` and sets `chmod 640` on the rules files.
+- **What `ufw.srv` is.** A `oneshot` daemon with no stop command. snapd therefore writes a unit with `Type=oneshot` and **no** `RemainAfterExit`, ordered `After=snap-ufw-<rev>.mount network.target snapd.apparmor.service` with `Wants=network.target` [RESEARCHED: canonical/snapd master `wrappers/internal/service_unit_gen.go` (template lines 135–191; `remain` set only with a stop command, 245–252; `After` assembly, 330–360) and `systemd/systemd.go:550`, `PrerequisiteTarget = "network.target"`]. "Enabled but inactive" (H11) is therefore its normal state after it has run.
+- **At boot.** `bin/srv` runs `ufw-init start`, which loads the rules **only if `ENABLED=yes`** in `ufw.conf`, and otherwise prints `Skip starting firewall: ufw (not enabled)` (`lib/ufw/ufw-init-functions`, `ufw_start`). `ufw enable` writes `ENABLED=yes` and starts the firewall; `ufw disable` writes `ENABLED=no` and stops it (`ufw/frontend.py`, `set_enabled`). **So `ufw enable` is persistent the moment it runs**, unlike the fallback, which persists only after confirm. D8 compensates with a boot guard.
+- **Boot timing.** Because the unit is ordered after `network.target`, the hub is unfiltered for a few seconds after the network comes up at each boot, which is how it is all the time today. The fallback unit closes that window (`Before=network-pre.target`). R15.
+- **Snap refresh of ufw.** snapd copies `$SNAP_DATA` into the new revision (mechanism in §3.5), so rules, policies and `ENABLED` carry over. The service has no stop command, so stopping it for the refresh removes nothing from the kernel. On the new revision's first run, `bin/srv` merges shipped-file changes only into files the admin has not edited, then **skips start/reload on upgrade** (its comment: "we don't want to tear down the firewall"). The rules loaded in the kernel stay as they are, and the next boot loads them from the carried-over files.
+- **Refresh of `core`, snapd or the kernel.** Nothing in ufw reacts to it, and the loaded rules stay until the next reboot, when `ufw.srv` loads them again. A **kernel without the legacy `ip_tables`** would make that load fail, leaving the hub unfiltered (fail-open). R13, V13.
+- **`snap remove ufw`.** The snap has no hooks at all (`meta/` holds only `snap.yaml` and `gui`), so its loaded rules stay in the kernel until reboot. RB-U therefore runs `ufw disable` first.
+
+**(2) Backend, Docker and IPv6.**
+- **Legacy, always** (H12). On the hub, `sudo iptables -S` (the nf_tables front end) **will not show ufw's rules**. Use `sudo ufw status verbose`, `sudo ufw show raw` or `sudo iptables-legacy -S`. Both backends are evaluated (§3.2), so ufw's legacy `INPUT` drop applies to every inbound packet, whatever the nf_tables side says.
+- **What `ufw-init start` touches.** Only the `filter` table:
+  - it creates its own chains and **appends** their jumps to the end of the legacy `INPUT`, `OUTPUT` and `FORWARD` (`iptables-restore -n`, no flush);
+  - it loads `before*.rules`, `after*.rules` and `user*.rules` into its own chains;
+  - it sets the legacy built-in **policies last**, from `default/ufw` (its comment cites LP: 1946804, "so not to break network rootfs w/ INPUT DROP during ufw init").
+  
+  With the shipped `MANAGE_BUILTINS=no`, it never flushes a built-in chain and never touches `nat`, `mangle` or `raw`. **`ufw disable`** runs `ufw-init force-stop` (`backend_iptables.py`, `stop_firewall`). That flushes and deletes only ufw's own chains (the empty primary ones linger until reboot, by design), then sets the legacy `INPUT`, `OUTPUT` and `FORWARD` policies to **ACCEPT**. `ufw-init flush-all` would flush everything in the legacy tables, Docker's chains included, but no `ufw` CLI command calls it, and this runbook never does.
+- **Shipped defaults** (`etc/default/ufw`): `DEFAULT_INPUT_POLICY="DROP"`, `DEFAULT_OUTPUT_POLICY="ACCEPT"`, **`DEFAULT_FORWARD_POLICY="DROP"`**, `IPV6=yes`, `MANAGE_BUILTINS=no`. `LOGLEVEL=low` is in `ufw.conf`.
+- **The forward policy is the trap.** Docker turns on IP forwarding, and "when it does that, it also configures the firewall to drop forwarded packets unless they are explicitly accepted" [RESEARCHED: docs.docker.com/engine/network/packet-filtering-firewalls, "Docker on a router", fetched 2026-11-13]. What ufw's own forward policy does depends on where Docker's rules are:
+  - **Case A: Docker's chains are not in the legacy tables.** They are in nf_tables, or Docker uses its native nftables backend, which shows up in neither `iptables` view. Then the legacy `FORWARD` holds only ufw's rules, and ufw's `DROP` policy there drops every **new** forwarded connection. Only `ESTABLISHED` passes, via `ufw-before-forward`. That breaks outbound traffic from bridge containers (the HA project's W-1 test containers, any add-on on `ha-addons`) and every published port. HA itself runs on the host network, so it is not forwarded and is unaffected.
+  - **Case B: Docker's chains are in the legacy tables.** Docker has already set the legacy `FORWARD` policy to `DROP`, and its own jumps sit ahead of ufw's appended ones. ufw's `DROP` is then identical and changes nothing. In this case, setting `ACCEPT` would weaken Docker's own isolation.
+  
+  **So D16: ufw's routed default follows where Docker's chains are.** If they are in the legacy table (case B), use `ufw default deny routed`. Otherwise (case A), use `ufw default allow routed`. ufw is already enabled with its shipped `deny` (H11), so the pre-ufw policy can no longer be read, which is why the rule keys on Docker's chains rather than on a snapshot.
+- **Published ports bypass ufw.** "When you publish a container's ports using Docker, traffic to and from that container gets diverted before it goes through the ufw firewall settings … in the nat table" [RESEARCHED: same page, "Docker and ufw"]. This is D7, unchanged. The `ufw-docker` approach (filtering in `DOCKER-USER` from `after.rules`) would write `DOCKER-USER` into the **legacy** table, where Docker never jumps if its rules are in nf_tables (case A). It is therefore not used, and filtering published ports stays a follow-up.
+- **Host networking.** HA's 8123 and 18555 go through `INPUT`, so ufw filters them, which is what we want. **Container → host** traffic arrives on `docker0`/`br-*` and also goes through `INPUT`. It needs `ufw allow in on docker0` and `ufw allow in on br-+` (D5). ufw accepts `+` in an interface name (`ufw/common.py`, `set_interface`, regex `^[a-zA-Z0-9_\-\.\+,=%@]+$`).
+- **IPv6** (`IPV6=yes`). The same rules go into the legacy `ip6tables`. `before6.rules` already accepts:
+  - ICMPv6 errors and echo;
+  - neighbour and router discovery (hop limit 255);
+  - MLD from link-local (types 130–132 and 143);
+  - DHCPv6 replies (`fe80::/10` port 547 → 546);
+  - mDNS to `ff02::fb:5353` and SSDP to `ff02::f:1900`.
+  
+  A rule with no address (`ufw allow 22/tcp`) covers both families, and a rule with an IPv4 source is IPv4-only (`ufw/parser.py`, the `from`/`to` type logic).
+- **What `before.rules` already accepts (IPv4).** Loopback; `RELATED,ESTABLISHED`; ICMP destination-unreachable, time-exceeded, parameter-problem and echo-request **from any source**; DHCP replies (udp 67 → 68); mDNS **to `224.0.0.251:5353`**; SSDP **to `239.255.255.250:1900`**. It **drops `INVALID`**, and it **does not accept IGMP**, which D5 adds as a user rule.
+- **ufw changes sysctls.** `ufw-init start` applies `$SNAP_DATA/etc/ufw/sysctl.conf`: `rp_filter=1` (strict) for `all` and `default`, `accept_redirects=0`, `accept_source_route=0`, `icmp_echo_ignore_broadcasts=1`, `icmp_ignore_bogus_error_responses=1`, `log_martians=0`. It does **not** touch `ip_forward` (commented out). Strict `rp_filter` can drop traffic on a host with two interfaces in the same LAN, for example Wi-Fi and Ethernet [RESEARCHED: kernel `Documentation/networking/ip-sysctl.rst`, `rp_filter`]. Whether `firewall-control` lets the snap write these is [UNVERIFIED]; the call is `sysctl -e -q -p … || true`, so a failure is silent. P1h records the current values and the interfaces. R16.
+- **Kernel matches** used by the shipped rules: `conntrack`, `addrtype`, `limit` and `LOG` (IPv4); `rt` and `hl` (IPv6). The orchestrator verified LOG, limit and conntrack (H2). `addrtype`, `ip6t_rt` and `ip6t_hl` are [UNVERIFIED], and P1h checks them.
+  - **If one is missing**, `ufw_start` records the error, carries on, and **still sets `INPUT DROP` at the end**. Each rules file loads atomically, so a failed `before.rules` means no loopback and no `ESTABLISHED` accept, and everything is dropped, the current SSH session included.
+  - `ufw enable` then prints the error and writes `ENABLED=no` back, but it **does not undo the loaded policy** (`frontend.py`, `set_enabled`).
+  - This is the concrete reason the revert timer is armed **before** `enable` (D8). Its `ufw disable` runs `force-stop`, which works even when `ENABLED=no` and sets every policy back to ACCEPT.
+
+**(3) SSH and the prompts.**
+- `ufw enable` without `--force` asks `Command may disrupt existing ssh connections. Proceed with operation (y|n)?` when it finds an `(sshd)` process among its ancestors (`usr/sbin/ufw:137-138`, `frontend.py`, `continue_under_ssh`; `util.py`, `under_ssh`). `ufw --force enable` skips the question, and the guard script uses it only after arming the timer.
+- `ufw reset` asks unless `--force` is given. `ufw disable` and rule edits never ask.
+- **ufw adds no SSH rule itself.** `allow 22/tcp` must be in place before `enable`. The SSH session already open survives through `RELATED,ESTABLISHED` in `before.rules`.
+- **Rule edits while ufw is disabled** only write `user*.rules` (`Rules updated`) and are loaded at `enable`. **Edits while it is enabled** take effect at once, with no timer, so risky edits go through the guard's `arm` (D8).
+- `ufw default …` while enabled stops and restarts the firewall (`frontend.py`, `set_default_policy`). The window is brief and fail-open.
+
+**(4) What `disable` and `reset` leave behind.**
+- **`ufw disable`:** `ENABLED=no`; ufw's chains are flushed (the empty primary ones remain until reboot); the legacy `INPUT`, `OUTPUT` and `FORWARD` policies are set to ACCEPT. The rules files are kept, so a later `enable` restores the same rule set.
+  - **Side effect in case B:** the legacy `FORWARD` policy that Docker had set to `DROP` becomes `ACCEPT` until Docker restarts. The guard's `revert` therefore sets each family's legacy `FORWARD` policy per D16 (`DROP` if Docker's chains are in that legacy table, `ACCEPT` otherwise; §7.6). A **bare `sudo ufw disable` outside the guard does not do this**, so the runbook always reverts through the guard.
+- **`ufw --force reset`:** first `disable`, then each `*.rules` file is renamed to `*.rules.<YYYYMMDD_HHMMSS>` and replaced by the shipped default from `$SNAP/usr/share/ufw/iptables` (`backend_iptables.py`, `reset`). **`default/ufw` (the policies) and `sysctl.conf` are not reset.** The sysctl values ufw wrote stay until reboot.
 
 ---
 
@@ -108,8 +176,9 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 
 | Option | Persists reboot / refresh | Moving parts | Lock-out safety | Verdict |
 |---|---|---|---|---|
-| (a) systemd unit in `/etc/systemd/system` + script in `/root/hub-fw` calling the base's iptables | yes / yes (both writable paths, §3.1) | 2 files | timed revert + armed boot (D8) | **chosen (D2)** |
-| (b) own snap, daemon + `firewall-control` | yes / yes | build, `--dangerous` or store, manual connect, AppArmor on the snap's own iptables | same | rejected: more parts, same commands |
+| (e) *(revision 2)* the Canonical `ufw` snap Joachim installed (rev 658), plus our guard script and boot-guard unit | yes / yes (`$SNAP_DATA`, `ufw.srv` at boot; refresh keeps the loaded rules, §3.7) | the snap (already installed) + 2 small files | timed `ufw disable` + boot guard (D8) | **chosen (D2)**: his choice, standard tool he can read (`ufw status`), live rule edits, no rule code of ours |
+| (a) systemd unit in `/etc/systemd/system` + script in `/root/hub-fw` calling the base's iptables | yes / yes (both writable paths, §3.1) | 2 files | timed revert + armed boot (D8) | **fallback** (§7.2, §7.3, §8.4) |
+| (b) own snap, daemon + `firewall-control` | yes / yes | build, `--dangerous` or store, manual connect, AppArmor on the snap's own iptables | same | rejected: more parts, same commands; (e) is this, already built and signed |
 | (c) gadget or cloud-init | needs an image rebuild / first boot only | heavy | none | rejected |
 | (d) router or AP isolation only | n/a | none on the hub | n/a | not a substitute: same-LAN peers still reach the hub. A good complement, out of scope |
 
@@ -117,9 +186,24 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 
 | Option | Docker-safe | Clean revert | Verdict |
 |---|---|---|---|
-| own chain `HUB-INPUT`, final `-j DROP`, one jump at the top of INPUT | yes, INPUT policy and other chains untouched | `off` removes the jump and the chain | **chosen (D3, D4)** |
-| `iptables -P INPUT DROP` + rules in INPUT | yes, but a half-applied state locks you out | must restore the policy | rejected: fail-closed |
+| ufw: its own chains appended to the legacy built-ins, legacy `INPUT` policy `DROP` set **last** | yes, if the routed default follows Docker's backend (D16) | `ufw disable`: own chains flushed, policies ACCEPT (+ forward policy set per D16 by the guard) | **chosen with (e) (D3, D4)** |
+| own chain `HUB-INPUT`, final `-j DROP`, one jump at the top of INPUT | yes, INPUT policy and other chains untouched | `off` removes the jump and the chain | **fallback (a)** |
+| `iptables -P INPUT DROP` + rules in INPUT, by hand | yes, but a half-applied state locks you out | must restore the policy | rejected: fail-closed. ufw has the same property on a failed load (§3.7), which is why the timer is armed first |
 | `iptables-restore` of a whole saved table | **no**, it overwrites Docker's chains | — | rejected |
+
+**ufw snap (e) vs own script (a)** *(revision 2)*.
+
+| | ufw snap (e) | own script (a) |
+|---|---|---|
+| **Parts** | Canonical's signed snap (already installed and connected), about 15 `ufw` commands and our ~60-line guard script with a boot-guard unit | our ~110-line script and a unit, and no third-party code |
+| **Persistence** | `ENABLED=yes` in `$SNAP_DATA`, and the rules survive snap refreshes untouched | a systemd unit in a persistent path |
+| **Boot** | rules load after `network.target`, leaving a few unfiltered seconds | rules load before the network |
+| **Persistence timing** | immediate (so the boot guard is needed) | only after confirm |
+| **Risk** | old userspace (2023 build on the 16.04 `core` base, iptables 1.6.0) and legacy-only, so its rules are invisible in the hub's default `iptables -S` and sit beside an nf_tables front end. Its forward-policy default can break bridge containers unless D16 is applied. It changes four sysctls. It fails open if a future kernel drops legacy `ip_tables`. | written and tested only by us (stubs, not the hub) |
+| **For Joachim** | he can read and change it with `ufw status` and `ufw allow` (both of which he knows), with no file copying | each hole change means editing the file, copying it over and re-applying |
+| **Lock-out handling** | equal: armed timer first, fresh-session confirm, boot guard | equal |
+
+**Recommendation: (e), the ufw snap**, because it is what he chose and installed, and it is the simpler thing to own. The ufw-specific risks are each pinned by a step: D16 for the forward policy, P1h for modules and sysctls, V13 after kernel or snap refreshes, R13–R16. Keep (a) as the fallback, used only if P1h finds a missing kernel match, if `ufw enable` fails under the timer, or if a future kernel drops legacy `ip_tables`.
 
 **Broker exposure**
 
@@ -142,13 +226,25 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 ## 5. Decisions record
 
 - **D1. Bounded, operator-only.** No snap or repo code changes. The deliverables are this spec and, at plan stage, the script and unit text copied out of §7. *Reason:* the hub's services belong to other projects. A host-level firewall and broker config change nothing in their packaging.
-- **D2. Mechanism: a systemd oneshot unit `/etc/systemd/system/hub-firewall.service` running `/bin/sh /root/hub-fw/hub-fw.sh boot`, ordered like netfilter-persistent (`DefaultDependencies=no`, `Before=network-pre.target`).** *Reason:* both paths are persistent writable paths on Core 26, and snap refreshes never touch them (§3.1). It uses only binaries the base already ships. Rules are in place before the network comes up. Calling the script through `/bin/sh` avoids depending on exec permission under `/root`.
-- **D3. One chain per family, `HUB-INPUT`, and one jump at the top of `INPUT`. Nothing else is touched.** *Reason:* Docker's chains, the `FORWARD` policy and the `nat`/`raw` tables stay exactly as Docker manages them (§3.2). A Docker restart cannot undo our rules. `off` restores the pre-apply `INPUT` exactly, by deleting only what we added.
-- **D4. Default drop is the chain's last rule, not the `INPUT` policy. Egress is not filtered.** *Reason:* while the chain is being rebuilt, a partial state is fail-open, never fail-closed. The script flushes and appends ACCEPTs and adds `DROP` last, so a failure mid-way (with `set -e`) leaves the hub reachable. Outbound stays default-allow: cloudflared needs outbound 7844 (H7), HA needs outbound to Frigate and cloud services, and the cameras are reached outbound.
-- **D5. Base allows, both families unless noted:** loopback; `ESTABLISHED,RELATED`; ICMPv6, all types, placed before the `INVALID` drop; drop `INVALID`; traffic from the hub's own Docker bridges (`docker0`, `br-+`); a rate-limited `LOG` (prefix `HUB-DROP `, 6/min) before the final DROP, so a silent break is visible in `journalctl -k`; TCP 22 from any source; TCP 443 from any source; IPv4 ICMP echo from `<LAN_CIDR>`; IGMP (IPv4) from any source; DHCPv4 replies (udp 67→68); DHCPv6 replies from link-local (udp 547→546). *Reasons:* loopback carries HA↔ingress panels, HA↔zwave-js (3000), the tunnel→HA leg, Frigate↔broker (target) and a kiosk on the hub using the hub's own LAN address, because Linux delivers to a local address via `lo` [UNVERIFIED on the hub: V10 checks the kiosk]. SSH comes from any source so a renumbered LAN or a remote path can never lock it out. **443 stays because Joachim asked for it. Today it has no effect at all, because nothing listens there and the tunnel is outbound-only (H3, H7). It only matters if a local HTTPS service is ever added.** The Docker bridges carry the hub's own containers, which the HA project controls. Blocking them would silently break add-ons that reach host services (R3). **IGMP** must be accepted because a default-drop INPUT also drops IGMP membership queries. The hub then stops answering them, and IGMP-snooping switches/APs expire its multicast groups after about 260 s, which silently breaks mDNS/SSDP receive. IPv6's MLD is already covered by the ICMPv6 accept *(review)* [UNVERIFIED: reasoned from IGMP snooping behaviour, not tested; V12].
-- **D6. Holes are explicit, per port, with an owner (table §6). The secure default is that only SSH, 443 and the tunnel work, plus the listed holes.** 8123 is KEEP from `<LAN_CIDR>` (phones and kiosk). 1883, 8083, 8091, 1880 and 3000 are **closed to the LAN**. 18555 and discovery follow Q3 and Q2. *Reason:* his steer, the orchestrator's owner facts (H6), and the inventory rule (D13).
+- **D2 (revision 2). Mechanism: the Canonical `ufw` snap Joachim installed (rev 658, H11), configured only with `ufw` commands (§7.5), plus our guard script `/root/hub-fw/ufw-guard.sh` (§7.6) and boot-guard unit `/etc/systemd/system/hub-ufw-guard.service` (§7.7). The own script and unit (§7.2, §7.3) are the documented fallback.** *Reason:* it is his choice ("we can use ufw"). It persists in `$SNAP_DATA` and is re-applied by `ufw.srv` at boot, and a refresh keeps the loaded rules (§3.7 (1)). He can read and change it with commands he knows. No firewall rule code of ours runs on the hub, only the lock-out net. The comparison and the ufw-specific risks are in §4 and R13–R16. *Was:* own script and unit, now the fallback.
+- **D3 (revision 2). ufw owns only its `ufw-*`/`ufw6-*` chains, their jumps and the legacy built-in policies. Nothing is done to Docker's chains, `nat`, `mangle` or `raw`.** `MANAGE_BUILTINS=no` stays as shipped, and the runbook never runs `ufw-init flush-all` and never `iptables-restore`s a table. *Reason:* §3.7 (2): with `MANAGE_BUILTINS=no`, `start` only appends and `disable` only removes ufw's own chains, so Docker's chains in either backend are never flushed. The one shared knob, the legacy `FORWARD` policy, is handled by D16. *Was:* own `HUB-INPUT` chain (still the fallback's rule).
+- **D4 (revision 2). Default deny incoming (`ufw default deny incoming`, the legacy `INPUT` policy `DROP`), default allow outgoing, and the routed default per D16. Egress is not filtered.** *Reason:* this is ufw's model. It sets the policy **after** loading its rules (§3.7 (2)), so a normal start is not fail-closed half-way. The one fail-closed case, a rules file that fails to load, is covered by arming the revert timer before `enable` (D8). Outbound stays default-allow: cloudflared needs outbound 7844 (H7), HA needs outbound to Frigate and cloud services, and the cameras are reached outbound. *Fallback:* the drop is the last rule of `HUB-INPUT`, and the policy is never changed.
+- **D5 (revision 2: ufw commands in §7.5; the fallback builds the same set in §7.2). Base allows, both families unless noted.** Already in ufw's `before*.rules`: loopback, `ESTABLISHED,RELATED`, ICMP errors and echo from any source, all needed ICMPv6, DHCP/DHCPv6 replies, `INVALID` dropped, and mDNS/SSDP to their multicast groups. Added as user rules: TCP 22 and 443 from any; traffic in on `docker0` and `br-+`; IGMP; the LAN holes from D6. Logging is `ufw logging low` (rate-limited `[UFW BLOCK]` lines in `journalctl -k`). *Fallback list (§7.2), unchanged:* loopback; `ESTABLISHED,RELATED`; ICMPv6, all types, placed before the `INVALID` drop; drop `INVALID`; traffic from the hub's own Docker bridges (`docker0`, `br-+`); a rate-limited `LOG` (prefix `HUB-DROP `, 6/min) before the final DROP, so a silent break is visible in `journalctl -k`; TCP 22 from any source; TCP 443 from any source; IPv4 ICMP echo from `<LAN_CIDR>`; IGMP (IPv4) from any source; DHCPv4 replies (udp 67→68); DHCPv6 replies from link-local (udp 547→546). *Reasons:* loopback carries HA↔ingress panels, HA↔zwave-js (3000), the tunnel→HA leg, Frigate↔broker (target) and a kiosk on the hub using the hub's own LAN address, because Linux delivers to a local address via `lo` [UNVERIFIED on the hub: V10 checks the kiosk]. SSH comes from any source so a renumbered LAN or a remote path can never lock it out. **443 stays because Joachim asked for it. Today it has no effect at all, because nothing listens there and the tunnel is outbound-only (H3, H7). It only matters if a local HTTPS service is ever added.** The Docker bridges carry the hub's own containers, which the HA project controls. Blocking them would silently break add-ons that reach host services (R3). **IGMP** must be accepted because a default-drop INPUT also drops IGMP membership queries. The hub then stops answering them, and IGMP-snooping switches/APs expire its multicast groups after about 260 s, which silently breaks mDNS/SSDP receive. IPv6's MLD is already covered by the ICMPv6 accept *(review)* [UNVERIFIED: reasoned from IGMP snooping behaviour, not tested; V12].
+- **D6. Holes are explicit, per port, with an owner (table §6). The secure default is that only SSH, 443 and the tunnel work, plus the listed holes.** 8123 is KEEP from `<LAN_CIDR>` (phones and kiosk). 1883, 8083, 8091, 1880 and 3000 are **closed to the LAN**. 18555 and discovery follow Q3 and Q2. *(Revision 2)* **8971** (Frigate's own login, TLS) opens from `<LAN_CIDR>` once Frigate runs on the hub, and stays closed until then. Frigate's 5000, 8554 and 8555 stay loopback-only, so they get no row and no rule. *Reason:* his steer, the owner facts (H6, H13: the HA orchestrator says 8091/1880/3000 need loopback only; no client was seen on 1883/8083 in 9 h), the inventory rule (D13), W-15 D2/D3/D12 (8971 is the people path, 5000 is anonymous admin), and W-16 (8554/8555 loopback).
 - **D7. The firewall does not depend on which broker runs, and Docker-published LAN ports are out of `INPUT`'s reach.** The rules filter by port, not by product: a Mosquitto add-on on 1883 later is closed just the same if it listens on the host. If P1 finds a bridge-published LAN port (a `DNAT` rule in `nat DOCKER`), that port goes on the holes list, and filtering it in `DOCKER-USER` becomes a follow-up item, not part of this one. *Reason:* H10, §3.2. One mechanism per item keeps the revert exact.
-- **D8. Lock-out safety: arm, apply, confirm from a fresh connection, then persist.**
+- **D8 (revision 2). Lock-out safety for ufw: record, arm, enable, confirm from a fresh connection; a boot guard covers an unconfirmed reboot.**
+  - If ufw is inactive, all rules and defaults are added first (they only go into `user*.rules`, §3.7 (3)) and reviewed with `ufw show added` before anything is loaded. If it is active, as now, they are added under `arm`.
+  - **ufw is already active on the hub** (H11). So the runbook starts with `ufw-guard.sh arm` (§7.6), then makes the edits under the armed timer, then confirms. `enable` is for an inactive ufw, for example after a revert.
+  - Both `arm` and `enable` first save all four iptables views and the `$SNAP_DATA/etc` tree (a record only), then create the marker `/root/hub-fw/armed`. Next they **arm** a transient timer (`systemd-run --no-block --on-active=600`, `RemainAfterElapse=no`) whose job runs `ufw-guard.sh revert`, and they **refuse to go on if the timer is not active**. Only then does `enable` run `ufw --force enable` (no prompt; the timer is the safety net), and only then does `arm` tell the operator to make the edits. If `ufw enable` fails, `enable` reverts at once.
+  - `revert` runs `ufw disable`, which works even if `ENABLED=no` after a failed load. It then forces the legacy `INPUT`/`OUTPUT` policies to ACCEPT, in case `disable` itself failed, sets each family's legacy `FORWARD` policy **per D16** (because `disable` would leave it at ACCEPT, §3.7 (4)), and removes the marker.
+  - Joachim checks reachability (V4 and a phone on 8123), then runs `confirm` from a **new, non-multiplexed** SSH connection. `confirm` refuses if the timer has already fired or `ufw status` is not `active`. Otherwise it stops the timer and removes the marker.
+  - **Boot guard.** `ufw enable` is persistent at once (§3.7 (1)), so a reboot before confirm would come back filtered with no timer. The boot-guard unit (§7.7) is installed **before** the first enable and is conditioned on the marker. If the hub boots with `armed` present, it re-arms the same 600 s revert (non-blocking).
+  - A **reboot rehearsal** runs with the marker set: after the reboot, Joachim confirms from a fresh session.
+  - **Risky later edits** on an active ufw (changing defaults, deleting a rule) go through `ufw-guard.sh arm`, then the edit, then `confirm`. Adding an allow rule is not risky.
+  - **Never a bare `sudo ufw disable`** to back out, because it leaves the legacy `FORWARD` at ACCEPT. Use `ufw-guard.sh revert`.
+
+  *Reason:* every state can be recovered without console access, either by the timer or by the boot guard. The failed-load case of §3.7 (2) is exactly the one only a pre-armed timer can catch. Disabling is the simplest safe revert, because ufw keeps the rules files, so nothing is lost. R1 covers what happens on a reboot with wrong rules.
+- **D8 for the fallback (own script), unchanged:**
   - `apply` saves backups of both backends' views (front end and `-legacy-save`), **arms first** a transient timer that runs `off` (`systemd-run --no-block --on-active=600`, with `DefaultDependencies=no` and `RemainAfterElapse=no`), and **refuses to build if the timer is not active**.
   - Joachim checks reachability (V4 and a phone on 8123), then confirms from a **new, non-multiplexed** SSH connection (`-o ControlMaster=no -o ControlPath=none`). That proves new connections are accepted, not just the existing one.
   - `confirm` refuses if the timer has already fired or the jump is missing, so it cannot "confirm" a state that has already been reverted.
@@ -159,11 +255,17 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
   *Reason:* every state can be recovered without console access, either by the timer or by the reboot before persistence. R1 covers what happens on a reboot with wrong rules. *(The `--no-block`, build-then-arm order, the confirm guards, the non-multiplexed proof session and the 600 s window all come from the builder check.)*
 - **D9. Broker auth on: `allow_anonymous = false`, `no_match = deny`, `deny_action = ignore`, password and ACL includes active.** *Reason:* §3.5. `deny` makes the ACL default-closed. `ignore` because `disconnect` is only implemented for publish, and both modes log `acl deny`.
 - **D10. One account per application that actually uses MQTT, `username` rules only, and a final deny-all rule.** Frigate and HA get accounts now. node-red and zwave-js-ui get one **only if their owners confirm they use MQTT** (P2): no client is known (H5), and zwave-js-ui talks to HA over its own websocket (3000). A temporary `<MQTT_USER_PROBE>` is used for V8 and removed afterwards. *Reason:* separate trust domains (orchestrator, Joachim's "one per application"). A leaked password exposes only that application's topics. `username` rules avoid the `and`/`ipaddr` quirks (§3.5).
-- **D11. Target listener: `bind = "127.0.0.1:1883"`, websocket listener removed, no TLS.** *Reason:* in the target state every client is on the hub (Frigate, HA, node-red, zwave-js-ui), so the broker need not be on the LAN at all. This is defence in depth beside the firewall. Nothing is known to use 8083 (H5). If Q1 = 2 (interim laptop bench), the bind stays `0.0.0.0:1883` and the firewall's `TCP_HOST4="1883/<FRIGATE_HOST>"` row opens it to the laptop only, until the bench moves.
+- **D11. Target listener: `bind = "127.0.0.1:1883"`, websocket listener removed, no TLS.** *Reason:* in the target state every client is on the hub (Frigate, HA, node-red, zwave-js-ui), so the broker need not be on the LAN at all. This is defence in depth beside the firewall. Nothing is known to use 8083 (H5). If Q1 = 2 (interim laptop bench), the bind stays `0.0.0.0:1883`, and the firewall opens it to the laptop only until the bench moves: `ufw allow from <FRIGATE_HOST> to any port 1883 proto tcp` (fallback: `TCP_HOST4="1883/<FRIGATE_HOST>"`).
 - **D12. Credentials: the password file is `0600 root:root`, passwords are generated and typed at the hub, and nothing goes in the repo.** *Reason:* NanoMQ stores and compares plaintext (§3.5). The data dir is world-readable today (H4), and `cp -av` keeps a tightened mode across refreshes. Passwords use `[A-Za-z0-9]` only, which avoids HOCON quoting problems with `"` and `\`. Each client's own copy lives in that client's config (Frigate `config.yml` 0600; HA's `.storage`), as W-15 R1 accepts.
 - **D13. Inventory before closing anything:** 24 h of read-only socket sampling from the laptop over the orchestrator's existing SSH master (§7.1), plus a question to each owner project (P2). **Decision rule:** a port with no non-loopback peer in 24 h **and** an owner who knows of no LAN client is low risk to close. Any peer seen, or any owner who says "used", puts the port on the holes list with that owner's source. *Reason:* one snapshot showed nothing (H5), and one-minute sampling misses short connections (R10). The owner question covers the rare client.
 - **D14. Order across items: W-18 inventory, then broker (B), then firewall (A), then W-15 on the hub once W-7 lands. W-16 is independent** (§10). *Reason:* the broker change is safe now because no clients exist. The firewall should be in place **before** Frigate arrives on the hub, so Frigate's 8971/8554/8555 start closed to the LAN by default.
 - **D15. Laptop-side UFW is optional, low priority and Joachim's go only** (§11).
+- **D16 (new in revision 2). ufw's routed (forward) default follows where Docker's chains are (P1c/P1g):**
+  - `:DOCKER` chains in the **legacy** IPv4 table → `ufw default deny routed`;
+  - otherwise (in nf_tables, in Docker's native nftables, or none) → `ufw default allow routed`.
+  
+  The guard's `revert` applies the same rule per family to the legacy `FORWARD` policy. *Reason:* §3.7 (2). The shipped `DROP` silently breaks new forwarded connections for bridge containers whenever Docker's rules are not in the legacy table (case A). `ACCEPT` in case B would weaken Docker's own isolation. With this rule, ufw changes nothing about forwarding, which is Docker's business (D3, D7). It keys on Docker's chains, not on a pre-ufw snapshot, because ufw is already enabled (H11) and the pre-ufw policy is gone. V5 checks it. **Urgent now:** if the hub is in case A, Joachim's enable has already set the legacy `FORWARD` to `DROP` (shipped default). P1g checks this first, and §8.3 U3 fixes it under the guard.
+- **D17 (new in revision 2). ufw's sysctl file stays as shipped, unless P1h shows two interfaces in the LAN.** In that case, comment out the two `rp_filter` lines in `/var/snap/ufw/current/etc/ufw/sysctl.conf` before enabling. *Reason:* the other values are standard hardening with no effect on this hub's traffic. Strict `rp_filter` is the only one that can drop legitimate traffic, and only on a multi-homed host (§3.7 (2), R16). An edited file is kept across ufw refreshes (`bin/srv` does not overwrite admin-edited files).
 
 ---
 
@@ -173,18 +275,21 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 
 | Port | Owner (ask first, P2) | What it is for | Default | What breaks if closed to the LAN |
 |---|---|---|---|---|
-| 22/tcp (v4+v6) | Joachim (Ubuntu Core sshd) | terminal, orchestrator's read-only master | **OPEN, any source** | everything remote; never closed |
+| 22/tcp (v4+v6) | Joachim (Ubuntu Core sshd) | terminal, orchestrator's read-only master | **OPEN, any source** | everything remote; never closed. Plain `allow`, not `ufw limit` (6 connections in 30 s would throttle the orchestrator's sampler and the fresh-session checks) |
 | 443/tcp | none, nothing listens (H3) | his steer; future local HTTPS | **OPEN, any source (no effect today)** | nothing today |
-| 8123/tcp (v4+v6) | home-assistant project | HA UI for phones on Wi-Fi and the wall kiosk; kiosk auto-login needs its own address to reach 8123 directly | **KEEP, from `<LAN_CIDR>`** (+ `fe80::/10`, `<LAN6_CIDR>` if any) | phones on Wi-Fi and the kiosk lose HA (the tunnel still works) |
-| 18555/tcp | home-assistant project (HA's go2rtc, H8) | WebRTC media for HA camera live view on LAN devices | **Q3** (recommend OPEN from `<LAN_CIDR>` once cameras are in HA) | LAN live view in HA falls back to a slower path or fails [UNVERIFIED which] |
+| 8123/tcp (v4+v6) | home-assistant project | HA UI for phones on Wi-Fi and the wall kiosk; kiosk auto-login needs its own address to reach 8123 directly. One always-on remote client was seen in the sample (H13) | **KEEP, from `<LAN_CIDR>`** (+ `fe80::/10`, `<LAN6_CIDR>` if any) (HA orchestrator, H13) | phones on Wi-Fi and the kiosk lose HA (the tunnel still works) |
+| 8971/tcp *(revision 2)* | frigate project (this repo) | Frigate's own UI for people (phones, laptop): Frigate login over TLS (W-15 D2, D12) | **OPEN from `<LAN_CIDR>` once Frigate runs on the hub; CLOSED until then** (nothing listens yet) | people use the SSH tunnel from W-15 D12 instead. HA is unaffected (it uses loopback :5000) |
+| 18555/tcp | home-assistant project (HA's go2rtc, H8; confirmed by the HA orchestrator, H13) | WebRTC media for HA camera live view on LAN devices | **Q3** (recommend OPEN from `<LAN_CIDR>` once cameras are in HA) | LAN live view in HA falls back to a slower path or fails [UNVERIFIED which] |
 | 5353/udp, 1900/udp | home-assistant project | mDNS/SSDP discovery and HA's own announcement (§3.4) | **Q2** (recommend OPEN from the LAN) | new devices are no longer auto-discovered; the companion app cannot find HA by mDNS |
-| 1883/tcp | nanomq project (giaever-online-iot/nanomq); clients: Frigate, HA | MQTT | **CLOSED** (bind loopback, D11) | nothing in the target state. Interim (Q1 = 2): open to `<FRIGATE_HOST>` only |
-| 8083/tcp | nanomq project | MQTT over websocket | **CLOSED** (listener removed, D11) | nothing known (H5) |
-| 8091/tcp | zwave-js-ui project | zwave-js-ui UI; HA shows it via ingress over loopback (H6) | **CLOSED** | opening the UI directly from another machine; HA's sidebar panel keeps working |
-| 1880/tcp | node-red project | node-red editor/UI; HA ingress over loopback (H6) | **CLOSED** | same as 8091 |
-| 3000/tcp | zwave-js-ui project (probably, H9) | Z-Wave JS websocket for HA's `zwave_js` (local) | **CLOSED** | a Z-Wave JS client on another machine (none known) |
+| 1883/tcp | nanomq project (giaever-online-iot/nanomq); clients: Frigate, HA | MQTT | **CLOSED** (bind loopback, D11) | nothing in the target state; no client in the 9 h sample (H13). Interim (Q1 = 2): open to `<FRIGATE_HOST>` only |
+| 8083/tcp | nanomq project | MQTT over websocket | **CLOSED** (listener removed, D11) | nothing known (H5, H13) |
+| 8091/tcp | zwave-js-ui project | zwave-js-ui UI; HA shows it via ingress over loopback (H6) | **CLOSED** (loopback only needed, H13) | opening the UI directly from another machine; HA's sidebar panel keeps working |
+| 1880/tcp | node-red project | node-red editor/UI; HA ingress over loopback (H6) | **CLOSED** (loopback only needed, H13) | same as 8091 |
+| 3000/tcp | zwave-js-ui project (probably, H9) | Z-Wave JS websocket for HA's `zwave_js` (local) | **CLOSED** (loopback only needed, H13) | a Z-Wave JS client on another machine (none known) |
 | 2 high UDP ports | unknown, P1 identifies them | unknown | **CLOSED** unless P1/P2 say otherwise | unknown until identified |
-| 8971, 8554, 8555 (future, Frigate on hub) | frigate project (this repo) | Frigate UI, RTSP restream (W-16), WebRTC | **CLOSED** until decided when W-7 deploys | nothing on the hub today. HA reaches Frigate over loopback in the target state |
+| 8554, 8555 (future, Frigate on hub) | frigate project (this repo) | RTSP restream (W-16), WebRTC | **CLOSED: loopback only** (W-16) | nothing on the hub today. HA reaches Frigate over loopback in the target state |
+
+Frigate's **5000** has no row: the snap binds it to `127.0.0.1` by construction, and it is anonymous admin, so it is never opened (W-15 D1, D3).
 
 **A source-address rule is a reachability limit, not authentication.** On the same LAN segment, a device can spoof a source address or take over an IP by ARP spoofing. "From `<FRIGATE_HOST>` only" and "from `<LAN_CIDR>`" do not prove who is connecting. The real controls are the broker logins (B), HA's own login and SSH keys.
 
@@ -225,7 +330,9 @@ rm -f "$tmp"
 ```
 **Validity check first:** `grep -c 'SAMPLE rc=0' <outfile>` must be close to 1440 for a 24 h run. A dead SSH master gives `rc=255` lines, and **an empty sample must never be read as "no peers"**. Then the summary: `awk '$3=="remote"{print $2, $4}' <outfile> | sort | uniq -c | sort -rn`. With `state established`, `ss` drops the State column, so `$3` is the local and `$4` the peer address [VERIFIED: the awk run against stubbed `ss` lines for IPv4, IPv4-mapped IPv6 and IPv6; RESEARCHED: iproute2 `ss` output format]. UDP discovery is not seen this way (connectionless); Q2 decides it. The orchestrator's own SSH session shows up on 22, and that is expected.
 
-### 7.2 Firewall script `/root/hub-fw/hub-fw.sh`
+### 7.2 Fallback (option a): firewall script `/root/hub-fw/hub-fw.sh`
+
+Use this only if the ufw path is abandoned (§4), and then only after ufw is reverted and disabled (`sudo sh /root/hub-fw/ufw-guard.sh revert`, then `sudo ufw status` shows `inactive`). Two firewalls in the two backends would both apply (§3.2). *Revision 2:* discovery rules now use `DISC4`, the hub's own network only (§3.4), and `LAN4` lists every LAN network.
 
 ```sh
 #!/bin/sh
@@ -236,7 +343,8 @@ rm -f "$tmp"
 set -eu
 
 # ---- settings (spec section 6) -----------------------------------------
-LAN4='<LAN_CIDR>'      # home LAN, IPv4 CIDR(s), space-separated
+LAN4='<LAN_CIDR_1> <LAN_CIDR_2>'   # EVERY home IPv4 network people use, space-separated (P1f)
+DISC4='<LAN_CIDR_1>'   # the hub's own network only: multicast discovery is not routed (section 3.4)
 LAN6='fe80::/10'       # add the LAN's IPv6 prefix if it has one: 'fe80::/10 <LAN6_CIDR>'
 TCP_ANY='22 443'       # any source
 TCP_LAN='8123'         # LAN only; add 18555 if Q3 = open
@@ -247,7 +355,7 @@ REVERT_SECONDS=600
 DIR=/root/hub-fw
 C=HUB-INPUT
 
-case "$LAN4 $LAN6 $TCP_HOST4" in *'<'*) echo "hub-fw: fill the placeholders first" >&2; exit 2;; esac
+case "$LAN4 $DISC4 $LAN6 $TCP_HOST4" in *'<'*) echo "hub-fw: fill the placeholders first" >&2; exit 2;; esac
 
 v4() { iptables -w "$@"; }
 v6() { ip6tables -w "$@"; }
@@ -263,15 +371,17 @@ build() {   # $1 = v4 | v6
   $f -A "$C" -i docker0 -j ACCEPT
   $f -A "$C" -i br-+ -j ACCEPT
   for p in $TCP_ANY; do $f -A "$C" -p tcp --dport "$p" -j ACCEPT; done
-  if [ "$f" = v4 ]; then nets=$LAN4; else nets=$LAN6; fi
+  if [ "$f" = v4 ]; then nets=$LAN4; disc=$DISC4; else nets=$LAN6; disc=$LAN6; fi
   for n in $nets; do
     for p in $TCP_LAN; do $f -A "$C" -s "$n" -p tcp --dport "$p" -j ACCEPT; done
-    if [ "$DISCOVERY" = yes ]; then
+  done
+  if [ "$DISCOVERY" = yes ]; then
+    for n in $disc; do
       $f -A "$C" -s "$n" -p udp --dport 5353 -j ACCEPT
       $f -A "$C" -s "$n" -p udp --dport 1900 -j ACCEPT
       $f -A "$C" -s "$n" -p udp --sport 1900 -j ACCEPT
-    fi
-  done
+    done
+  fi
   if [ "$f" = v4 ]; then
     for n in $nets; do $f -A "$C" -s "$n" -p icmp --icmp-type echo-request -j ACCEPT; done
     $f -A "$C" -p igmp -j ACCEPT    # answer IGMP queries, or snooping switches/APs prune the hub's mDNS/SSDP groups (~260 s)
@@ -338,7 +448,7 @@ case "${1:-}" in
 esac
 ```
 
-### 7.3 Unit `/etc/systemd/system/hub-firewall.service`
+### 7.3 Fallback (option a): unit `/etc/systemd/system/hub-firewall.service`
 
 ```ini
 [Unit]
@@ -374,7 +484,7 @@ WantedBy=multi-user.target
 rules = [
 	{"permit": "allow", "username": "<MQTT_USER_FRIGATE>", "action": "pubsub", "topics": ["frigate/#"]}
 	{"permit": "allow", "username": "<MQTT_USER_HA>", "action": "subscribe", "topics": ["homeassistant/#", "frigate/#"]}
-	{"permit": "allow", "username": "<MQTT_USER_HA>", "action": "publish", "topics": ["homeassistant/#", "frigate/+/set", "frigate/+/+/set", "frigate/+/ptz"]}
+	{"permit": "allow", "username": "<MQTT_USER_HA>", "action": "publish", "topics": ["homeassistant/#", "frigate/profile/set", "frigate/+/set", "frigate/+/+/set", "frigate/+/ptz"]}
 	# only if P2 confirms MQTT use:
 	# {"permit": "allow", "username": "<MQTT_USER_NODERED>", "action": "pubsub", "topics": ["node-red/#"]}
 	# {"permit": "allow", "username": "<MQTT_USER_ZWAVE>", "action": "pubsub", "topics": ["zwave/#", "homeassistant/#"]}
@@ -383,7 +493,7 @@ rules = [
 	{"permit": "deny"}
 ]
 ```
-The node-red and zwave-js-ui topic roots are those apps' defaults [UNVERIFIED: their owners give the real prefixes in P2]. If HA also needs MQTT entities outside `homeassistant/#`, the HA project names them in P2. HA's publish list covers W-15's `frigate/+/+/set` plus `frigate/+/set` (e.g. `frigate/notifications/set`) and `frigate/<cam>/ptz` *(builder check)*. Whether the integration publishes anything else is [UNVERIFIED]. A missing topic is dropped silently (`deny_action = ignore`) and logged as `acl deny`, which V11 watches. Every client must connect to **`127.0.0.1`, not `localhost`**, because the broker binds IPv4 loopback only and `localhost` may resolve to `::1`.
+The node-red and zwave-js-ui topic roots are those apps' defaults [UNVERIFIED: their owners give the real prefixes in P2]. If HA also needs MQTT entities outside `homeassistant/#`, the HA project names them in P2. HA's publish list covers W-15's `frigate/+/+/set` plus `frigate/+/set` (e.g. `frigate/notifications/set`) and `frigate/<cam>/ptz` *(builder check)*. *Revision 2:* `frigate/profile/set` (W-15 rev 2: `select.py:62`) is listed explicitly. `frigate/+/set` already matches it, so the explicit entry only documents it. Frigate's own `frigate/#` pubsub is for its own prefix only (§3.6). Whether the integration publishes anything else is [UNVERIFIED]. A missing topic is dropped silently (`deny_action = ignore`) and logged as `acl deny`, which V11 watches. Every client must connect to **`127.0.0.1`, not `localhost`**, because the broker binds IPv4 loopback only and `localhost` may resolve to `::1`.
 
 `nanomq.conf`, the changed blocks only (everything else stays as is):
 ```
@@ -405,11 +515,173 @@ auth {
 }
 ```
 
+### 7.5 The ufw rule set (revision 2; run on the hub; D5, D6, D16)
+
+The syntax was checked against ufw 0.36.2's parser (`ufw/parser.py`: the full form `proto … from … port … to … port …`, `in on <iface>`, `comment`; `igmp` is an IPv4-only, portless protocol, `util.py:41-43`). It was **not executed** (§3.7). A literal `<…>` placeholder fails ufw's address check (`ERROR: Bad source address`), so an unfilled line cannot load anything. ufw skips a rule that already exists (`Skipping adding existing rule`), so re-running a line is harmless. Every `<LAN_CIDR_n>` line is repeated once per network that P1f lists.
+
+```sh
+# A. Defaults (D4, D16). Pick ONE routed line from P1g: legacy :DOCKER chains = 0 -> allow; > 0 -> deny
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw default allow routed
+# sudo ufw default deny routed
+sudo ufw logging low
+
+# B. Always (D5)
+sudo ufw allow 22/tcp comment 'W-18 ssh'
+sudo ufw allow 443/tcp comment 'W-18 https, his steer'
+sudo ufw allow in on docker0 comment 'W-18 hub containers'
+sudo ufw allow in on br-+ comment 'W-18 hub containers'
+sudo ufw allow proto igmp from any to 224.0.0.0/4 comment 'W-18 IGMP'
+
+# C. HA UI from EVERY home network (D6, H13, H14), plus IPv6 link-local
+sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8123 comment 'W-18 HA UI'
+sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8123 comment 'W-18 HA UI'
+sudo ufw allow proto tcp from fe80::/10 to any port 8123 comment 'W-18 HA UI v6'
+
+# D. Discovery, Q2 = 1: the hub's OWN network only (multicast is not routed, section 3.4)
+sudo ufw allow proto udp from <LAN_CIDR_1> to any port 5353 comment 'W-18 mDNS'
+sudo ufw allow proto udp from <LAN_CIDR_1> to any port 1900 comment 'W-18 SSDP'
+sudo ufw allow proto udp from <LAN_CIDR_1> port 1900 to any comment 'W-18 SSDP replies'
+sudo ufw allow proto udp from fe80::/10 to any port 5353 comment 'W-18 mDNS v6'
+sudo ufw allow proto udp from fe80::/10 port 1900 to any comment 'W-18 SSDP replies v6'
+
+# E. Q3 = 1 only: HA camera live view (go2rtc WebRTC) from every home network
+sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 18555 comment 'W-18 HA WebRTC'
+sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 18555 comment 'W-18 HA WebRTC'
+
+# F. Q1 = 2 only (interim laptop bench; remove when Frigate moves to the hub)
+sudo ufw allow proto tcp from <FRIGATE_HOST> to any port 1883 comment 'W-18 interim bench MQTT'
+
+# G. Target state, ONLY once Frigate runs on the hub (W-15 D12): Frigate UI for people
+sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8971 comment 'W-18 Frigate UI'
+sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8971 comment 'W-18 Frigate UI'
+sudo ufw allow proto tcp from fe80::/10 to any port 8971 comment 'W-18 Frigate UI v6'
+```
+If P1e found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`. Not needed as user rules, because `before*.rules` already has them (§3.7): loopback, established, ICMP/ICMPv6, DHCP/DHCPv6 replies, and mDNS/SSDP **to** their multicast groups. Joachim's existing rules (H11) overlap C and D. Keep them. If a line differs only in form (for example, no `proto`), both versions can stay, because the duplicate is harmless. `sudo ufw status numbered` lists them.
+
+### 7.6 Guard script `/root/hub-fw/ufw-guard.sh` (D8)
+
+```sh
+#!/bin/sh
+# ufw-guard.sh: W-18 lock-out safety net for the ufw snap on the hub. Run as root.
+# Usage: sh /root/hub-fw/ufw-guard.sh enable|arm|confirm|revert|boot|status
+#   enable  record state, arm the revert timer, then `ufw --force enable` (ufw must be inactive)
+#   arm     arm the revert timer only, before a risky edit on an ACTIVE ufw; then edit, then confirm
+#   confirm from a NEW ssh connection: stop the timer, keep ufw as it is
+#   revert  what the timer runs: ufw disable, legacy policies to what the system/Docker need (D16)
+#   boot    run by hub-ufw-guard.service: re-arm the timer if a change was never confirmed
+# Never touches Docker's chains; never runs iptables-restore.
+set -eu
+REVERT_SECONDS=600
+DIR=/root/hub-fw
+UFW=/snap/bin/ufw
+U=hub-ufw-revert
+
+ufw_active() { "$UFW" status | grep -q '^Status: active'; }
+
+record() {   # all four iptables views + ufw's config (a record only: never restored with iptables-restore)
+  umask 077; mkdir -p "$DIR/backup"; ts=$(date -u +%Y%m%dT%H%M%SZ)
+  iptables-save > "$DIR/backup/$ts.nft.v4"; ip6tables-save > "$DIR/backup/$ts.nft.v6"
+  iptables-legacy-save > "$DIR/backup/$ts.legacy.v4"; ip6tables-legacy-save > "$DIR/backup/$ts.legacy.v6"
+  cp -a /var/snap/ufw/current/etc "$DIR/backup/$ts.ufw-etc"
+}
+
+docker_fwd() {   # $1 = iptables-legacy-save | ip6tables-legacy-save. Docker's chains in that legacy table
+  if "$1" | grep -q '^:DOCKER'; then echo DROP; else echo ACCEPT; fi   # => Docker set FORWARD DROP there
+}
+
+arm() {   # --no-block: never waits on boot ordering; RemainAfterElapse=no: a fired timer is not "active"
+  systemctl stop "$U.timer" "$U.service" 2>/dev/null || true
+  systemctl reset-failed "$U.timer" "$U.service" 2>/dev/null || true
+  touch "$DIR/armed"
+  systemd-run --no-block --unit="$U" --on-active="$REVERT_SECONDS" \
+    --timer-property=DefaultDependencies=no --timer-property=RemainAfterElapse=no \
+    /bin/sh "$DIR/ufw-guard.sh" revert
+  sleep 1
+  systemctl is-active --quiet "$U.timer"
+}
+
+revert() {
+  "$UFW" disable || echo "ufw-guard: 'ufw disable' failed; forcing the policies anyway" >&2
+  for f in iptables-legacy ip6tables-legacy; do       # belt and braces: open INPUT/OUTPUT whatever ufw did
+    $f -P INPUT ACCEPT; $f -P OUTPUT ACCEPT
+  done
+  p4=$(docker_fwd iptables-legacy-save); p6=$(docker_fwd ip6tables-legacy-save)   # D16: ufw disable leaves ACCEPT
+  iptables-legacy -P FORWARD "$p4"; ip6tables-legacy -P FORWARD "$p6"
+  rm -f "$DIR/armed"
+  echo "reverted: ufw disable run, legacy INPUT/OUTPUT ACCEPT, FORWARD v4=$p4 v6=$p6"
+}
+
+case "${1:-}" in
+  enable)
+    if ufw_active; then echo "ufw-guard: ufw is already active: use 'arm' before a risky edit" >&2; exit 1; fi
+    record
+    if ! arm; then rm -f "$DIR/armed"; echo "ufw-guard: revert timer did not start: NOT enabling" >&2; exit 1; fi
+    if "$UFW" --force enable; then
+      echo "ENABLED. ufw is disabled again in ${REVERT_SECONDS}s unless confirmed from a NEW ssh session: sudo sh $DIR/ufw-guard.sh confirm"
+    else
+      echo "ufw-guard: 'ufw enable' FAILED: reverting now" >&2
+      revert; systemctl stop "$U.timer" 2>/dev/null || true; exit 1
+    fi ;;
+  arm)
+    if ! ufw_active; then echo "ufw-guard: ufw is not active: use 'enable'" >&2; exit 1; fi
+    record
+    if ! arm; then rm -f "$DIR/armed"; echo "ufw-guard: revert timer did not start: do NOT make the edit" >&2; exit 1; fi
+    echo "ARMED. Make the edit now; ufw is disabled in ${REVERT_SECONDS}s unless confirmed from a NEW ssh session" ;;
+  confirm)
+    systemctl is-active --quiet "$U.timer" ||
+      { echo "ufw-guard: NO revert timer active: it already fired (ufw is DISABLED) or was never armed. Check: status" >&2; exit 1; }
+    ufw_active || { echo "ufw-guard: ufw is not active: not confirming; let the timer revert" >&2; exit 1; }
+    systemctl stop "$U.timer"; rm -f "$DIR/armed"
+    echo "confirmed: revert timer stopped, ufw stays as it is" ;;
+  revert) revert ;;
+  boot)
+    if [ -e "$DIR/armed" ]; then arm || echo "ufw-guard: arming failed at boot" >&2; fi ;;
+  status)
+    "$UFW" status verbose || true
+    echo "== legacy policies"; iptables-legacy -S | grep '^-P' || true; ip6tables-legacy -S | grep '^-P' || true
+    systemctl list-timers --all --no-pager "$U.timer" 2>/dev/null || true
+    if [ -e "$DIR/armed" ]; then echo "armed marker: present"; else echo "armed marker: absent"; fi ;;
+  *) echo "usage: $0 enable|arm|confirm|revert|boot|status" >&2; exit 2 ;;
+esac
+```
+[VERIFIED in this session, against stubbed `ufw`, `systemctl`, `systemd-run` and `iptables*`, not on the hub: `sh -n` and `shellcheck` are clean. The script does what it should in these cases:
+- enable followed by confirm (the timer and the marker are gone);
+- `enable` refused while ufw is active;
+- confirm refused with no timer, and refused while ufw is inactive;
+- revert sets the legacy `FORWARD` policy to `ACCEPT` without legacy `:DOCKER` chains and to `DROP` with them, and forces INPUT/OUTPUT ACCEPT even when `ufw disable` fails;
+- no timer means no `ufw enable`;
+- a failed `ufw enable` reverts at once and stops the timer;
+- `arm` refused on an inactive ufw;
+- `arm` on an active ufw takes a backup and arms;
+- `boot` arms only when the marker exists.
+
+Mutation tests: removing confirm's timer check, enabling before arming, and inverting `docker_fwd` each make the matching case fail.]
+
+### 7.7 Boot-guard unit `/etc/systemd/system/hub-ufw-guard.service` (D8)
+
+```ini
+[Unit]
+Description=W-18 ufw lock-out guard: re-arm the revert timer after an unconfirmed change
+ConditionPathExists=/root/hub-fw/armed
+ConditionPathExists=/root/hub-fw/ufw-guard.sh
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+ExecStart=/bin/sh /root/hub-fw/ufw-guard.sh boot
+
+[Install]
+WantedBy=multi-user.target
+```
+It has default dependencies, so it runs after `basic.target`. `systemd-run --no-block` cannot wait on boot ordering. Without the marker, the unit is skipped, so it can stay enabled for good. The revert runs 600 s after this unit starts, when `/snap/bin/ufw` is long available [UNVERIFIED on the hub: rehearsed in U6].
+
 ---
 
 ## 8. Operator runbook
 
-Who runs what: **P** steps are read-only, and the orchestrator may run them over its SSH master (the `sudo` reads change nothing). **B** and **F** steps change the hub and need **Joachim's direct go** at the hub. Every command is in a code block, so copy it from there (*builder check*: commands inside table cells carried markdown escapes).
+Who runs what: **P** steps are read-only, and the orchestrator may run them over its SSH master (the `sudo` reads change nothing). **B**, **U** (and fallback **F**) steps change the hub and need **Joachim's direct go** at the hub. *Revision 2:* U0 is the exception only in urgency, not in authority: it still needs his go. Every command is in a code block, so copy it from there (*builder check*: commands inside table cells carried markdown escapes).
 
 **A "new SSH session" means a fresh TCP connection.** If the laptop's SSH config multiplexes (ControlMaster/ControlPersist, as the orchestrator's master does), a plain `ssh` reuses the old connection and proves nothing. Always open the proof session with:
 ```sh
@@ -440,9 +712,9 @@ sudo iptables -V; sudo ip6tables -V
 sudo install -d -m 0700 /root/hub-fw
 sudo sh -c 'cd /root/hub-fw && iptables-save > pre.nft.v4 && ip6tables-save > pre.nft.v6 && iptables-legacy-save > pre.legacy.v4 && ip6tables-legacy-save > pre.legacy.v6'
 sudo grep -c '^:DOCKER' /root/hub-fw/pre.nft.v4 /root/hub-fw/pre.legacy.v4      # record which view holds Docker's chains
-sudo grep -E '^-A INPUT' /root/hub-fw/pre.*.v4 /root/hub-fw/pre.*.v6             # expected: nothing, in either backend
+sudo grep -E '^-A INPUT' /root/hub-fw/pre.*.v4 /root/hub-fw/pre.*.v6 | grep -v -E -- '-j ufw6?-'   # expected: nothing besides ufw's jumps
 ```
-Record which backend shows `:DOCKER` chains (expected ≥ 1 in exactly one view while Docker runs). **Zero in the nft view is not a stop on its own**, because the design does not depend on the backend (§3.2). If **any** `-A INPUT` line exists in **either** backend, **stop** and add its ports to §6. A legacy DROP would still apply next to ours, and our final DROP would override an ACCEPT in either view.
+Record which backend shows `:DOCKER` chains (expected ≥ 1 in exactly one view while Docker runs, or 0 in both if Docker uses its native nftables). **Zero in the nft view is not a stop on its own**, because the design does not depend on the backend (§3.2). *Revision 2:* ufw is on now (H11), so the legacy view shows ufw's own `-A INPUT -j ufw-…` jumps; those are expected and filtered out. If **any other** `-A INPUT` line exists in **either** backend, **stop** and add its ports to §6. A DROP in one backend applies whatever the other accepts.
 
 **P1d. Docker-published LAN ports** (these bypass INPUT, D7):
 ```sh
@@ -455,10 +727,35 @@ Expected: nothing. Loopback publishes (`-d 127.0.0.1/32`) are filtered out, beca
 ip -6 addr show scope global
 ```
 
-**P1f. The LAN's IPv4 CIDR**, from the default-route interface only, so the Docker bridges do not show up:
+**P1f. Every home IPv4 network** *(revision 2: the LAN is more than one network, H14)*. The hub's own route shows **only `<LAN_CIDR_1>`**. Read it from the default-route interface, so the Docker bridges do not show up:
 ```sh
 ip -4 route show scope link dev "$(ip -4 route show default | awk '{print $5; exit}')"
 ```
+The other networks (`<LAN_CIDR_2>` for the Wi-Fi the laptop and phones use, plus any guest or IoT network) **cannot be seen from the hub**. Get them from the router's LAN/DHCP settings or from Joachim, the owner. Never assume a single network. Write the list down: each network gets its own C, E and G lines in §7.5, and its own V4 run. Discovery (D) is for `<LAN_CIDR_1>` only.
+
+**P1g. ufw state and Docker's backend** *(revision 2; read-only)*:
+```sh
+sudo ufw status verbose
+sudo ufw status numbered
+sudo iptables-legacy -S | grep '^-P'; sudo ip6tables-legacy -S | grep '^-P'
+sudo iptables-legacy-save | grep -c '^:DOCKER'; sudo iptables-save | grep -c '^:DOCKER'
+```
+Record:
+- **SSH.** If no rule allows `22/tcp` from anywhere, only SSH sessions that are already open survive, and every new SSH connection, from any network, is dropped. U0 fixes it at once.
+- **Routed default vs D16.**
+  - The legacy `:DOCKER` count is `0` (case A) and `Default:` shows `deny (routed)`: the legacy `FORWARD DROP` is **already dropping** new connections from bridge containers. U3 sets `allow routed` under the guard.
+  - The count is `> 0` (case B): `deny (routed)` is right.
+  - Both counts are `0` while Docker runs: Docker uses its native nftables or has no bridge network. Treat it as case A.
+- **Which networks his rules cover.** Compare them with the P1f list. U0 adds what is missing for 8123.
+
+**P1h. Kernel matches, sysctls and interfaces for ufw** *(revision 2; read-only)*:
+```sh
+k=/lib/modules/$(uname -r); for m in xt_conntrack xt_addrtype xt_limit xt_LOG ip6t_rt ip6t_hl; do if grep -q "/$m\.ko" "$k/modules.builtin" "$k/modules.dep" 2>/dev/null; then echo "$m ok"; else echo "$m MISSING"; fi; done
+sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter
+ip -4 -br addr show | grep -v -E '^(lo|docker|br-|veth)'
+sudo snap logs ufw -n 50
+```
+Expected: all six `ok`, and no `Problem running` in the ufw log (ufw is already running, so a load error would show there). **Any `MISSING` or load problem means switching to the fallback** (§8.4), which does not use `addrtype`, `rt` or `hl`. If more than one interface listed has an address in a home network, apply D17 in U3.
 
 **P2. Ask each owner project's orchestrator** (home-assistant, zwave-js-ui, node-red, nanomq, and the kiosk owner, probably go-core): *"Does anything on another machine use port N on the hub? Does your app take inbound callbacks on any other port? Does your app use MQTT, with which client and which topics? Will HA stay on host networking?"* Record one answer per §6 row. A "yes" turns the row into a hole with that owner's source.
 
@@ -510,11 +807,109 @@ If either check fails: RB-B.
 
 **B7. Clients.** HA: the HA project (or Joachim in HA › Settings › Devices & services › MQTT) uses broker `127.0.0.1`, port 1883, and `<MQTT_USER_HA>`. Frigate: W-15 F2 with `host: 127.0.0.1` and `<MQTT_USER_FRIGATE>`. Expected: HA's MQTT integration shows connected. Rollback: remove HA's MQTT entry.
 
-### 8.3 Firewall (A)
+### 8.3 Firewall (A) with the ufw snap (preferred, revision 2)
 
-Keep session **S1** open on the hub throughout. Session **S2** is the fresh-connection proof (the command at the top of §8).
+Keep session **S1** open on the hub throughout. Session **S2** is the fresh-connection proof (the command at the top of §8). ufw is **already active** (H11). U3 covers that state and the inactive one (after a revert).
 
-**F1. Prepare the script on the laptop**, outside any repo: save §7.2 as `hub-fw.sh`. Fill `LAN4` (from P1f) and `LAN6` (from P1e), and set `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3. Save §7.3 as `hub-firewall.service`. Then copy both over (`cat` over SSH works without sftp-server on the hub):
+**U0. Urgent fixes, only if P1g found them.** Adding an allow rule cannot lock anyone out, so these run at once, without the guard:
+```sh
+sudo ufw allow 22/tcp comment 'W-18 ssh'
+sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8123 comment 'W-18 HA UI'
+```
+The first line is only needed if P1g found no rule for 22. Repeat the second for each network from P1f that his rules miss. Rollback: `sudo ufw delete allow proto tcp from <LAN_CIDR_2> to any port 8123` (never delete the 22 rule). The routed-default fix changes a default, so it waits for U3, where the guard is armed.
+
+**U1. Copy the guard and the boot unit over** (on the laptop, outside any repo). Save §7.6 as `ufw-guard.sh` and §7.7 as `hub-ufw-guard.service`, then:
+```sh
+sh -n ufw-guard.sh && ssh <HUB_SSH> 'cat > ufw-guard.sh' < ufw-guard.sh && ssh <HUB_SSH> 'cat > hub-ufw-guard.service' < hub-ufw-guard.service
+```
+
+**U2. Install both, and keep a copy of ufw's config as it is now** (on the hub):
+```sh
+sudo install -d -m 0700 /root/hub-fw && sudo install -m 0700 ~/ufw-guard.sh /root/hub-fw/ufw-guard.sh && rm ~/ufw-guard.sh
+sudo install -m 0644 ~/hub-ufw-guard.service /etc/systemd/system/hub-ufw-guard.service && rm ~/hub-ufw-guard.service
+sudo systemctl daemon-reload && sudo systemctl enable hub-ufw-guard.service
+sudo cp -a /var/snap/ufw/current/etc /root/hub-fw/ufw-etc.pre-w18
+sudo sh /root/hub-fw/ufw-guard.sh status          # expected: ufw status, legacy policies, "armed marker: absent"
+```
+Rollback:
+```sh
+sudo systemctl disable hub-ufw-guard.service && sudo rm /etc/systemd/system/hub-ufw-guard.service /root/hub-fw/ufw-guard.sh && sudo systemctl daemon-reload
+```
+
+**U3. Arm, then apply §7.5** (in S1). Run P1a again first, and put any new listener into §6.
+
+*If `sudo ufw status` says `active`* (the case now):
+```sh
+sudo ss -ltnup
+sudo sh /root/hub-fw/ufw-guard.sh arm
+```
+Expected: `ARMED. …`. Within the window, run §7.5 A–E: the routed line from D16/P1g, and E only if Q3 = 1. F is only for Q1 = 2, and G only once Frigate runs on the hub. If D17 applies (two interfaces in a home network), also put the system's own `rp_filter` back:
+```sh
+sudo sed -i -E 's@^(net/ipv4/conf/(all|default)/rp_filter=1)@#\1@' /var/snap/ufw/current/etc/ufw/sysctl.conf
+sudo systemctl restart systemd-sysctl
+```
+After that, ufw no longer sets `rp_filter`, and `systemd-sysctl` re-applies the base's own `sysctl.d` values. Which value that is, is [UNVERIFIED on Core 26], so read it with P1h's `sysctl` line.
+
+*If `sudo ufw status` says `inactive`* (for example after a revert): run §7.5 A–E first (they only write files), check them with `sudo ufw show added`, then:
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh enable
+```
+Expected: `ENABLED. …`. If `ufw enable` fails, the guard reverts on the spot. Then use the fallback (§8.4).
+
+Rollback, either case: **automatic after 600 s** (ufw disabled, policies per D16). By hand: `sudo sh /root/hub-fw/ufw-guard.sh revert`. A revert also undoes Joachim's own `enable`. His rule files stay, and `/root/hub-fw/ufw-etc.pre-w18` also holds them. To restore that config as it was before U3:
+```sh
+sudo rm -r /var/snap/ufw/current/etc && sudo cp -a /root/hub-fw/ufw-etc.pre-w18 /var/snap/ufw/current/etc
+```
+
+**U4. Check, then confirm. All of this must fit inside the 10 minutes.**
+1. V4 from a device on **each** home network: the laptop on `<LAN_CIDR_2>`, and a machine on `<LAN_CIDR_1>`.
+2. From a phone on Wi-Fi: open HA (8123).
+3. Open S2 with the fresh-connection command. If S2 cannot log in, **do nothing**: the timer reverts at 600 s.
+4. In S2:
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh confirm
+```
+Expected: `confirmed: revert timer stopped, ufw stays as it is`. If it says `NO revert timer active`, the window has passed and ufw is disabled. Re-run U3 (the inactive case).
+
+**U5. Run V2, V5, V10, and V12 after at least 10 min.** If any fails: `sudo sh /root/hub-fw/ufw-guard.sh revert`.
+
+**U6. Reboot rehearsal** (the marker makes the boot guard arm a revert):
+```sh
+sudo touch /root/hub-fw/armed
+sudo reboot
+```
+After about 1–2 min, open a fresh-connection session, run **V6 first**, then confirm:
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh status
+sudo sh /root/hub-fw/ufw-guard.sh confirm
+```
+If you cannot log in: wait until 10 min after boot, when the boot guard's revert disables ufw. Then log in and debug with `status`.
+
+**RB-U (full firewall rollback, any time):**
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh revert
+```
+This leaves:
+- ufw disabled (`ENABLED=no`; rules files kept);
+- the legacy `INPUT`/`OUTPUT` policies at ACCEPT;
+- the legacy `FORWARD` per D16;
+- ufw's sysctl values in place until reboot.
+
+Optionally, also remove our files:
+```sh
+sudo systemctl disable hub-ufw-guard.service && sudo rm /etc/systemd/system/hub-ufw-guard.service && sudo systemctl daemon-reload && sudo rm -r /root/hub-fw
+```
+`sudo snap remove ufw` is Joachim's call, and only after `revert`, because the snap has no remove hook (§3.7). **Never** a bare `sudo ufw disable` (D8), never `ufw-init flush-all`, and never `iptables-restore`.
+
+**Changing a hole later:**
+- **To add one:** `sudo ufw allow …` (live and safe), then V4 for that port from each network.
+- **To delete a rule or change a default:** `arm`, then the edit, then `confirm` from S2.
+
+### 8.4 Fallback (option a): firewall with the own script
+
+Only if the ufw path is abandoned (§4, §7.2): first `sudo sh /root/hub-fw/ufw-guard.sh revert` and check that `sudo ufw status` shows `inactive`. Keep session **S1** open on the hub throughout. Session **S2** is the fresh-connection proof (the command at the top of §8).
+
+**F1. Prepare the script on the laptop**, outside any repo: save §7.2 as `hub-fw.sh`. Fill `LAN4` (every network from P1f), `DISC4` (`<LAN_CIDR_1>` only) and `LAN6` (from P1e), and set `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3. Save §7.3 as `hub-firewall.service`. Then copy both over (`cat` over SSH works without sftp-server on the hub):
 ```sh
 sh -n hub-fw.sh && ssh <HUB_SSH> 'cat > hub-fw.sh' < hub-fw.sh && ssh <HUB_SSH> 'cat > hub-firewall.service' < hub-firewall.service
 ```
@@ -584,39 +979,54 @@ The `pre.*` and `backup/*` files are a record only. **Never `iptables-restore` (
 
 ## 9. Verification
 
-**V1. Preflight complete.** P0–P4 are recorded: owners known, the front end recorded (`(nf_tables)` expected), the backend holding Docker's chains recorded, no LAN-published DNAT in either view (or rows added), no prior `-A INPUT` in either view.
+**V1. Preflight complete.** P0–P4 are recorded: owners known; the front end recorded (`(nf_tables)` expected); the backend holding Docker's chains recorded (case A or B, D16); no LAN-published DNAT in either view (or rows added); no `-A INPUT` in either view besides ufw's jumps; *(revision 2)* the list of home networks (P1f); ufw's state, rules and routed default (P1g); all six kernel matches `ok` (P1h).
 
-**V2. Chains in place, both families:**
+**V2. Rules in place, both families** *(revision 2: ufw)*:
 ```sh
-sudo sh /root/hub-fw/hub-fw.sh status
-```
-Expected, for v4 and for v6: the first INPUT rule is `-A INPUT -j HUB-INPUT`, and the last two `HUB-INPUT` rules are `LOG … HUB-DROP` and `DROP`.
-
-**V3. A new SSH connection works.** S2 in F4 and the F7 session, each opened with the fresh-connection command.
-
-**V4. From the laptop, on the LAN:**
-```sh
-for p in 22 443 1880 1883 3000 8083 8091 8123 18555; do nc -zv -w3 <HUB_HOST> $p; done
+sudo ufw status verbose
+sudo iptables-legacy -S INPUT | head -3; sudo ip6tables-legacy -S INPUT | head -3
+sudo iptables -S INPUT | head -3
+sysctl net.ipv4.conf.all.rp_filter
 ```
 Expected:
+- `Status: active`, and `Default: deny (incoming), allow (outgoing), allow (routed)`, or `deny (routed)` in case B (D16), with `Logging: on (low)`.
+- The rules from §7.5 are listed, with each TCP hole once per network from P1f, and the `(v6)` twins for the any-source rules.
+- The legacy views start `-P INPUT DROP` and then `-A INPUT -j ufw-before-logging-input` (`ufw6-…` for v6).
+- The nf_tables view (`iptables -S`) shows **no** ufw lines, as expected (§3.7).
+- `rp_filter` is `1`, unless D17 was applied.
+
+*Fallback:* `sudo sh /root/hub-fw/hub-fw.sh status`. For v4 and v6, the first INPUT rule is `-A INPUT -j HUB-INPUT`, and the last two `HUB-INPUT` rules are `LOG … HUB-DROP` and `DROP`.
+
+**V3. A new SSH connection works**, from a device on **each** home network: S2 in U4/F4 and the U6/F7 session, each opened with the fresh-connection command, plus one fresh `ssh` from the other network.
+
+**V4. From a device on EACH home network** *(revision 2, H14)*: the laptop on `<LAN_CIDR_2>`, and a machine on `<LAN_CIDR_1>`. Run it on every network from P1f, because a missing per-network rule shows up only from that network:
+```sh
+for p in 22 443 1880 1883 3000 8083 8091 8123 8971 18555; do nc -zv -w3 <HUB_HOST> $p; done
+```
+Expected, on every network:
 - 22 and 8123 `succeeded`.
 - 443 `refused` (open, but nothing listens).
 - 18555 `succeeded` if Q3 = 1, otherwise it times out.
 - 1883 `succeeded` from the laptop only if Q1 = 2, otherwise it times out.
+- 8971 `succeeded` once Frigate runs on the hub and §7.5 G is applied. Before that it times out, because the port is closed and nothing listens.
 - Every other port **times out** (not "refused").
 - Over IPv6, if the hub has a link-local address on the LAN interface, `nc -6 -zv -w3 <HUB_LINKLOCAL>%<laptop_iface> 8123` succeeds and the same command for 1880 times out.
 
-**V5. Docker untouched, in both backends.** Compare every non-HUB rule in each saved view with the same view now (run as root, because the files are 0700):
+**V5. Docker untouched, in both backends; forward policy per D16.** Compare every rule that is not ours (not `HUB-INPUT`, not `ufw-`/`ufw6-`) in the newest saved view (from `arm`/`enable`/`apply`) with the same view now. Run as root, because the files are 0700:
 ```sh
-sudo sh -c 'd=/root/hub-fw; ts=$(ls $d/backup | sed -n "s/\.nft\.v4\$//p" | tail -1); for v in nft.v4:iptables-save nft.v6:ip6tables-save legacy.v4:iptables-legacy-save legacy.v6:ip6tables-legacy-save; do f=${v%%:*}; c=${v#*:}; [ -e "$d/backup/$ts.$f" ] || continue; grep "^-A" "$d/backup/$ts.$f" | grep -v HUB-INPUT | sort > $d/a; $c | grep "^-A" | grep -v HUB-INPUT | sort > $d/b; if cmp -s $d/a $d/b; then echo "$f SAME"; else echo "$f DIFF:"; diff $d/a $d/b; fi; done; rm -f $d/a $d/b'
+sudo sh -c 'd=/root/hub-fw; ts=$(ls $d/backup | sed -n "s/\.nft\.v4\$//p" | tail -1); for v in nft.v4:iptables-save nft.v6:ip6tables-save legacy.v4:iptables-legacy-save legacy.v6:ip6tables-legacy-save; do f=${v%%:*}; c=${v#*:}; [ -e "$d/backup/$ts.$f" ] || continue; grep "^-A" "$d/backup/$ts.$f" | grep -v -E "HUB-INPUT|ufw6?-" | sort > $d/a; $c | grep "^-A" | grep -v -E "HUB-INPUT|ufw6?-" | sort > $d/b; if cmp -s $d/a $d/b; then echo "$f SAME"; else echo "$f DIFF:"; diff $d/a $d/b; fi; done; rm -f $d/a $d/b'
+sudo iptables-legacy -S FORWARD | head -1; sudo iptables-legacy-save | grep -c '^:DOCKER'
 ```
-Expected: `SAME` for every view. A difference means Docker changed its rules in the meantime (a container restarted). Read the diff: only `DOCKER*` lines may differ, and `INPUT` and `FORWARD` must not.
+Expected:
+- `SAME` for every view. A difference means Docker changed its rules in the meantime (a container restarted). Read the diff: only `DOCKER*` lines may differ, and `INPUT` and `FORWARD` must not.
+- `-P FORWARD ACCEPT` with a count of `0` (case A), or `-P FORWARD DROP` with a count above `0` (case B).
+- *Functional check (HA project):* a bridge container still reaches the internet, for example W-1's test container. [UNVERIFIED which container is running; ask the HA orchestrator]
 
 **V6. After reboot, before confirm:**
 ```sh
-sudo sh /root/hub-fw/hub-fw.sh status
+sudo sh /root/hub-fw/ufw-guard.sh status
 ```
-Expected: the V2 picture, and `hub-fw-revert.timer` listed while `armed` exists.
+Expected: the V2 picture (ufw `active`, loaded by `ufw.srv` at boot), `hub-ufw-revert.timer` listed, and `armed marker: present`. *Fallback:* `sudo sh /root/hub-fw/hub-fw.sh status` with `hub-fw-revert.timer` listed while `armed` exists.
 
 **V7. Anonymous clients are refused (end-to-end, mandatory after every broker change, R4).** In S1, start a logged-in subscriber:
 ```sh
@@ -651,9 +1061,9 @@ Expected: only `127.0.0.1:1883` (or `0.0.0.0:1883` if Q1 = 2), no 8083, and `600
 - HA's Z-Wave and node-red/zwave panels work.
 - Nothing unexpected in the drop log:
 ```sh
-sudo journalctl -k --since -15min | grep HUB-DROP | head
+sudo journalctl -k --since -15min | grep -E 'UFW BLOCK|HUB-DROP' | head
 ```
-Any steady `HUB-DROP` from a LAN device to a port is a candidate hole: check it with its owner.
+Any steady `[UFW BLOCK]` (or fallback `HUB-DROP`) from a LAN device to a port is a candidate hole: check it with its owner. A block whose `SRC=` is on a home network that has no rule means P1f missed that network.
 
 **V12. Multicast discovery survives IGMP snooping** (at least 10 min after apply, so past the ~260 s snooping timeout). From the laptop, if `avahi-browse` is installed:
 ```sh
@@ -661,17 +1071,23 @@ avahi-browse -rt _home-assistant._tcp
 ```
 Expected: the hub's HA instance is listed, as it was before apply. HA › Settings › Devices & services also still shows new "Discovered" devices when one is added. This is reasoned, not tested (§15).
 
+**V13. ufw still loaded after a kernel, `core` or ufw refresh, or any reboot** *(revision 2; R13, R14)*:
+```sh
+sudo ufw status | head -1; sudo iptables-legacy -S INPUT | grep -c ufw; snap list ufw
+```
+Expected: `Status: active`, a count above 0, and revision 658 (or a newer revision that is still on the `core` base). If the rules are gone while `ENABLED=yes`, the hub is unfiltered (fail-open, R13). In that case check `sudo snap logs ufw`, and move to the fallback if the legacy `ip_tables` is gone.
+
 **V11. Frigate** (once W-15 runs on the hub): W-15 F4, where `frigate/available` reads `online` in HA's MQTT listener. Toggle one Frigate switch in HA and check there is no `acl deny` in `sudo snap logs nanomq -n 20`.
 
 ---
 
 ## 10. Order of operations across W-18, W-16 and W-15
 
-1. **W-18 P1–P4 + inventory (24 h)**: read-only, now.
+1. **W-18 P1–P4 + inventory**: read-only. *Revision 2:* a 9-hour overnight sample has been done (H13), and **P1g runs first**, because ufw is already on (H11). Then **U0** (SSH and missing-network 8123 rules) if P1g found gaps, with his go.
 2. **W-18 B (broker logins)**: safe now, because no client uses the broker (H5). Create the Frigate and HA accounts before any client connects.
-3. **W-18 A (firewall)**: before Frigate moves to the hub. Frigate's future ports then start closed to the LAN (§6 last row).
-4. **W-15 on the hub** (after W-7, the arm64 port): `mqtt.host: 127.0.0.1` with `<MQTT_USER_FRIGATE>`. HA reaches Frigate at `https://127.0.0.1:8971` and RTSP at `127.0.0.1:8554`. Both are loopback, so no LAN hole is needed. This makes W-16's `rtsp.access=loopback` outcome viable on the hub without breaking HA live view (W-15 R6). That choice belongs to W-16; this spec only notes it.
-5. **Interim (only if Q1 = 2):** the laptop test bench uses the hub broker. 1883 stays bound to `0.0.0.0`, and the firewall opens it to `<FRIGATE_HOST>` only (`TCP_HOST4='1883/<FRIGATE_HOST>'`). W-15's P7 (`nc -zv <BROKER_HOST> 1883` from the laptop) must succeed. In this interim, HA on the hub reaches the laptop Frigate outbound (8971, 8554), and our INPUT rules do not affect that.
+3. **W-18 A (firewall, ufw, §8.3)**: before Frigate moves to the hub. ufw is already enabled with partial rules (H11), so U1–U6 bring it under the guard and complete it, including the D16 routed fix. Frigate's future ports then start closed to the LAN, and 8971 opens with §7.5 G when Frigate is installed.
+4. **W-15 on the hub** (after W-7, the arm64 port): `mqtt.host: 127.0.0.1` with `<MQTT_USER_FRIGATE>`. *Revision 2 (W-15 rev 2 D1, D7):* HA reaches Frigate at `http://127.0.0.1:5000` and RTSP at `127.0.0.1:8554`. Both are loopback, so no LAN hole is needed for HA. People reach Frigate on 8971 from every home network once §7.5 G is applied (W-15 D12). This makes W-16's `rtsp.access=loopback` outcome viable on the hub without breaking HA live view (W-15 R6). That choice belongs to W-16; this spec only notes it.
+5. **Interim (only if Q1 = 2):** the laptop test bench uses the hub broker. 1883 stays bound to `0.0.0.0`, and the firewall opens it to `<FRIGATE_HOST>` only (§7.5 F; fallback `TCP_HOST4='1883/<FRIGATE_HOST>'`). W-15's P7 (`nc -zv <BROKER_HOST> 1883` from the laptop) must succeed. In this interim, HA on the hub reaches the laptop Frigate outbound (8971, 8554), and our INPUT rules do not affect that.
 6. **W-16** is independent of W-18: it closes anonymous RTSP on whichever host runs Frigate.
 
 ---
@@ -686,7 +1102,7 @@ Either way, add the allow rules first:
 ```sh
 sudo ufw allow from <HUB_HOST> to any port 8971 proto tcp   # HA -> Frigate UI/API
 sudo ufw allow from <HUB_HOST> to any port 8554 proto tcp   # HA -> RTSP restream (W-15 R6)
-sudo ufw allow from <LAN_CIDR> to any port 8971 proto tcp   # only if he opens Frigate from his phone
+sudo ufw allow from <LAN_CIDR_2> to any port 8971 proto tcp # only if he opens Frigate from his phone (repeat per network)
 sudo ufw allow 22/tcp                                       # only if he SSHes into the laptop
 ```
 - **If it was `Status: inactive`:** then `sudo ufw default deny incoming && sudo ufw enable`. Run `ufw enable` at the laptop's own keyboard, because it asks a yes/no question.
@@ -698,7 +1114,12 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
 
 ## 12. Risks
 
-- **R1. Lock-out.** Mitigated by D8: arm before build, confirm from a new session, persist only after confirm, and an armed reboot rehearsal. Residual: after F8, a later rule edit applied with `on` (no timer) or a broken edit followed by a reboot. **What happens on a reboot with wrong rules:** with `armed` present, the revert runs 5 min after boot. Without it, the hub stays filtered. SSH (22, any source) is still open, because no setting removes it. If even SSH fails, recovery needs the disk: remove `/writable/system-data/etc/systemd/system/multi-user.target.wants/hub-firewall.service` from another machine. **That fails if the data partition is encrypted and the recovery key is unknown** *(builder check)*. P0 checks for encryption and keeps the key. Console login on Core needs a local password user [UNVERIFIED whether the hub has one; P0 asks].
+- **R1. Lock-out.** *ufw path (revision 2):* mitigated by D8. The timer is armed before every enable or risky edit. `revert` = `ufw disable` plus forced ACCEPT policies. Confirm comes from a new session, the boot guard re-arms after an unconfirmed reboot, and a reboot rehearsal is done. Residual risks:
+  - a later risky edit made without `arm`;
+  - **ufw is already enabled without the guard** (H11). Until U2 installs the guard, a bad edit has no timer, and if 22 is missing (P1g), new SSH connections already fail. U0 comes first for that reason.
+  - **Reboot with wrong rules (ufw):** ufw loads them at boot. Without the marker there is no revert, but 22/tcp from any source stays open, because no step removes it. If even SSH fails, recovery needs the disk: set `ENABLED=no` in `/writable/system-data/var/snap/ufw/current/etc/ufw/ufw.conf` from another machine [UNVERIFIED path mapping: `/var/snap` lives under `/writable/system-data` on Core, §3.1]. The FDE caveat below applies.
+  
+  *Fallback path:* mitigated the same way: arm before build, confirm from a new session, persist only after confirm, and an armed reboot rehearsal. Residual: after F8, a later rule edit applied with `on` (no timer) or a broken edit followed by a reboot. **What happens on a reboot with wrong rules:** with `armed` present, the revert runs 5 min after boot. Without it, the hub stays filtered. SSH (22, any source) is still open, because no setting removes it. If even SSH fails, recovery needs the disk: remove `/writable/system-data/etc/systemd/system/multi-user.target.wants/hub-firewall.service` from another machine. **That fails if the data partition is encrypted and the recovery key is unknown** *(builder check)*. P0 checks for encryption and keeps the key. Console login on Core needs a local password user [UNVERIFIED whether the hub has one; P0 asks].
 - **R2. Spoofing on the same LAN** (§6 note). Source rules are not authentication.
 - **R3. Docker paths.** Bridge-published LAN ports bypass INPUT (D7, P1d). Traffic from the hub's own Docker bridges is accepted (D5), so a compromised container can reach host ports, which is the same as today. If the HA project moves HA onto the bridge (its "model B"), 8123 becomes Docker-published and bypasses INPUT, and the loopback broker becomes unreachable from HA. That is a change the HA project must announce (P2).
 - **R4. NanoMQ fail-open** when the password list is empty or does not load (§3.5). V7 after every broker change.
@@ -709,18 +1130,26 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
 - **R9. Core base changes.** If a future base changes the writable paths, the unit or the script could vanish. V2 after any `core26` refresh that changes the major version.
 - **R10. Sampling misses short-lived connections.** That is why the owner question (P2) and the counting fallback (§4 option ii) exist.
 - **R11. Unknown owners** of 3000, 18555 and the two UDP ports until P1a.
-- **R12. Mixed iptables backends** (H2, §3.2). Rules in either backend are evaluated, and an ACCEPT in one does not override a DROP in the other. `status` shows only the front-end (nf_tables) view, so P1c and V5 read both. Never `iptables-restore` a saved table, in either backend.
+- **R12. Mixed iptables backends** (H2, §3.2). Rules in either backend are evaluated, and an ACCEPT in one does not override a DROP in the other. *Revision 2:* ufw always writes the legacy backend, and the hub's `iptables -S` shows only nf_tables, so **ufw's rules are invisible to anyone who checks with plain `iptables`**. V2 says where to look, and P1c and V5 read both. Never `iptables-restore` a saved table, in either backend.
+- **R13 (revision 2). Legacy `ip_tables` removed from a future kernel.** ufw's start would fail, and the hub would boot **unfiltered** (fail-open), while `ufw.conf` still says `ENABLED=yes`. V13 after every kernel refresh or reboot. The fallback works without legacy.
+- **R14 (revision 2). An old, unmaintained userspace.** Rev 658 is a 2023-05 build on the 16.04 `core` base with iptables 1.6.0 (H12). arm64 `latest/edge` (rev 735, 0.37) is built on `core20`, and a future refresh onto a newer base may change the bundled iptables and **move ufw's rules to a different backend** at the next boot. V13 after any ufw refresh. Do not switch the ufw snap to `edge`. *Note:* `latest/stable` and `latest/candidate` are the same revision on arm64 today (658), so the channel he chose makes no difference now. Moving to `latest/stable` (`sudo snap refresh ufw --channel=latest/stable`) avoids future candidate builds, and that is his call [no question asked; low stakes].
+- **R15 (revision 2). Boot window.** `ufw.srv` starts after `network.target` (§3.7 (1)), so each boot has a few seconds with no filtering. Today there is no filtering at all. The fallback closes this window.
+- **R16 (revision 2). ufw's sysctls** (`rp_filter=1` strict, and three more) apply at every ufw start. On a hub with two interfaces in a home network (for example Wi-Fi plus Ethernet), strict reverse-path filtering can drop legitimate traffic. P1h detects that case, and D17 handles it.
+- **R17 (revision 2). A bare `ufw disable` or `ufw reset`** sets the legacy `FORWARD` policy to ACCEPT. In case B that weakens Docker's own isolation until Docker restarts. The guard's `revert` sets it per D16, and the runbook never uses a bare `disable`.
+- **R18 (revision 2). More home networks than listed.** A network missing from P1f gets timeouts on 8123 and 8971 (as H14 showed). V4 is run from every network, and V10's `[UFW BLOCK]` lines with an unknown `SRC=` reveal a missing one.
 
 ## 13. Out of scope
 
-MQTT TLS (8883): it would need `listeners.ssl` plus certs in `/var/snap/nanomq/current/certs` and the CA in each client. Egress filtering. `DOCKER-USER` rules (D7 follow-up). Router or AP-level isolation. The kiosk's auto-login (HA project). Any change to another project's snap. W-16's and W-15's own decisions. NanoMQ's REST API (stays off).
+*Revision 2:* the `ufw-docker` approach (filtering published ports through `after.rules` in `DOCKER-USER`, §3.7). Moving the ufw snap to another channel. MQTT TLS (8883): it would need `listeners.ssl` plus certs in `/var/snap/nanomq/current/certs` and the CA in each client. Egress filtering. `DOCKER-USER` rules (D7 follow-up). Router or AP-level isolation. The kiosk's auto-login (HA project). Any change to another project's snap. W-16's and W-15's own decisions. NanoMQ's REST API (stays off).
 
 ## 14. Questions for Joachim (pick one each; recommended first)
 
 - **Q1. Broker on the LAN?** 1 = loopback only: everything that uses it runs on the hub, and the laptop test bench does not use the hub broker (recommended). 2 = also reachable from the laptop test bench only, until Frigate moves to the hub.
-- **Q2. Device discovery (mDNS/SSDP) from the LAN?** 1 = keep it open, so HA keeps auto-discovering devices and the app can find HA (recommended). 2 = close it.
-- **Q3. HA camera live view (port 18555) on phones at home?** 1 = open to the home LAN once cameras are in HA (recommended). 2 = closed.
-- **Q4. 24-hour connection check before closing anything?** 1 = yes, the orchestrator samples over the existing SSH link, read-only (recommended). 2 = skip it and rely on the owner projects' answers.
+- **Q2. Device discovery (mDNS/SSDP) on the hub's own network?** 1 = keep it open, so HA keeps auto-discovering devices and the app can find HA there (recommended). 2 = close it. (It does not cross to the routed Wi-Fi network either way.)
+- **Q3. HA camera live view (port 18555) on phones at home?** 1 = open to every home network once cameras are in HA (recommended). 2 = closed.
+- **Q4. 24-hour connection check before closing anything?** 1 = yes, the orchestrator samples over the existing SSH link, read-only (recommended). 2 = skip it and rely on the owner projects' answers. *(Revision 2: a 9-hour overnight sample exists, H13, and the owners have answered. If he already answered "skip", this is settled.)*
+
+*Revision 2 adds no question.* He chose ufw himself. D16 (routed default) and D17 (`rp_filter`) are technical choices, each tied to a read-only check, not preferences.
 
 ## 15. What I did not verify
 
@@ -731,6 +1160,17 @@ MQTT TLS (8883): it would need `listeners.ssl` plus certs in `/var/snap/nanomq/c
 - That systemd-run works from an early-boot `DefaultDependencies=no` unit on Core 26 (standard systemd, not tested here). F7 is the test.
 - Which backend holds Docker's chains on the hub (P1c records it).
 - The IGMP-snooping failure mode without the IGMP accept, and that the accept prevents it: reasoned, not tested (V12).
+- *Revision 2 (ufw):*
+  - **I did not run ufw at all.** A dry run of the snap's ufw code on the laptop was refused by this session's permission check. The §7.5 commands are checked against the parser source only, not executed.
+  - That the hub's rev 658 is byte-identical to the one I downloaded (same revision and architecture).
+  - That iptables 1.6.0 from the 16.04 base works against the hub's kernel. The orchestrator's report of an enabled ufw with working 8123 rules suggests it does, but I did not see `ufw status` myself.
+  - Whether `firewall-control` lets the snap write its sysctls.
+  - Whether the hub's legacy `FORWARD` is `DROP` right now, and which case (A or B) the hub is in. P1g reads both.
+  - Whether Joachim's rules include 22/tcp (P1g).
+  - That the boot guard and `systemd-run` work on this hub (U6 rehearses them).
+  - What `rp_filter` value the Core base's own `sysctl.d` sets (D17).
+  - Whether the router forwards SSDP multicast between the home networks (§3.4).
+  - The recovery path in R1 for an encrypted disk.
 
 **Builder check** (a fresh subagent cold-read this spec, ran `sh -n`/shellcheck and exercised §7.2 against stubbed `iptables`/`systemctl`/`systemd-run`): it raised 23 points, and **all 23 were folded in**, each as my own call; none needed Joachim. The safety-relevant ones:
 - an early-boot deadlock: `systemd-run` waiting on `sysinit.target` from a `Before=network-pre.target` unit, fixed with `--no-block`, `DefaultDependencies=no`, build-then-arm at boot and `TimeoutStartSec`;
