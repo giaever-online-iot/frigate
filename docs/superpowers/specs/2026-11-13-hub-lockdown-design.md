@@ -33,7 +33,7 @@
 | # | Fact | Tag |
 |---|---|---|
 | H1 | Ubuntu Core. Snaps: home-assistant (HA in a Docker container, via the docker snap), nanomq 0.23.1 (candidate), node-red, zwave-js-ui, charmed-cloudflared, ubuntu-frame + wpe-webkit (kiosk), go-core, docker | [VERIFIED by orchestrator, read-only, 2026-11-13 ~01:40] |
-| H2 | No UFW (Core has no apt). `iptables`/`ip6tables` exist, legacy kernel interface, no nftables. An empty `/etc/ufw` exists. **Whether any iptables rules are active now is unknown** (reading them needs root) | [VERIFIED by orchestrator] / rules [UNVERIFIED] |
+| H2 | No UFW (Core has no apt). An empty `/etc/ufw` exists. **`iptables -V` and `ip6tables -V` print `v1.8.11 (nf_tables)`**: `/usr/sbin/iptables` is `iptables-nft`. The legacy binaries (`iptables-legacy*`, `xtables-legacy-multi`) also exist. The kernel has **both** `nf_tables`/`nft_compat` and `ip_tables`/`iptable_filter`/`ip6table_filter` loaded. There is no `nft` binary. The modules `xt_LOG`, `xt_limit`, `nft_log`, `nft_limit`, `xt_conntrack`, `xt_multiport` and the matching `libxt_*` extension files exist, so the LOG, limit and conntrack rules in §7.2 will build. **Which backend holds Docker's chains, and whether any rules are active now, is unknown** (reading them needs root; P1c). *(Corrected in review: the brief first said "legacy".)* | [VERIFIED by orchestrator, read-only, 2026-11-13 ~02:05] / rules and Docker's backend [UNVERIFIED; orchestrator's guess: the docker snap's own iptables is legacy] |
 | H3 | TCP listeners on all interfaces: 22 (also IPv6), 1880, 1883, 3000, 8083, 8091, 8123 (also IPv6), 18555. Loopback only: 18554, 39000, DNS stub. **Nothing on 443.** UDP: 1900, 5353 and two unidentified high ports | [VERIFIED by orchestrator, `ss` without `-p`, so no owners] |
 | H4 | NanoMQ config `/var/snap/nanomq/current/nanomq.conf`: `allow_anonymous = true`, `no_match = allow`, password and ACL includes commented out, no TLS. Both include files are NanoMQ's stock examples and neither is referenced. The data dir is world-readable (files 0644) | [VERIFIED by orchestrator] |
 | H5 | No client connected to the broker at one snapshot (01:36). The HA team knows of no MQTT client on the hub broker (nanomq was installed in Sept 2026). The NanoMQ REST API (8081) is not listening | [VERIFIED by orchestrator] / HA team's records [UNVERIFIED] |
@@ -51,7 +51,7 @@
 
 ### 3.1 Which firewall mechanism on Ubuntu Core
 
-- **What persists on Core 26.** `/etc/systemd`, `/root`, `/var/snap` and `/etc/sysctl.d` are persistent writable paths. `/etc/iptables`, `/usr/local` and `/usr/sbin` are not, because they sit on the read-only base. [RESEARCHED: canonical/core-base `main` (name `core26`), `static/usr/lib/tmpfiles.d/core-writable.conf`: `C /writable/system-data/etc/systemd`, `C /writable/system-data/root`; core24's `static/etc/system-image/writable-paths` lists the same paths as `persistent`.] The base ships the iptables binaries (`snapcraft.yaml` slice `iptables_bins`) [RESEARCHED: same repo]. Their exact paths on the hub, and whether `iptables-save` is among them, are [UNVERIFIED]. P1 checks them.
+- **What persists on Core 26.** `/etc/systemd`, `/root`, `/var/snap` and `/etc/sysctl.d` are persistent writable paths. `/etc/iptables`, `/usr/local` and `/usr/sbin` are not, because they sit on the read-only base. [RESEARCHED: canonical/core-base `main` (name `core26`), `static/usr/lib/tmpfiles.d/core-writable.conf`: `C /writable/system-data/etc/systemd`, `C /writable/system-data/root`; core24's `static/etc/system-image/writable-paths` lists the same paths as `persistent`.] The base ships the iptables binaries (`snapcraft.yaml` slice `iptables_bins`) [RESEARCHED: same repo]. On the hub the front end is `/usr/sbin/iptables` → `iptables-nft` (H2) [VERIFIED by orchestrator]. Whether `iptables-save`/`ip6tables-save` and the `-legacy-save` variants are all on PATH is [UNVERIFIED]; P1b checks.
 - **So a plain systemd unit in `/etc/systemd/system/` plus a script in `/root/hub-fw/` survives reboots.** Snap refreshes do not touch either path. A base (`core26`) refresh replaces only the read-only image [RESEARCHED: same files; the writable data lives in `/writable/system-data`].
 - **Own snap with `firewall-control`.** The interface is `deny-auto-connection: true` [RESEARCHED: canonical/snapd master `interfaces/builtin/firewall_control.go:24-30`]. Outside the store, that means installing with `--dangerous` (no refreshes, no signature) or uploading a private snap, then `snap connect` by hand. It adds a package, a build and a store identity, only to run the same iptables commands. Rejected (§4).
 - **Gadget or cloud-init.** The gadget would mean rebuilding the device image. cloud-init on Core runs at first boot, and whether it is even enabled on this hub is [UNVERIFIED]. Rejected.
@@ -63,8 +63,12 @@
 - **Published ports bypass `INPUT`.** Published container traffic is DNAT'ed in `nat PREROUTING` and goes through `FORWARD`, "before it reaches the INPUT and OUTPUT chains" [RESEARCHED: same]. The place to filter it is `DOCKER-USER`, matching on `--ctorigdstport` [RESEARCHED: same].
 - **Consequence for this hub.** HA uses host networking (H6), so 8123 and 18555 traffic **does** pass through `INPUT` and our chain filters it. A bridge-published LAN port would not be filtered. P1 lists `nat DOCKER` DNAT rules to show whether one exists today. HA project add-ons are loopback-published by default (H10), and those are unreachable from the LAN anyway.
 - **Design rule (D3).** The firewall owns one chain per family (`HUB-INPUT`) and one jump at the top of `INPUT`. It never flushes `INPUT`, never changes a chain policy, and never touches any `DOCKER*` chain, `FORWARD`, `nat` or `raw`. Restarting Docker therefore cannot undo it, and turning it off cannot break Docker.
-- **snapd** adds no iptables rules of its own that I know of [UNVERIFIED: P1's `iptables-save` shows the baseline].
-- **Backend.** Our rules and Docker's must sit in the same backend. P1 checks that `iptables -V` says `legacy`, and that `iptables-save` shows Docker's chains (which proves Docker writes to that same backend). If Docker's chains are missing while bridge networks exist, stop: Docker would be on another backend.
+- **snapd** adds no iptables rules of its own that I know of [UNVERIFIED: P1c's saves show the baseline].
+- **Backend (corrected in review).** The hub's `iptables` front end is nf_tables, and the legacy `ip_tables` tables are loaded too (H2). Docker may write to either one; the docker snap may ship its own (legacy) iptables [UNVERIFIED].
+  - **The design does not depend on the backend.** Our chain and jump live wherever the front end `iptables`/`ip6tables` puts them (nf_tables). Every command in §7.2, the revert timer included, uses only that front end. We never touch Docker's chains, so it does not matter which backend holds them.
+  - **Mixed backends: both are evaluated.** The nf_tables and legacy `INPUT` hooks each see every packet, and a DROP in either one drops it. An ACCEPT in one does **not** override a DROP in the other [RESEARCHED: netfilter hook semantics; both tables register on the same hook]. So our nf_tables DROP applies whatever a legacy INPUT says, and a legacy INPUT DROP rule (if one exists) would still drop traffic our chain accepts. P1c therefore lists `INPUT` rules in **both** views, and stops if there are any.
+  - Conntrack is shared between them, so our `ESTABLISHED,RELATED` sees every connection.
+  - P1c records both views, and V5 compares both views before and after.
 
 ### 3.3 IPv6
 
@@ -141,11 +145,11 @@ Sources: nanomq/nanomq tag `0.23.1` (`etc/nanomq.conf`, `etc/nanomq_acl.conf`, `
 - **D2. Mechanism: a systemd oneshot unit `/etc/systemd/system/hub-firewall.service` running `/bin/sh /root/hub-fw/hub-fw.sh boot`, ordered like netfilter-persistent (`DefaultDependencies=no`, `Before=network-pre.target`).** *Reason:* both paths are persistent writable paths on Core 26, and snap refreshes never touch them (§3.1). It uses only binaries the base already ships. Rules are in place before the network comes up. Calling the script through `/bin/sh` avoids depending on exec permission under `/root`.
 - **D3. One chain per family, `HUB-INPUT`, and one jump at the top of `INPUT`. Nothing else is touched.** *Reason:* Docker's chains, the `FORWARD` policy and the `nat`/`raw` tables stay exactly as Docker manages them (§3.2). A Docker restart cannot undo our rules. `off` restores the pre-apply `INPUT` exactly, by deleting only what we added.
 - **D4. Default drop is the chain's last rule, not the `INPUT` policy. Egress is not filtered.** *Reason:* while the chain is being rebuilt, a partial state is fail-open, never fail-closed. The script flushes and appends ACCEPTs and adds `DROP` last, so a failure mid-way (with `set -e`) leaves the hub reachable. Outbound stays default-allow: cloudflared needs outbound 7844 (H7), HA needs outbound to Frigate and cloud services, and the cameras are reached outbound.
-- **D5. Base allows, both families unless noted:** loopback; `ESTABLISHED,RELATED`; ICMPv6, all types, placed before the `INVALID` drop; drop `INVALID`; traffic from the hub's own Docker bridges (`docker0`, `br-+`); a rate-limited `LOG` (prefix `HUB-DROP `, 6/min) before the final DROP, so a silent break is visible in `journalctl -k`; TCP 22 from any source; TCP 443 from any source; IPv4 ICMP echo from `<LAN_CIDR>`; DHCPv4 replies (udp 67→68); DHCPv6 replies from link-local (udp 547→546). *Reasons:* loopback carries HA↔ingress panels, HA↔zwave-js (3000), the tunnel→HA leg, Frigate↔broker (target) and a kiosk on the hub using the hub's own LAN address, because Linux delivers to a local address via `lo` [UNVERIFIED on the hub: V10 checks the kiosk]. SSH comes from any source so a renumbered LAN or a remote path can never lock it out. **443 stays because Joachim asked for it. Today it has no effect at all, because nothing listens there and the tunnel is outbound-only (H3, H7). It only matters if a local HTTPS service is ever added.** The Docker bridges carry the hub's own containers, which the HA project controls. Blocking them would silently break add-ons that reach host services (R3).
+- **D5. Base allows, both families unless noted:** loopback; `ESTABLISHED,RELATED`; ICMPv6, all types, placed before the `INVALID` drop; drop `INVALID`; traffic from the hub's own Docker bridges (`docker0`, `br-+`); a rate-limited `LOG` (prefix `HUB-DROP `, 6/min) before the final DROP, so a silent break is visible in `journalctl -k`; TCP 22 from any source; TCP 443 from any source; IPv4 ICMP echo from `<LAN_CIDR>`; IGMP (IPv4) from any source; DHCPv4 replies (udp 67→68); DHCPv6 replies from link-local (udp 547→546). *Reasons:* loopback carries HA↔ingress panels, HA↔zwave-js (3000), the tunnel→HA leg, Frigate↔broker (target) and a kiosk on the hub using the hub's own LAN address, because Linux delivers to a local address via `lo` [UNVERIFIED on the hub: V10 checks the kiosk]. SSH comes from any source so a renumbered LAN or a remote path can never lock it out. **443 stays because Joachim asked for it. Today it has no effect at all, because nothing listens there and the tunnel is outbound-only (H3, H7). It only matters if a local HTTPS service is ever added.** The Docker bridges carry the hub's own containers, which the HA project controls. Blocking them would silently break add-ons that reach host services (R3). **IGMP** must be accepted because a default-drop INPUT also drops IGMP membership queries. The hub then stops answering them, and IGMP-snooping switches/APs expire its multicast groups after about 260 s, which silently breaks mDNS/SSDP receive. IPv6's MLD is already covered by the ICMPv6 accept *(review)* [UNVERIFIED: reasoned from IGMP snooping behaviour, not tested; V12].
 - **D6. Holes are explicit, per port, with an owner (table §6). The secure default is that only SSH, 443 and the tunnel work, plus the listed holes.** 8123 is KEEP from `<LAN_CIDR>` (phones and kiosk). 1883, 8083, 8091, 1880 and 3000 are **closed to the LAN**. 18555 and discovery follow Q3 and Q2. *Reason:* his steer, the orchestrator's owner facts (H6), and the inventory rule (D13).
 - **D7. The firewall does not depend on which broker runs, and Docker-published LAN ports are out of `INPUT`'s reach.** The rules filter by port, not by product: a Mosquitto add-on on 1883 later is closed just the same if it listens on the host. If P1 finds a bridge-published LAN port (a `DNAT` rule in `nat DOCKER`), that port goes on the holes list, and filtering it in `DOCKER-USER` becomes a follow-up item, not part of this one. *Reason:* H10, §3.2. One mechanism per item keeps the revert exact.
 - **D8. Lock-out safety: arm, apply, confirm from a fresh connection, then persist.**
-  - `apply` saves `iptables-save`/`ip6tables-save` backups, **arms first** a transient timer that runs `off` (`systemd-run --no-block --on-active=600`, with `DefaultDependencies=no` and `RemainAfterElapse=no`), and **refuses to build if the timer is not active**.
+  - `apply` saves backups of both backends' views (front end and `-legacy-save`), **arms first** a transient timer that runs `off` (`systemd-run --no-block --on-active=600`, with `DefaultDependencies=no` and `RemainAfterElapse=no`), and **refuses to build if the timer is not active**.
   - Joachim checks reachability (V4 and a phone on 8123), then confirms from a **new, non-multiplexed** SSH connection (`-o ControlMaster=no -o ControlPath=none`). That proves new connections are accepted, not just the existing one.
   - `confirm` refuses if the timer has already fired or the jump is missing, so it cannot "confirm" a state that has already been reverted.
   - The unit is enabled only after confirm.
@@ -270,6 +274,7 @@ build() {   # $1 = v4 | v6
   done
   if [ "$f" = v4 ]; then
     for n in $nets; do $f -A "$C" -s "$n" -p icmp --icmp-type echo-request -j ACCEPT; done
+    $f -A "$C" -p igmp -j ACCEPT    # answer IGMP queries, or snooping switches/APs prune the hub's mDNS/SSDP groups (~260 s)
     $f -A "$C" -p udp --sport 67 --dport 68 -j ACCEPT
     for hp in $TCP_HOST4; do $f -A "$C" -s "${hp#*/}" -p tcp --dport "${hp%%/*}" -j ACCEPT; done
   else
@@ -316,7 +321,10 @@ status() {
 case "${1:-}" in
   apply)
     umask 077; mkdir -p "$DIR/backup"; ts=$(date -u +%Y%m%dT%H%M%SZ)
-    iptables-save > "$DIR/backup/$ts.v4"; ip6tables-save > "$DIR/backup/$ts.v6"
+    iptables-save > "$DIR/backup/$ts.nft.v4"; ip6tables-save > "$DIR/backup/$ts.nft.v6"   # front end (nf_tables on the hub)
+    if command -v iptables-legacy-save >/dev/null; then
+      iptables-legacy-save > "$DIR/backup/$ts.legacy.v4"; ip6tables-legacy-save > "$DIR/backup/$ts.legacy.v6"
+    fi
     arm; sleep 1
     systemctl is-active --quiet hub-fw-revert.timer || { echo "hub-fw: revert timer did not start: NOT applying" >&2; exit 1; }
     build v4; build v6
@@ -421,24 +429,24 @@ grep -c . /var/lib/extrausers/shadow 2>/dev/null   # >0 => some local user exist
 sudo ss -ltnup
 ```
 
-**P1b. Tools and backend.** All five paths must print, and the version must say `(legacy)`. If it says `(nf_tables)`, **stop**: the spec assumes legacy (H2).
+**P1b. Tools and front end.** All paths must print. `iptables -V` is expected to say `(nf_tables)` (H2). That is fine, because the script uses only this front end (§3.2). The `-legacy-save` tools are only used to read the legacy view.
 ```sh
-command -v iptables ip6tables iptables-save ip6tables-save systemd-run
-sudo iptables -V
+command -v iptables ip6tables iptables-save ip6tables-save iptables-legacy-save ip6tables-legacy-save systemd-run
+sudo iptables -V; sudo ip6tables -V
 ```
 
 **P1c. Baseline**, kept in a root-only persistent place, because a 24 h inventory may span a reboot:
 ```sh
 sudo install -d -m 0700 /root/hub-fw
-sudo sh -c 'iptables-save > /root/hub-fw/pre.v4; ip6tables-save > /root/hub-fw/pre.v6'
-sudo grep -c '^:DOCKER' /root/hub-fw/pre.v4        # must be >= 1 while Docker runs: proves Docker uses this backend; 0 => stop
-sudo grep -E '^-A INPUT' /root/hub-fw/pre.v4 /root/hub-fw/pre.v6   # expected: nothing
+sudo sh -c 'cd /root/hub-fw && iptables-save > pre.nft.v4 && ip6tables-save > pre.nft.v6 && iptables-legacy-save > pre.legacy.v4 && ip6tables-legacy-save > pre.legacy.v6'
+sudo grep -c '^:DOCKER' /root/hub-fw/pre.nft.v4 /root/hub-fw/pre.legacy.v4      # record which view holds Docker's chains
+sudo grep -E '^-A INPUT' /root/hub-fw/pre.*.v4 /root/hub-fw/pre.*.v6             # expected: nothing, in either backend
 ```
-If any `-A INPUT` line exists, **stop** and add its ports to §6. Our jump goes in at position 1, so its final DROP would override that ACCEPT.
+Record which backend shows `:DOCKER` chains (expected ≥ 1 in exactly one view while Docker runs). **Zero in the nft view is not a stop on its own**, because the design does not depend on the backend (§3.2). If **any** `-A INPUT` line exists in **either** backend, **stop** and add its ports to §6. A legacy DROP would still apply next to ours, and our final DROP would override an ACCEPT in either view.
 
 **P1d. Docker-published LAN ports** (these bypass INPUT, D7):
 ```sh
-sudo grep -E '^-A DOCKER .*DNAT' /root/hub-fw/pre.v4 | grep -v -- '-d 127\.'
+sudo grep -h -E '^-A DOCKER .*DNAT' /root/hub-fw/pre.nft.v4 /root/hub-fw/pre.legacy.v4 | grep -v -- '-d 127\.'
 ```
 Expected: nothing. Loopback publishes (`-d 127.0.0.1/32`) are filtered out, because they cannot be reached from the LAN anyway. Any line left is a LAN-published port: add it to §6 and **stop** (filtering it in DOCKER-USER is a follow-up).
 
@@ -568,7 +576,7 @@ That restores the pre-apply `INPUT` exactly (D3). Optionally, also remove the fi
 ```sh
 sudo rm /etc/systemd/system/hub-firewall.service && sudo systemctl daemon-reload && sudo rm -r /root/hub-fw
 ```
-The `pre.*` and `backup/*` files are a record only. **Never `iptables-restore` them**, because that would overwrite Docker's current chains.
+The `pre.*` and `backup/*` files are a record only. **Never `iptables-restore` (or `iptables-legacy-restore`) them**, because that would overwrite Docker's current chains in whichever backend holds them.
 
 **Changing a hole later:** edit the settings on the laptop copy, then run F1, F2, F3 and F4 again. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**, because it has no timer.
 
@@ -576,7 +584,7 @@ The `pre.*` and `backup/*` files are a record only. **Never `iptables-restore` t
 
 ## 9. Verification
 
-**V1. Preflight complete.** P0–P4 are recorded: owners known, `(legacy)`, `:DOCKER` count ≥ 1, no LAN-published DNAT (or rows added), no prior `-A INPUT`.
+**V1. Preflight complete.** P0–P4 are recorded: owners known, the front end recorded (`(nf_tables)` expected), the backend holding Docker's chains recorded, no LAN-published DNAT in either view (or rows added), no prior `-A INPUT` in either view.
 
 **V2. Chains in place, both families:**
 ```sh
@@ -598,11 +606,11 @@ Expected:
 - Every other port **times out** (not "refused").
 - Over IPv6, if the hub has a link-local address on the LAN interface, `nc -6 -zv -w3 <HUB_LINKLOCAL>%<laptop_iface> 8123` succeeds and the same command for 1880 times out.
 
-**V5. Docker untouched.** Compare every non-HUB rule with the pre-apply backup (run as root, because the files are 0700):
+**V5. Docker untouched, in both backends.** Compare every non-HUB rule in each saved view with the same view now (run as root, because the files are 0700):
 ```sh
-sudo sh -c 'b=$(ls /root/hub-fw/backup/*.v4 | tail -1); grep "^-A" "$b" | grep -v HUB-INPUT | sort > /root/hub-fw/a; iptables-save | grep "^-A" | grep -v HUB-INPUT | sort > /root/hub-fw/b; diff /root/hub-fw/a /root/hub-fw/b && echo SAME; rm -f /root/hub-fw/a /root/hub-fw/b'
+sudo sh -c 'd=/root/hub-fw; ts=$(ls $d/backup | sed -n "s/\.nft\.v4\$//p" | tail -1); for v in nft.v4:iptables-save nft.v6:ip6tables-save legacy.v4:iptables-legacy-save legacy.v6:ip6tables-legacy-save; do f=${v%%:*}; c=${v#*:}; [ -e "$d/backup/$ts.$f" ] || continue; grep "^-A" "$d/backup/$ts.$f" | grep -v HUB-INPUT | sort > $d/a; $c | grep "^-A" | grep -v HUB-INPUT | sort > $d/b; if cmp -s $d/a $d/b; then echo "$f SAME"; else echo "$f DIFF:"; diff $d/a $d/b; fi; done; rm -f $d/a $d/b'
 ```
-Expected: `SAME`. A difference means Docker changed its rules in the meantime (a container restarted). Read the diff: only `DOCKER*` lines may differ, and `INPUT` and `FORWARD` must not.
+Expected: `SAME` for every view. A difference means Docker changed its rules in the meantime (a container restarted). Read the diff: only `DOCKER*` lines may differ, and `INPUT` and `FORWARD` must not.
 
 **V6. After reboot, before confirm:**
 ```sh
@@ -646,6 +654,12 @@ Expected: only `127.0.0.1:1883` (or `0.0.0.0:1883` if Q1 = 2), no 8083, and `600
 sudo journalctl -k --since -15min | grep HUB-DROP | head
 ```
 Any steady `HUB-DROP` from a LAN device to a port is a candidate hole: check it with its owner.
+
+**V12. Multicast discovery survives IGMP snooping** (at least 10 min after apply, so past the ~260 s snooping timeout). From the laptop, if `avahi-browse` is installed:
+```sh
+avahi-browse -rt _home-assistant._tcp
+```
+Expected: the hub's HA instance is listed, as it was before apply. HA › Settings › Devices & services also still shows new "Discovered" devices when one is added. This is reasoned, not tested (§15).
 
 **V11. Frigate** (once W-15 runs on the hub): W-15 F4, where `frigate/available` reads `online` in HA's MQTT listener. Toggle one Frigate switch in HA and check there is no `acl deny` in `sudo snap logs nanomq -n 20`.
 
@@ -695,6 +709,7 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
 - **R9. Core base changes.** If a future base changes the writable paths, the unit or the script could vanish. V2 after any `core26` refresh that changes the major version.
 - **R10. Sampling misses short-lived connections.** That is why the owner question (P2) and the counting fallback (§4 option ii) exist.
 - **R11. Unknown owners** of 3000, 18555 and the two UDP ports until P1a.
+- **R12. Mixed iptables backends** (H2, §3.2). Rules in either backend are evaluated, and an ACCEPT in one does not override a DROP in the other. `status` shows only the front-end (nf_tables) view, so P1c and V5 read both. Never `iptables-restore` a saved table, in either backend.
 
 ## 13. Out of scope
 
@@ -714,6 +729,8 @@ MQTT TLS (8883): it would need `listeners.ssl` plus certs in `/var/snap/nanomq/c
 - HA behaviour with 5353/1900/18555 closed (reasoned, not tested). The node-red and zwave-js-ui MQTT prefixes.
 - The snapd version on the hub (the `cp -av` behaviour was read on snapd master).
 - That systemd-run works from an early-boot `DefaultDependencies=no` unit on Core 26 (standard systemd, not tested here). F7 is the test.
+- Which backend holds Docker's chains on the hub (P1c records it).
+- The IGMP-snooping failure mode without the IGMP accept, and that the accept prevents it: reasoned, not tested (V12).
 
 **Builder check** (a fresh subagent cold-read this spec, ran `sh -n`/shellcheck and exercised §7.2 against stubbed `iptables`/`systemctl`/`systemd-run`): it raised 23 points, and **all 23 were folded in**, each as my own call; none needed Joachim. The safety-relevant ones:
 - an early-boot deadlock: `systemd-run` waiting on `sysinit.target` from a `Before=network-pre.target` unit, fixed with `--no-block`, `DefaultDependencies=no`, build-then-arm at boot and `TimeoutStartSec`;
@@ -726,3 +743,7 @@ MQTT TLS (8883): it would need `listeners.ssl` plus certs in `/var/snap/nanomq/c
 - the FDE recovery-key caveat (P0).
 
 The others: probe account creation (B1/B2), the mode recheck after re-edits (B2/B6), the default-interface CIDR (P1f), the full V4 port list plus IPv6, F7/V6 order, HA's extra Frigate topics, the drop LOG, multi-CIDR ICMP, the 600 s window with checks before confirm, `cat`-over-SSH instead of `scp`/paste, the `self` class in the sampler, `127.0.0.1` not `localhost`, and the split §11 UFW block. §14's questions did not change.
+
+**Spec review** (orchestrator, approve_with_changes at `088b34c`). Two required changes, both folded:
+1. **Backend:** the hub's front end is nf_tables, not legacy, and both kernel backends are loaded. H2, §3.2, P1b, P1c, P1d, V1, V5, the `apply` backups and R12 were rewritten to be backend-independent, with dual-view checks and the mixed-backend note. The module and extension availability is recorded as verified (H2).
+2. **IGMP:** IPv4 IGMP is now accepted in `build()` (D5), and V12 checks multicast discovery after the snooping timeout.
