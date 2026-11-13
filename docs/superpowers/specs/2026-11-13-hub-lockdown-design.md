@@ -264,7 +264,7 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
   - `:DOCKER` chains in the **legacy** IPv4 table → `ufw default deny routed`;
   - otherwise (in nf_tables, in Docker's native nftables, or none) → `ufw default allow routed`.
   
-  The guard's `revert` applies the same rule per family to the legacy `FORWARD` policy. *Reason:* §3.7 (2). The shipped `DROP` silently breaks new forwarded connections for bridge containers whenever Docker's rules are not in the legacy table (case A). `ACCEPT` in case B would weaken Docker's own isolation. With this rule, ufw changes nothing about forwarding, which is Docker's business (D3, D7). It keys on Docker's chains, not on a pre-ufw snapshot, because ufw is already enabled (H11) and the pre-ufw policy is gone. V5 checks it. **Urgent now:** if the hub is in case A, Joachim's enable has already set the legacy `FORWARD` to `DROP` (shipped default). P1g checks this first, and §8.3 U3 fixes it under the guard.
+  The guard's `revert` applies the same rule **per family** to the legacy `FORWARD` policy. ufw's own routed default is a single setting for both families. Keying it on the IPv4 table is correct in every realistic case, because Docker writes both families with the same binary. A mismatch shows up in V5. *Reason:* §3.7 (2). The shipped `DROP` silently breaks new forwarded connections for bridge containers whenever Docker's rules are not in the legacy table (case A). `ACCEPT` in case B would weaken Docker's own isolation. With this rule, ufw changes nothing about forwarding, which is Docker's business (D3, D7). It keys on Docker's chains, not on a pre-ufw snapshot, because ufw is already enabled (H11) and the pre-ufw policy is gone. V5 checks it. **Urgent now:** if the hub is in case A, Joachim's enable has already set the legacy `FORWARD` to `DROP` (shipped default). P1g checks this first, and §8.3 U3 fixes it under the guard.
 - **D17 (new in revision 2). ufw's sysctl file stays as shipped, unless P1h shows two interfaces in the LAN.** In that case, comment out the two `rp_filter` lines in `/var/snap/ufw/current/etc/ufw/sysctl.conf` before enabling. *Reason:* the other values are standard hardening with no effect on this hub's traffic. Strict `rp_filter` is the only one that can drop legitimate traffic, and only on a multi-homed host (§3.7 (2), R16). An edited file is kept across ufw refreshes (`bin/srv` does not overwrite admin-edited files).
 
 ---
@@ -517,22 +517,32 @@ auth {
 
 ### 7.5 The ufw rule set (revision 2; run on the hub; D5, D6, D16)
 
-The syntax was checked against ufw 0.36.2's parser (`ufw/parser.py`: the full form `proto … from … port … to … port …`, `in on <iface>`, `comment`; `igmp` is an IPv4-only, portless protocol, `util.py:41-43`). It was **not executed** (§3.7). A literal `<…>` placeholder fails ufw's address check (`ERROR: Bad source address`), so an unfilled line cannot load anything. ufw skips a rule that already exists (`Skipping adding existing rule`), so re-running a line is harmless. Every `<LAN_CIDR_n>` line is repeated once per network that P1f lists.
+The syntax was checked against ufw 0.36.2's parser (`ufw/parser.py`: the full form `proto … from … port … to … port …`, `in on <iface>`, `comment`; `igmp` is an IPv4-only, portless protocol, `util.py:41-43`). It was **not executed** (§3.7).
+
+**Fill the placeholders before pasting. Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. It fails with `cannot open LAN_CIDR_1`, or, if such a file exists, it silently creates a different rule (a source-port rule from any address) *(builder check)*. Fill them on the laptop, for example with `sed -e 's#<LAN_CIDR_1>#…#g' -e 's#<LAN_CIDR_2>#…#g'` on a copy outside any repo, then check with `grep -c '<' copy` (expected `0`).
+
+**Expected output of each `ufw` line:**
+- `Rule added`, `Rule added (v6)`, `Rules updated` or `Rules updated (v6)` (the last two when ufw is inactive);
+- `Skipping adding existing rule` (the identical rule is already there);
+- `Rule updated`: the same rule existed with a different comment or action, and was replaced, not duplicated.
+
+Anything starting with `ERROR` is a fail. Every `<LAN_CIDR_n>` line is repeated once per network that P1f lists.
 
 ```sh
-# A. Defaults (D4, D16). Pick ONE routed line from P1g: legacy :DOCKER chains = 0 -> allow; > 0 -> deny
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw default allow routed
-# sudo ufw default deny routed
-sudo ufw logging low
-
-# B. Always (D5)
+# B. Always, FIRST (D5)
 sudo ufw allow 22/tcp comment 'W-18 ssh'
 sudo ufw allow 443/tcp comment 'W-18 https, his steer'
 sudo ufw allow in on docker0 comment 'W-18 hub containers'
 sudo ufw allow in on br-+ comment 'W-18 hub containers'
 sudo ufw allow proto igmp from any to 224.0.0.0/4 comment 'W-18 IGMP'
+
+# A. Defaults (D4, D16). UNCOMMENT exactly ONE routed line, per P1g:
+#    legacy :DOCKER chains = 0 (case A) -> allow;  > 0 (case B) -> deny
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+# sudo ufw default allow routed
+# sudo ufw default deny routed
+sudo ufw logging low
 
 # C. HA UI from EVERY home network (D6, H13, H14), plus IPv6 link-local
 sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8123 comment 'W-18 HA UI'
@@ -558,7 +568,7 @@ sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8971 comment 'W-18 Frigat
 sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8971 comment 'W-18 Frigate UI'
 sudo ufw allow proto tcp from fe80::/10 to any port 8971 comment 'W-18 Frigate UI v6'
 ```
-If P1e found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`. Not needed as user rules, because `before*.rules` already has them (§3.7): loopback, established, ICMP/ICMPv6, DHCP/DHCPv6 replies, and mDNS/SSDP **to** their multicast groups. Joachim's existing rules (H11) overlap C and D. Keep them. If a line differs only in form (for example, no `proto`), both versions can stay, because the duplicate is harmless. `sudo ufw status numbered` lists them.
+If P1e found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`. Not needed as user rules, because `before*.rules` already has them (§3.7): loopback, established, ICMP/ICMPv6, DHCP/DHCPv6 replies, and mDNS/SSDP **to** their multicast groups. Joachim's existing rules (H11) overlap C and D. Keep them. A rule that matches one of ours apart from its comment is **replaced** (`Rule updated`). A rule written in a different form but with the same effect (for example, no `proto`) stays as a harmless duplicate. `sudo ufw status numbered` lists them all.
 
 ### 7.6 Guard script `/root/hub-fw/ufw-guard.sh` (D8)
 
@@ -576,9 +586,17 @@ set -eu
 REVERT_SECONDS=600
 DIR=/root/hub-fw
 UFW=/snap/bin/ufw
+CONF=/var/snap/ufw/current/etc/ufw/ufw.conf
 U=hub-ufw-revert
 
-ufw_active() { "$UFW" status | grep -q '^Status: active'; }
+ufw_active() { timeout 60 "$UFW" status | grep -q '^Status: active'; }   # ufw's lock waits forever: bound it
+
+loaded_ok() {   # before*.rules really loaded: ESTABLISHED accept present in both families
+  iptables-legacy -S ufw-before-input 2>/dev/null | grep -q ESTABLISHED &&
+    ip6tables-legacy -S ufw6-before-input 2>/dev/null | grep -q ESTABLISHED
+}
+
+set_conf_disabled() { sed -i 's/^ENABLED=.*/ENABLED=no/' "$CONF"; }   # so a reboot never reloads a bad set
 
 record() {   # all four iptables views + ufw's config (a record only: never restored with iptables-restore)
   umask 077; mkdir -p "$DIR/backup"; ts=$(date -u +%Y%m%dT%H%M%SZ)
@@ -603,26 +621,36 @@ arm() {   # --no-block: never waits on boot ordering; RemainAfterElapse=no: a fi
 }
 
 revert() {
-  "$UFW" disable || echo "ufw-guard: 'ufw disable' failed; forcing the policies anyway" >&2
+  ok=yes
+  if ! timeout 120 "$UFW" disable; then
+    ok=no; set_conf_disabled || true
+    echo "ufw-guard: 'ufw disable' FAILED: set ENABLED=no by hand, forcing the policies" >&2
+  fi
   for f in iptables-legacy ip6tables-legacy; do       # belt and braces: open INPUT/OUTPUT whatever ufw did
     $f -P INPUT ACCEPT; $f -P OUTPUT ACCEPT
   done
   p4=$(docker_fwd iptables-legacy-save); p6=$(docker_fwd ip6tables-legacy-save)   # D16: ufw disable leaves ACCEPT
   iptables-legacy -P FORWARD "$p4"; ip6tables-legacy -P FORWARD "$p6"
-  rm -f "$DIR/armed"
-  echo "reverted: ufw disable run, legacy INPUT/OUTPUT ACCEPT, FORWARD v4=$p4 v6=$p6"
+  if [ "$ok" = yes ]; then
+    rm -f "$DIR/armed"
+    echo "reverted: ufw disabled, legacy INPUT/OUTPUT ACCEPT, FORWARD v4=$p4 v6=$p6"
+  else   # keep the marker: the boot guard re-arms another revert after a reboot
+    echo "PARTLY reverted: policies open (FORWARD v4=$p4 v6=$p6), ENABLED=no; ufw's chains may remain. Check: status" >&2
+    return 1
+  fi
 }
 
 case "${1:-}" in
   enable)
     if ufw_active; then echo "ufw-guard: ufw is already active: use 'arm' before a risky edit" >&2; exit 1; fi
     record
+    set_conf_disabled   # ENABLED=no first, so ufw reports a failed start instead of hiding it
     if ! arm; then rm -f "$DIR/armed"; echo "ufw-guard: revert timer did not start: NOT enabling" >&2; exit 1; fi
-    if "$UFW" --force enable; then
+    if timeout 120 "$UFW" --force enable && loaded_ok; then
       echo "ENABLED. ufw is disabled again in ${REVERT_SECONDS}s unless confirmed from a NEW ssh session: sudo sh $DIR/ufw-guard.sh confirm"
     else
-      echo "ufw-guard: 'ufw enable' FAILED: reverting now" >&2
-      revert; systemctl stop "$U.timer" 2>/dev/null || true; exit 1
+      echo "ufw-guard: 'ufw enable' FAILED or its base rules did not load: reverting now" >&2
+      revert || true; systemctl stop "$U.timer" 2>/dev/null || true; exit 1
     fi ;;
   arm)
     if ! ufw_active; then echo "ufw-guard: ufw is not active: use 'enable'" >&2; exit 1; fi
@@ -630,34 +658,50 @@ case "${1:-}" in
     if ! arm; then rm -f "$DIR/armed"; echo "ufw-guard: revert timer did not start: do NOT make the edit" >&2; exit 1; fi
     echo "ARMED. Make the edit now; ufw is disabled in ${REVERT_SECONDS}s unless confirmed from a NEW ssh session" ;;
   confirm)
-    systemctl is-active --quiet "$U.timer" ||
-      { echo "ufw-guard: NO revert timer active: it already fired (ufw is DISABLED) or was never armed. Check: status" >&2; exit 1; }
+    if ! systemctl is-active --quiet "$U.timer"; then
+      if ufw_active; then
+        echo "ufw-guard: NO revert timer, ufw is ACTIVE: never armed, or arming failed (journalctl -b -u hub-ufw-guard). Nothing to confirm." >&2
+      else
+        echo "ufw-guard: NO revert timer, ufw is DISABLED: the revert already ran. Check: status" >&2
+      fi
+      exit 1
+    fi
     ufw_active || { echo "ufw-guard: ufw is not active: not confirming; let the timer revert" >&2; exit 1; }
-    systemctl stop "$U.timer"; rm -f "$DIR/armed"
-    echo "confirmed: revert timer stopped, ufw stays as it is" ;;
+    loaded_ok || { echo "ufw-guard: ufw's base rules (ESTABLISHED) are missing: not confirming; let the timer revert" >&2; exit 1; }
+    systemctl stop "$U.timer"
+    if [ -e "$DIR/armed" ] && ufw_active; then   # the timer did not fire between the checks and the stop
+      rm -f "$DIR/armed"; echo "confirmed: revert timer stopped, ufw stays as it is"
+    else
+      echo "ufw-guard: the revert fired while confirming: ufw is DISABLED. Check: status" >&2; exit 1
+    fi ;;
   revert) revert ;;
   boot)
-    if [ -e "$DIR/armed" ]; then arm || echo "ufw-guard: arming failed at boot" >&2; fi ;;
+    if [ -e "$DIR/armed" ]; then arm || { echo "ufw-guard: arming FAILED at boot" >&2; exit 1; }; fi ;;
   status)
-    "$UFW" status verbose || true
+    timeout 60 "$UFW" status verbose || true
     echo "== legacy policies"; iptables-legacy -S | grep '^-P' || true; ip6tables-legacy -S | grep '^-P' || true
+    if loaded_ok; then echo "base rules: loaded"; else echo "base rules: NOT loaded"; fi
     systemctl list-timers --all --no-pager "$U.timer" 2>/dev/null || true
     if [ -e "$DIR/armed" ]; then echo "armed marker: present"; else echo "armed marker: absent"; fi ;;
   *) echo "usage: $0 enable|arm|confirm|revert|boot|status" >&2; exit 2 ;;
 esac
 ```
-[VERIFIED in this session, against stubbed `ufw`, `systemctl`, `systemd-run` and `iptables*`, not on the hub: `sh -n` and `shellcheck` are clean. The script does what it should in these cases:
-- enable followed by confirm (the timer and the marker are gone);
-- `enable` refused while ufw is active;
-- confirm refused with no timer, and refused while ufw is inactive;
-- revert sets the legacy `FORWARD` policy to `ACCEPT` without legacy `:DOCKER` chains and to `DROP` with them, and forces INPUT/OUTPUT ACCEPT even when `ufw disable` fails;
-- no timer means no `ufw enable`;
-- a failed `ufw enable` reverts at once and stops the timer;
-- `arm` refused on an inactive ufw;
-- `arm` on an active ufw takes a backup and arms;
-- `boot` arms only when the marker exists.
+[VERIFIED in this session, against stubbed `ufw`, `systemctl`, `systemd-run` and `iptables*`, not on the hub. `sh -n` and `shellcheck` are clean. After the builder check, the script does the following:
+- enable then confirm works, and the marker and the timer are gone afterwards;
+- `enable` first sets `ENABLED=no`, so a stale `ENABLED=yes` cannot hide a failed start;
+- `enable` reverts at once if the base rules (ESTABLISHED) did not load, and stops the timer;
+- `confirm` refuses when the base rules are missing, refuses with no timer (with separate messages for "ufw active, never armed" and "revert already ran"), and refuses if the revert fires between its checks and stopping the timer;
+- `revert` with a failing `ufw disable` sets `ENABLED=no` by hand, forces the policies open, **keeps** the marker and exits 1;
+- `revert` sets FORWARD per D16 (DROP with legacy `:DOCKER` chains, ACCEPT without);
+- `boot` exits 1 when arming fails;
+- no timer means no `enable`.
 
-Mutation tests: removing confirm's timer check, enabling before arming, and inverting `docker_fwd` each make the matching case fail.]
+Mutation tests: each of these makes its case fail as it should:
+- removing confirm's timer check;
+- enabling before arming;
+- inverting `docker_fwd`;
+- removing confirm's base-rules check;
+- removing the `ENABLED=no` fallback in `revert`.]
 
 ### 7.7 Boot-guard unit `/etc/systemd/system/hub-ufw-guard.service` (D8)
 
@@ -681,7 +725,7 @@ It has default dependencies, so it runs after `basic.target`. `systemd-run --no-
 
 ## 8. Operator runbook
 
-Who runs what: **P** steps are read-only, and the orchestrator may run them over its SSH master (the `sudo` reads change nothing). **B**, **U** (and fallback **F**) steps change the hub and need **Joachim's direct go** at the hub. *Revision 2:* U0 is the exception only in urgency, not in authority: it still needs his go. Every command is in a code block, so copy it from there (*builder check*: commands inside table cells carried markdown escapes).
+Who runs what: **P** steps are read-only, and the orchestrator may run them over its SSH master, **except P0, which is Joachim's alone** (the `sudo` reads change nothing). **B**, **U** (and fallback **F**) steps change the hub and need **Joachim's direct go** at the hub. *Revision 2:* U0 is the exception only in urgency, not in authority: it still needs his go. Every command is in a code block, so copy it from there (*builder check*: commands inside table cells carried markdown escapes).
 
 **A "new SSH session" means a fresh TCP connection.** If the laptop's SSH config multiplexes (ControlMaster/ControlPersist, as the orchestrator's master does), a plain `ssh` reuses the old connection and proves nothing. Always open the proof session with:
 ```sh
@@ -690,7 +734,7 @@ ssh -o ControlMaster=no -o ControlPath=none <HUB_SSH>
 
 ### 8.1 Preflight (read-only)
 
-**P0. Recovery readiness** *(builder check)*. Find out whether the data partition is encrypted and whether a console login exists. R1's last-resort disk route depends on both.
+**P0. Recovery readiness** *(builder check)*. **Joachim only, at his own terminal.** It prints the disk recovery key, which must never reach an agent's transcript *(revision 2 builder check)*. Find out whether the data partition is encrypted and whether a console login exists. R1's last-resort disk route depends on both.
 ```sh
 sudo snap recovery --show-keys 2>&1 | head -3     # keys shown => FDE is on: store them in his password manager
 grep -c . /var/lib/extrausers/shadow 2>/dev/null   # >0 => some local user exists; whether it has a console password is his to know
@@ -703,7 +747,7 @@ sudo ss -ltnup
 
 **P1b. Tools and front end.** All paths must print. `iptables -V` is expected to say `(nf_tables)` (H2). That is fine, because the script uses only this front end (§3.2). The `-legacy-save` tools are only used to read the legacy view.
 ```sh
-command -v iptables ip6tables iptables-save ip6tables-save iptables-legacy-save ip6tables-legacy-save systemd-run
+command -v iptables ip6tables iptables-save ip6tables-save iptables-legacy iptables-legacy-save ip6tables-legacy ip6tables-legacy-save systemd-run timeout
 sudo iptables -V; sudo ip6tables -V
 ```
 
@@ -750,12 +794,16 @@ Record:
 
 **P1h. Kernel matches, sysctls and interfaces for ufw** *(revision 2; read-only)*:
 ```sh
-k=/lib/modules/$(uname -r); for m in xt_conntrack xt_addrtype xt_limit xt_LOG ip6t_rt ip6t_hl; do if grep -q "/$m\.ko" "$k/modules.builtin" "$k/modules.dep" 2>/dev/null; then echo "$m ok"; else echo "$m MISSING"; fi; done
+k=/lib/modules/$(uname -r); for m in xt_conntrack xt_addrtype xt_limit xt_LOG xt_tcpudp xt_hl ip6t_rt ipt_REJECT ip6t_REJECT; do if grep -q "/$m\.ko" "$k/modules.builtin" "$k/modules.dep" 2>/dev/null; then echo "$m ok"; else echo "$m MISSING"; fi; done
+sudo iptables-legacy -S ufw-before-input | grep -c ESTABLISHED; sudo ip6tables-legacy -S ufw6-before-input | grep -c -e ESTABLISHED -e hl-eq
 sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter
 ip -4 -br addr show | grep -v -E '^(lo|docker|br-|veth)'
-sudo snap logs ufw -n 50
 ```
-Expected: all six `ok`, and no `Problem running` in the ufw log (ufw is already running, so a load error would show there). **Any `MISSING` or load problem means switching to the fallback** (§8.4), which does not use `addrtype`, `rt` or `hl`. If more than one interface listed has an address in a home network, apply D17 in U3.
+Expected:
+- All nine `ok`. `ip6t_hl` is only an alias of `xt_hl` on current kernels, so the check names `xt_hl` *(builder check)*. `ipt_REJECT`/`ip6t_REJECT` are needed by the shipped `user*.rules`.
+- **Both counts above 0.** That is the runtime proof that ufw's base rules really loaded. ufw is already on, and Joachim enabled it from the command line, so a load error would have gone to his terminal, not to a log.
+
+**Any `MISSING` or a count of 0 means switching to the fallback** (§8.4), which does not use `addrtype`, `rt` or `hl`. If more than one interface listed has an address in a home network, apply D17 in U3.
 
 **P2. Ask each owner project's orchestrator** (home-assistant, zwave-js-ui, node-red, nanomq, and the kiosk owner, probably go-core): *"Does anything on another machine use port N on the hub? Does your app take inbound callbacks on any other port? Does your app use MQTT, with which client and which topics? Will HA stay on host networking?"* Record one answer per §6 row. A "yes" turns the row into a hole with that owner's source.
 
@@ -816,7 +864,7 @@ Keep session **S1** open on the hub throughout. Session **S2** is the fresh-conn
 sudo ufw allow 22/tcp comment 'W-18 ssh'
 sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8123 comment 'W-18 HA UI'
 ```
-The first line is only needed if P1g found no rule for 22. Repeat the second for each network from P1f that his rules miss. Rollback: `sudo ufw delete allow proto tcp from <LAN_CIDR_2> to any port 8123` (never delete the 22 rule). The routed-default fix changes a default, so it waits for U3, where the guard is armed.
+Run the 22 line **every time**: re-running it is a no-op (`Skipping adding existing rule`), and a 22 rule limited to one network is not enough *(builder check)*. Repeat the second line for each network from P1f that his rules miss. Rollback: `sudo ufw delete allow proto tcp from <LAN_CIDR_2> to any port 8123` (never delete the 22 rule). The routed-default fix changes a default, so it waits for U3, where the guard is armed.
 
 **U1. Copy the guard and the boot unit over** (on the laptop, outside any repo). Save §7.6 as `ufw-guard.sh` and §7.7 as `hub-ufw-guard.service`, then:
 ```sh
@@ -843,23 +891,26 @@ sudo systemctl disable hub-ufw-guard.service && sudo rm /etc/systemd/system/hub-
 sudo ss -ltnup
 sudo sh /root/hub-fw/ufw-guard.sh arm
 ```
-Expected: `ARMED. …`. Within the window, run §7.5 A–E: the routed line from D16/P1g, and E only if Q3 = 1. F is only for Q1 = 2, and G only once Frigate runs on the hub. If D17 applies (two interfaces in a home network), also put the system's own `rp_filter` back:
+Expected: `ARMED. …`. Within the window, run §7.5 B, A, C, D and E in that order: B first, then A with exactly one routed line uncommented per D16/P1g, and E only if Q3 = 1. F is only for Q1 = 2, and G only once Frigate runs on the hub. If D17 applies (two interfaces in a home network), also put the system's own `rp_filter` back:
 ```sh
 sudo sed -i -E 's@^(net/ipv4/conf/(all|default)/rp_filter=1)@#\1@' /var/snap/ufw/current/etc/ufw/sysctl.conf
 sudo systemctl restart systemd-sysctl
 ```
 After that, ufw no longer sets `rp_filter`, and `systemd-sysctl` re-applies the base's own `sysctl.d` values. Which value that is, is [UNVERIFIED on Core 26], so read it with P1h's `sysctl` line.
 
-*If `sudo ufw status` says `inactive`* (for example after a revert): run §7.5 A–E first (they only write files), check them with `sudo ufw show added`, then:
+*If `sudo ufw status` says `inactive`* (for example after a revert): run §7.5 B, A, C, D and E first (they only write files). Check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`, then:
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
-Expected: `ENABLED. …`. If `ufw enable` fails, the guard reverts on the spot. Then use the fallback (§8.4).
+Expected: `ENABLED. …`. If `ufw enable` fails, or its base rules did not load, the guard reverts on the spot. Then use the fallback (§8.4).
 
-Rollback, either case: **automatic after 600 s** (ufw disabled, policies per D16). By hand: `sudo sh /root/hub-fw/ufw-guard.sh revert`. A revert also undoes Joachim's own `enable`. His rule files stay, and `/root/hub-fw/ufw-etc.pre-w18` also holds them. To restore that config as it was before U3:
+Rollback, either case: **automatic after 600 s** (ufw disabled, policies per D16). By hand: `sudo sh /root/hub-fw/ufw-guard.sh revert`. **After a revert, the hub is unfiltered.** That is not the state before W-18, when Joachim's own partial ufw was active. To go back to **his** config as it was before U3, and re-enable it under the guard *(builder check)*:
 ```sh
-sudo rm -r /var/snap/ufw/current/etc && sudo cp -a /root/hub-fw/ufw-etc.pre-w18 /var/snap/ufw/current/etc
+sudo sh /root/hub-fw/ufw-guard.sh revert
+sudo cp -a /root/hub-fw/ufw-etc.pre-w18 /var/snap/ufw/current/etc.new && sudo mv /var/snap/ufw/current/etc /var/snap/ufw/current/etc.w18 && sudo mv /var/snap/ufw/current/etc.new /var/snap/ufw/current/etc
+sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
+`enable` sets `ENABLED=no` before it starts, so the restored `ENABLED=yes` cannot hide a failed start. Then confirm as in U4. `etc.w18` keeps the W-18 config for comparison.
 
 **U4. Check, then confirm. All of this must fit inside the 10 minutes.**
 1. V4 from a device on **each** home network: the laptop on `<LAN_CIDR_2>`, and a machine on `<LAN_CIDR_1>`.
@@ -869,7 +920,10 @@ sudo rm -r /var/snap/ufw/current/etc && sudo cp -a /root/hub-fw/ufw-etc.pre-w18 
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh confirm
 ```
-Expected: `confirmed: revert timer stopped, ufw stays as it is`. If it says `NO revert timer active`, the window has passed and ufw is disabled. Re-run U3 (the inactive case).
+Expected: `confirmed: revert timer stopped, ufw stays as it is`.
+- `NO revert timer, ufw is DISABLED`: the window has passed. Re-run U3 (the inactive case).
+- `NO revert timer, ufw is ACTIVE`: the timer was never armed. Run `arm` and check again.
+- `base rules … missing`: do nothing, and let the timer revert.
 
 **U5. Run V2, V5, V10, and V12 after at least 10 min.** If any fails: `sudo sh /root/hub-fw/ufw-guard.sh revert`.
 
@@ -883,13 +937,14 @@ After about 1–2 min, open a fresh-connection session, run **V6 first**, then c
 sudo sh /root/hub-fw/ufw-guard.sh status
 sudo sh /root/hub-fw/ufw-guard.sh confirm
 ```
-If you cannot log in: wait until 10 min after boot, when the boot guard's revert disables ufw. Then log in and debug with `status`.
+If `status` lists **no** `hub-ufw-revert.timer` although the marker is present, the boot guard failed to arm *(builder check)*. Run `sudo journalctl -b -u hub-ufw-guard`. If ufw works and SSH is fine, run `sudo rm /root/hub-fw/armed` and stop there, then report. If you cannot log in: wait until 10 min after boot, when the boot guard's revert disables ufw. Then log in and debug with `status`.
+**Hold auto-refresh during U0–U6**, so that no snap or kernel refresh lands mid-change: `sudo snap refresh --hold=3h` at the start, and `sudo snap refresh --unhold` at the end. Rollback: `--unhold`.
 
 **RB-U (full firewall rollback, any time):**
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh revert
 ```
-This leaves:
+This leaves the hub **unfiltered**, not in its pre-W-18 state (Joachim's partial ufw); U3 shows how to get his config back. Concretely:
 - ufw disabled (`ENABLED=no`; rules files kept);
 - the legacy `INPUT`/`OUTPUT` policies at ACCEPT;
 - the legacy `FORWARD` per D16;
@@ -984,6 +1039,7 @@ The `pre.*` and `backup/*` files are a record only. **Never `iptables-restore` (
 **V2. Rules in place, both families** *(revision 2: ufw)*:
 ```sh
 sudo ufw status verbose
+sudo sh /root/hub-fw/ufw-guard.sh status | grep 'base rules'      # expected: base rules: loaded
 sudo iptables-legacy -S INPUT | head -3; sudo ip6tables-legacy -S INPUT | head -3
 sudo iptables -S INPUT | head -3
 sysctl net.ipv4.conf.all.rp_filter
@@ -993,7 +1049,7 @@ Expected:
 - The rules from §7.5 are listed, with each TCP hole once per network from P1f, and the `(v6)` twins for the any-source rules.
 - The legacy views start `-P INPUT DROP` and then `-A INPUT -j ufw-before-logging-input` (`ufw6-…` for v6).
 - The nf_tables view (`iptables -S`) shows **no** ufw lines, as expected (§3.7).
-- `rp_filter` is `1`, unless D17 was applied.
+- `rp_filter` is `1`. Two exceptions: if D17 was applied, it is the value the base's `sysctl.d` sets, read in P1h; if the snap may not write sysctls, it is unchanged from P1h. Both are acceptable. Record which one.
 
 *Fallback:* `sudo sh /root/hub-fw/hub-fw.sh status`. For v4 and v6, the first INPUT rule is `-A INPUT -j HUB-INPUT`, and the last two `HUB-INPUT` rules are `LOG … HUB-DROP` and `DROP`.
 
@@ -1010,7 +1066,7 @@ Expected, on every network:
 - 1883 `succeeded` from the laptop only if Q1 = 2, otherwise it times out.
 - 8971 `succeeded` once Frigate runs on the hub and §7.5 G is applied. Before that it times out, because the port is closed and nothing listens.
 - Every other port **times out** (not "refused").
-- Over IPv6, if the hub has a link-local address on the LAN interface, `nc -6 -zv -w3 <HUB_LINKLOCAL>%<laptop_iface> 8123` succeeds and the same command for 1880 times out.
+- Over IPv6, **from a machine on `<LAN_CIDR_1>`** (link-local addresses do not cross the router): if the hub has a link-local address on the LAN interface, `nc -6 -zv -w3 <HUB_LINKLOCAL>%<iface> 8123` succeeds, and the same command for 1880 times out.
 
 **V5. Docker untouched, in both backends; forward policy per D16.** Compare every rule that is not ours (not `HUB-INPUT`, not `ufw-`/`ufw6-`) in the newest saved view (from `arm`/`enable`/`apply`) with the same view now. Run as root, because the files are 0700:
 ```sh
@@ -1073,9 +1129,9 @@ Expected: the hub's HA instance is listed, as it was before apply. HA › Settin
 
 **V13. ufw still loaded after a kernel, `core` or ufw refresh, or any reboot** *(revision 2; R13, R14)*:
 ```sh
-sudo ufw status | head -1; sudo iptables-legacy -S INPUT | grep -c ufw; snap list ufw
+sudo ufw status | head -1; sudo iptables-legacy -S INPUT | grep -c ufw; snap list ufw; grep '^base' /snap/ufw/current/meta/snap.yaml
 ```
-Expected: `Status: active`, a count above 0, and revision 658 (or a newer revision that is still on the `core` base). If the rules are gone while `ENABLED=yes`, the hub is unfiltered (fail-open, R13). In that case check `sudo snap logs ufw`, and move to the fallback if the legacy `ip_tables` is gone.
+Expected: `Status: active`; a count above 0; revision 658, or a newer revision whose `meta/snap.yaml` still has **no** `base` line (`core`). A `base: core20` or later means the bundled iptables changed: re-run V2, V5 and P1h. If the rules are gone while `ENABLED=yes`, the hub is unfiltered (fail-open, R13). In that case check `sudo snap logs ufw`, and move to the fallback if the legacy `ip_tables` is gone.
 
 **V11. Frigate** (once W-15 runs on the hub): W-15 F4, where `frigate/available` reads `online` in HA's MQTT listener. Toggle one Frigate switch in HA and check there is no `acl deny` in `sudo snap logs nanomq -n 20`.
 
@@ -1187,3 +1243,29 @@ The others: probe account creation (B1/B2), the mode recheck after re-edits (B2/
 **Spec review** (orchestrator, approve_with_changes at `088b34c`). Two required changes, both folded:
 1. **Backend:** the hub's front end is nf_tables, not legacy, and both kernel backends are loaded. H2, §3.2, P1b, P1c, P1d, V1, V5, the `apply` backups and R12 were rewritten to be backend-independent, with dual-view checks and the mixed-backend note. The module and extension availability is recorded as verified (H2).
 2. **IGMP:** IPv4 IGMP is now accepted in `build()` (D5), and V12 checks multicast discovery after the snooping timeout.
+
+**Builder check, revision 2** (a fresh subagent cold-read the ufw runbook at `6dd6e25`, traced the §7.5 commands through ufw 0.36.2's parser and exercised §7.6 against its own stubs). It raised 13 points, and **all were folded in**, each as my own call. None needs Joachim.
+- **Blocker:** P1h named `ip6t_hl`, which is only an alias of `xt_hl` on current kernels, so the check would have forced the fallback for nothing. It also missed `xt_tcpudp` and REJECT. P1h now checks `xt_hl`, `xt_tcpudp`, `ipt_REJECT` and `ip6t_REJECT`, plus a **runtime** check that ufw's base rules loaded (ESTABLISHED present in both families). It no longer relies on a log that a command-line enable never writes to.
+- **Guard (§7.6):**
+  - a failed `ufw disable` used to report success and remove the marker. Now it sets `ENABLED=no` by hand, keeps the marker and exits 1;
+  - `ufw` calls are bounded with `timeout`, because ufw's lock waits forever;
+  - `enable` sets `ENABLED=no` first, because with a stale `ENABLED=yes`, ufw hides a failed start (`frontend.py`, `set_enabled`: the error is kept only if the setting changed);
+  - `enable` and `confirm` require the base rules to be loaded;
+  - `confirm` stops the timer first, then re-checks, which closes a race;
+  - `confirm` tells "never armed" from "already reverted";
+  - `boot` exits 1 when arming fails.
+- **Runbook:**
+  - P0 (it prints the recovery key) is Joachim-only;
+  - the claim that unfilled placeholders are harmless was wrong (`<…>` is a shell redirection). §7.5 now says to fill them with `sed` and check with `grep -c '<'`;
+  - expected outputs per `ufw` line, including `Rule updated`;
+  - U0 always adds 22;
+  - block B runs before A, and both routed lines are commented out;
+  - the U3 restore leaves `ENABLED` consistent and re-enables under the guard, with `mv` instead of `rm`;
+  - RB-U says plainly that the result is unfiltered;
+  - U6 says what to do when no timer is listed;
+  - V4's IPv6 test runs from `<LAN_CIDR_1>`;
+  - P1b checks `iptables-legacy`, `ip6tables-legacy` and `timeout`;
+  - V2's `rp_filter` exceptions are spelled out;
+  - V13 checks the snap's base;
+  - the inactive case shows the defaults;
+  - auto-refresh is held during U0–U6.
