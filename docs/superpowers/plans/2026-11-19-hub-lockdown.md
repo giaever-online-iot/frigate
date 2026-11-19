@@ -8,7 +8,7 @@
 
 **Tech Stack:** POSIX sh (dash, as on Ubuntu Core), systemd units, the ufw snap rev 658 (legacy iptables 1.6.0), the base's `iptables` (nf_tables front end), NanoMQ 0.23.1 (`nanomq.cli`), bash for the test suites, shellcheck 0.9, util-linux `script`/`setsid` for the terminal tests.
 
-**Spec:** `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md` (revision 2, approved by the maintainer on 2026-11-19, commit `81e4203`). Read §3.5, §3.7, D8, D9–D12, D16, D17, §7 and §8 before any task. Section numbers below refer to it.
+**Spec:** `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md`. That is revision 2 (approved by the maintainer on 2026-11-19, commit `81e4203`) **plus Amendment 1** (2026-11-19, in the same commit as this plan revision): D2 amended, D8 amended, new D18, §3.7 (5), §7.6 corrected, new §7.8, H16, R19, and P1i/U1–U4/U6/V6/RB-U. Read §3.5, §3.7, D2, D8, D9–D12, D16–D18, §7 and §8 before any task. Section numbers below refer to it. §7.6 and §7.8 are the code: tasks copy them verbatim and test them.
 
 ## Global Constraints
 
@@ -23,24 +23,16 @@
 - **Heavy runs** (the full sweep, all mutants) go under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`.
 - **Do not push.** Before any push, commit `7cab51a` on the spec branch must be reworded, because its message contains a name. That is the controller's call, and no task rewrites history.
 
-## Plan decisions (beyond the spec; each one has a reason)
+## Plan decisions (each one has a reason)
 
-The spec is approved. These choices go beyond it, or correct it. The controller decides whether any of them needs a spec amendment (PD2 and PD3 change spec text: D2 "only ufw commands" and R15 "the boot window is accepted").
+These are implementation choices inside the spec. The first version of this plan (`3c9d655`) also carried four design changes, PD2–PD5. The controller ruled that they change approved spec text, so they now live in the spec as **Amendment 1**, and the plan cites them there:
+- *was PD2* → **spec D2 (amended)**, the SSH allow also in `before*.rules`;
+- *was PD3* → **spec D18**, the boot shield and boot check, which close R15;
+- *was PD4 and PD5* → **spec D8 (amended) and §7.6**, durable, checked state writes and the enforced fresh connection.
+
+The numbering of the rest is kept, so earlier reports still match.
 
 - **PD1. Files live in `tests/hub/lockdown/`, tests in `tests/hub/lockdown-*.test.sh`.** *Reason:* the existing hub tools live in `tests/hub/`. CI's `lint-test.yml` already runs `tests/*/*.test.sh`, so the suites run in CI without a workflow change. CI's shellcheck covers only `tests/*.sh`, so each suite shellchecks its own scripts.
-- **PD2. The SSH allow also goes into ufw's `before.rules`/`before6.rules` (`ufw-guard.sh ssh-allow`).** *Reason, verified in public ufw 0.36.2 source (`src/util.py`, `close_files`):* ufw rewrites `user.rules` **in place** with `shutil.copy`, with no rename and no fsync. With the hub's unclean power loss (new fact, 17 and 18 Nov), a truncated `user.rules` at boot means ufw loads `before.rules` and sets `INPUT DROP`, with **no SSH allow**: a lock-out with no armed timer. `before.rules` is never rewritten by a `ufw` command. It loads as one atomic `iptables-restore` together with the `ESTABLISHED` accept. An admin-edited file is kept across ufw refreshes (spec §3.7 (1)). The edit itself is atomic (temporary file in the same directory, `sync`, `mv`).
-- **PD3. A boot shield closes the boot window, and a boot check verifies ufw after every boot.**
-  - *The shield:* `hub-fw-shield.service`, ordered `DefaultDependencies=no`, `Before=network-pre.target`, the ordering of spec §7.3. It builds a `HUB-BOOT` chain in the base's front end (nf_tables): loopback, `ESTABLISHED,RELATED`, ICMPv6, DHCP/DHCPv6 replies, **TCP 22 from any source**, then DROP. The `INPUT` jump is inserted only after the chain is complete and verified.
-  - *The boot check:* `hub-fw-lift.service`, `After=snap.ufw.srv.service`, runs `ufw-guard.sh bootcheck`. It lifts the shield only when ufw is off, or when ufw loaded its base rules **and** an SSH allow in both families. Otherwise it reverts ufw and **keeps** the shield, so the hub comes up SSH-only.
-  - *Reason:* the brief requires that "persistent rules apply before any service listens", and that a reboot never leaves the default drop without the SSH allow. ufw alone loads after `network.target` (spec R15). Every failure mode of the shield is safe: a partial build has no jump (fail-open, as today), and a lift that never runs leaves SSH plus the tunnel working.
-- **PD4. The guard's state writes are explicit and durable.**
-  - The marker is written to a temporary file, `sync`ed, renamed, `sync`ed again and read back **before** the timer is armed. A marker that cannot be written refuses the change.
-  - Marker removal is followed by `sync`.
-  - *Reason:* spec §7.6 `arm()` runs `touch` inside `if ! arm`, where POSIX suspends `set -e`. A failed write (the disk stopped taking writes for about 2 h 40 min on 18 Nov) is therefore ignored: the timer is armed and ufw changed, but no marker exists, so a reboot does not re-arm the revert.
-- **PD5. `confirm` enforces the fresh connection itself, and checks what is on disk.**
-  - The guard finds its nearest `sshd`/`sshd-session` ancestor and records `pid:starttime` in the marker at `arm`/`enable`. `confirm` refuses from the same connection: a multiplexed `ControlMaster` channel shares one server-side process. It also refuses from no SSH connection at all.
-  - After `sync`, `confirm` also refuses if `user.rules`/`user6.rules` do not end in `COMMIT`, or if `ufw.conf` lacks `ENABLED=yes`.
-  - *Reason:* the spec relies on the operator remembering the fresh session (D8). The persisted check catches PD2's truncation while the timer can still revert it.
 - **PD6. The password file is written by `mqtt-auth.sh` from the terminal**, not in an editor. The write is atomic and mode 0600. The script refuses an empty account list, a weak or stock entry, and a missing terminal. *Reason:* NanoMQ fails open on an empty or unloadable list (spec §3.5), and a half-written file is exactly that. The editor path also left swap files (spec B2).
 - **PD7. The anonymous-refused check is a script, `mqtt-anon-check.sh`.**
   - It reads the control account's password from the terminal, puts a nonce in each message, and needs a positive control.
@@ -52,9 +44,9 @@ The spec is approved. These choices go beyond it, or correct it. The controller 
 
 ## Review Focus
 
-1. **Power loss between `arm` and `confirm`.** Expected: after the reboot, the marker is there and the boot guard re-arms the revert. Tests: Task 2 H2 (sync and marker before `systemd-run`) and H13 (reboot simulation).
-2. **A truncated `user.rules` at boot.** Expected: SSH is still reachable. Tests: Task 2 H17/H18 (SSH allow in `before.rules`, written atomically), and Task 3 B3/B6 (boot check with the SSH allow missing or the user rules not loaded).
-3. **`confirm` typed in the arming session or in a multiplexed one.** Expected: refused. Test: Task 2 H4/H4b.
+1. **Power loss between `arm` and `confirm`.** Expected: after the reboot, the marker is there and the boot guard re-arms the revert (D8). Tests: Task 1 H2 (marker synced before `systemd-run`) and Task 2 H13 (reboot simulation).
+2. **A truncated `user.rules` at boot.** Expected: SSH is still reachable (D2, D18). Tests: Task 2 H17/H18 (SSH allow in `before.rules`, written atomically) and B3/B6 (boot check with the SSH allow missing, or the user rules not loaded), plus Task 1 H10 (`confirm` refuses truncated files).
+3. **`confirm` typed in the arming session or in a multiplexed one.** Expected: refused (D8). Test: Task 1 H4/H4b.
 4. **A NanoMQ password list that is empty, stock or not loaded.** Expected: never written; caught by the checker; caught end-to-end. Tests: Task 5 A7/A6, Task 6 C-empty/C-commented, Task 7 K2.
 5. **Inventory coverage gaps from a dead master or a hub reboot.** Expected: the summary says INVALID, never "no peers". Test: Task 8 Y2.
 
@@ -91,7 +83,7 @@ The spec is approved. These choices go beyond it, or correct it. The controller 
 - [ ] **Step 1: Create the build worktree from `origin/main` and bring in the spec branch**
 
 ```bash
-cd /home/joachimmgg/Development/giaever-online-iot/frigate
+cd "$(git rev-parse --show-toplevel)"     # the main checkout of this repo
 git fetch origin
 git worktree add ../frigate-wt-w18-build -b feat/w18-hub-lockdown origin/main
 cd ../frigate-wt-w18-build
@@ -106,24 +98,25 @@ Expected: no `RED` lines. Any red line already on `origin/main` is recorded in t
 
 ---
 
-### Task 1: Lock-out guard baseline (spec §7.6) with the lock-out tests
+### Task 1: Lock-out guard core (spec §7.6: `enable`, `arm`, `confirm`, `revert`, `status`; D8 as amended)
 
 **Files:**
-- Create: `tests/hub/lockdown-lib.sh`, `tests/hub/fixtures/lockdown-stub/bin/{xt,ufw,systemctl,systemd-run,sync,sleep}` plus symlinks to `xt`, `tests/hub/fixtures/lockdown/{before.rules,before6.rules}`
+- Create: `tests/hub/lockdown-lib.sh`, `tests/hub/fixtures/lockdown-stub/bin/{xt,ufw,systemctl,systemd-run,sync,sleep,hub-fw-shield.sh}` plus symlinks to `xt`, `tests/hub/fixtures/lockdown/{before.rules,before6.rules}`
 - Create: `tests/hub/lockdown/ufw-guard.sh`
 - Test: `tests/hub/lockdown-guard.test.sh`, `tests/hub/lockdown-guard.mutate.sh`
 
 **Interfaces:**
-- Produces: `ufw-guard.sh enable|arm|confirm|revert|status`, with exit codes and messages exactly as in spec §7.6. Env overrides (tests only): `HUBFW_DIR` (default `/root/hub-fw`), `HUBFW_UFW` (`/snap/bin/ufw`), `HUBFW_UFW_ETC` (`/var/snap/ufw/current/etc`), `HUBFW_SELF` (`$HUBFW_DIR/ufw-guard.sh`, the path the timer runs). Internal functions later tasks extend: `ufw_active`, `loaded_ok`, `docker_fwd`, `arm`, `revert`, `record`.
+- Produces: `ufw-guard.sh enable|arm|confirm|revert|status`, with the code, exit codes and messages of spec §7.6 (Amendment 1). Its helpers are `conn_id`, `write_marker CONN`, `persisted_ok`, `record`, `arm CONN`, `revert`, `loaded_ok` and `docker_fwd`. Env overrides (tests only, as in §7.6): `HUBFW_DIR`, `HUBFW_UFW`, `HUBFW_UFW_ETC`, `HUBFW_SELF`, `HUBFW_SHIELD`, `HUBFW_PROC`, `HUBFW_PID`.
 - Produces (test infrastructure): stub state lives in `$ST`, and every stub appends `<name> <args>` to `$ST/calls`.
   - `xt` keeps one rule file per view and family, `$ST/xt.<nft|legacy>.<4|6>`, with lines `-P C POL`, `-N C` and `-A C …`. It supports `-w` (ignored), `-N`, `-F`, `-X`, `-A`, `-I C 1`, `-D`, `-C`, `-S [C]`, `-P` and the `*-save` forms (`*filter`, `:C POL [0:0]`, rules, `COMMIT`).
-  - `xt` injects failures with `$ST/xt.fail-after=N`: the (N+1)th mutating call and every later one exit 1 without effect.
-  - `ufw` keeps its state in `$ST/ufw.enabled`. Flags: `ufw.enable-fails`, `ufw.disable-fails`, `ufw.no-base` (no ESTABLISHED line), `ufw.no-ssh` (no `--dport 22` user rule), `ufw.truncate-user` (write `user.rules` without `COMMIT`).
-  - `systemd-run` writes everything after the options to `$ST/timer.cmd`, records `marker=yes|no` (whether `$HUBFW_DIR/armed` exists at that moment) in `$ST/calls`, and creates `$ST/timer.active` unless `systemd-run.fails` is set.
-  - `systemctl`: `is-active --quiet X.timer` tests `$ST/timer.active`. `stop` removes it, but first runs `timer.cmd` if `$ST/fire-on-stop` exists (the race in spec §7.6).
-  - `sync` and `sleep` only log.
+  - `xt` injects failures with `$ST/xt.fail-after=N`: the (N+1)th mutating call (`-N -F -X -A -I -D -P`) and every later one exit 1 without effect. A working model of this emulator was smoke-run in the plan session.
+  - `ufw` keeps its state in `$ST/ufw.enabled`. Flags: `ufw.enable-fails`, `ufw.disable-fails`, `ufw.no-base` (no ESTABLISHED line), `ufw.no-ssh` (no `--dport 22` user rule).
+  - `systemd-run` writes the command after the options to `$ST/timer.cmd`, logs `marker=yes|no` (whether `$HUBFW_DIR/armed` exists at that moment), and creates `$ST/timer.active` unless `systemd-run.fails` is set.
+  - `systemctl`: `is-active --quiet X.timer` tests `$ST/timer.active`. `stop` removes it, but first runs `timer.cmd` if `$ST/fire-on-stop` exists (the race in §7.6).
+  - `sync` logs `sync <args> marker=yes|no`. `sleep` only logs.
+  - `hub-fw-shield.sh` (stub) only logs.
 
-- [ ] **Step 1: Write the test library and the failing lock-out suite**
+- [ ] **Step 1: Write the test library and the failing suite**
 
 `tests/hub/lockdown-lib.sh` (sourced, bash):
 ```bash
@@ -142,7 +135,7 @@ live_ok() { # NAME RULEFILE CHAIN: if INPUT jumps to CHAIN, CHAIN must accept tc
   check "$1: live jump to $3 in ${2##*/} has SSH before DROP" ssh-before-drop "${v:-no-drop}"; }
 ```
 
-`tests/hub/lockdown-guard.test.sh` sets up a fake hub per case:
+`tests/hub/lockdown-guard.test.sh`:
 ```bash
 #!/usr/bin/env bash
 set -uo pipefail
@@ -154,32 +147,35 @@ new_hub() { local H=$T/$1; mkdir -p "$H/st" "$H/fw" "$H/etc/ufw" "$H/proc"; chmo
   printf '*filter\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\nCOMMIT\n' > "$H/etc/ufw/user.rules"
   printf '*filter\n-A ufw6-user-input -p tcp --dport 22 -j ACCEPT\nCOMMIT\n' > "$H/etc/ufw/user6.rules"
   proc "$H/proc" 1 0 systemd 1; proc "$H/proc" 900 1 sshd-session 5000; proc "$H/proc" 950 900 bash 5001; proc "$H/proc" 990 950 sudo 5002
+  proc "$H/proc" 700 1 sshd-session 7000; proc "$H/proc" 790 700 sudo 7001          # a second, fresh connection
   [ "${2:-no}" = yes ] && ST=$H/st HUBFW_UFW_ETC=$H/etc "$STUBS/ufw" --force enable > /dev/null; }
-genv() { local H=$T/$1; echo PATH="$STUBS:$PATH" ST="$H/st" HUBFW_DIR="$H/fw" HUBFW_UFW="$STUBS/ufw" HUBFW_UFW_ETC="$H/etc" HUBFW_PROC="$H/proc" HUBFW_PID="${PID:-990}" HUBFW_SELF="$(realpath "$G")"; }
+genv() { local H=$T/$1; echo PATH="$STUBS:$PATH" ST="$H/st" HUBFW_DIR="$H/fw" HUBFW_UFW="$STUBS/ufw" HUBFW_UFW_ETC="$H/etc" HUBFW_PROC="$H/proc" \
+  HUBFW_PID="${PID:-990}" HUBFW_SELF="$(realpath "$G")" HUBFW_SHIELD="$STUBS/hub-fw-shield.sh"; }
 # (the mutation script copies the guard to "$M/ufw-guard.sh", so the basename, and every 'ufw-guard\.sh revert$' check, still hold)
 g()    { local n=$1; shift; env $(genv "$n") timeout 30 dash "$G" "$@" > "$T/$n.out" 2> "$T/$n.err"; echo $? > "$T/$n.rc"; }
 fire() { env $(genv "$1") sh -c "$(cat "$T/$1/st/timer.cmd")" > "$T/$1.fire" 2>&1; }
 rc()   { cat "$T/$1.rc"; }; S() { echo "$T/$1/st"; }
 uactive() { [ -e "$(S "$1")/ufw.enabled" ] && echo active || echo inactive; }
+timer()   { [ -e "$(S "$1")/timer.active" ] && echo yes || echo no; }
 pol()  { grep -E "^-P $3 " "$(S "$1")/xt.legacy.$2" | awk '{print $3}'; }  # NAME FAM CHAIN
 
 lint "$G"
 # L1 enable from inactive: arm first, then enable; marker and timer present
 new_hub L1; g L1 enable
 check "L1 enable: rc 0" 0 "$(rc L1)"; has "L1 says ENABLED" '^ENABLED\.' "$T/L1.out"
-check "L1 ufw active" active "$(uactive L1)"; check "L1 timer active" yes "$([ -e "$(S L1)/timer.active" ] && echo yes)"
+check "L1 ufw active" active "$(uactive L1)"; check "L1 timer active" yes "$(timer L1)"
 has "L1 timer runs revert" 'ufw-guard\.sh revert$' "$(S L1)/timer.cmd"
 before "L1 timer armed before ufw enable" "$(S L1)/calls" '^systemd-run ' '^ufw --force enable'
 check "L1 marker present" yes "$([ -e "$T/L1/fw/armed" ] && echo yes)"
-# L2 no confirm: the timer fires and reverts
+# L2 no confirm: the timer fires and reverts (the brief's lock-out safeguard; M1 must turn this red)
 fire L1
 check "L2 after fire: ufw inactive" inactive "$(uactive L1)"
 check "L2 legacy INPUT v4 ACCEPT" ACCEPT "$(pol L1 4 INPUT)"; check "L2 legacy INPUT v6 ACCEPT" ACCEPT "$(pol L1 6 INPUT)"
 check "L2 marker removed" no "$([ -e "$T/L1/fw/armed" ] && echo yes || echo no)"; has "L2 says reverted" '^reverted:' "$T/L1.fire"
-# L3 confirm stops the timer, ufw stays (fresh connection: see Task 2; here PID 790 under its own sshd-session)
-new_hub L3; g L3 enable; proc "$T/L3/proc" 700 1 sshd-session 7000; proc "$T/L3/proc" 790 700 sudo 7001; PID=790 g L3 confirm
-check "L3 confirm: rc 0" 0 "$(rc L3)"; check "L3 ufw stays active" active "$(uactive L3)"
-check "L3 timer stopped" no "$([ -e "$(S L3)/timer.active" ] && echo yes || echo no)"
+# L3 confirm from a fresh connection stops the timer, ufw stays
+new_hub L3; g L3 enable; PID=790 g L3 confirm
+check "L3 confirm: rc 0" 0 "$(rc L3)"; check "L3 ufw stays active" active "$(uactive L3)"; check "L3 timer stopped" no "$(timer L3)"
+check "L3 marker removed" no "$([ -e "$T/L3/fw/armed" ] && echo yes || echo no)"
 # L4 no timer => no enable
 new_hub L4; touch "$(S L4)/systemd-run.fails"; g L4 enable
 check "L4 rc 1" 1 "$(rc L4)"; has "L4 says NOT enabling" 'NOT enabling' "$T/L4.err"; hasnt "L4 never enabled" '^ufw --force enable' "$(S L4)/calls"
@@ -189,14 +185,13 @@ new_hub L7 yes; g L7 arm; check "L7 arm on active: rc 0" 0 "$(rc L7)"; has "L7 A
 new_hub L8; g L8 arm; check "L8 arm on inactive: rc 1" 1 "$(rc L8)"
 # L6 base rules did not load => immediate revert
 new_hub L6; touch "$(S L6)/ufw.no-base"; g L6 enable
-check "L6 rc 1" 1 "$(rc L6)"; has "L6 reverting now" 'reverting now' "$T/L6.err"; check "L6 ufw inactive" inactive "$(uactive L6)"
-check "L6 timer stopped" no "$([ -e "$(S L6)/timer.active" ] && echo yes || echo no)"
+check "L6 rc 1" 1 "$(rc L6)"; has "L6 reverting now" 'reverting now' "$T/L6.err"; check "L6 ufw inactive" inactive "$(uactive L6)"; check "L6 timer stopped" no "$(timer L6)"
 # L9 confirm without a timer: two distinct messages
 new_hub L9a yes; PID=790 g L9a confirm; check "L9a rc 1" 1 "$(rc L9a)"; has "L9a never armed" 'ufw is ACTIVE' "$T/L9a.err"
 new_hub L9b; PID=790 g L9b confirm; check "L9b rc 1" 1 "$(rc L9b)"; has "L9b already reverted" 'ufw is DISABLED' "$T/L9b.err"
 # L10 confirm refuses when base rules are missing; timer keeps running
-new_hub L10; g L10 enable; sed -i '/ESTABLISHED/d' "$(S L10)/xt.legacy.4"; proc "$T/L10/proc" 700 1 sshd-session 7000; proc "$T/L10/proc" 790 700 sudo 7001
-PID=790 g L10 confirm; check "L10 rc 1" 1 "$(rc L10)"; check "L10 timer still active" yes "$([ -e "$(S L10)/timer.active" ] && echo yes)"
+new_hub L10; g L10 enable; sed -i '/ESTABLISHED/d' "$(S L10)/xt.legacy.4"; PID=790 g L10 confirm
+check "L10 rc 1" 1 "$(rc L10)"; check "L10 timer still active" yes "$(timer L10)"
 # L11 revert with a failing ufw disable: ENABLED=no by hand, policies open, marker kept, rc 1
 new_hub L11 yes; g L11 arm; touch "$(S L11)/ufw.disable-fails"; g L11 revert
 check "L11 rc 1" 1 "$(rc L11)"; has "L11 ENABLED=no on disk" '^ENABLED=no$' "$T/L11/etc/ufw/ufw.conf"
@@ -205,28 +200,62 @@ check "L11 INPUT v4 ACCEPT" ACCEPT "$(pol L11 4 INPUT)"; check "L11 marker kept"
 new_hub L12a yes; echo '-N DOCKER' >> "$(S L12a)/xt.legacy.4"; g L12a revert; check "L12a docker legacy v4 => FORWARD DROP" DROP "$(pol L12a 4 FORWARD)"
 new_hub L12b yes; g L12b revert; check "L12b no docker legacy => FORWARD ACCEPT" ACCEPT "$(pol L12b 4 FORWARD)"
 # L13 the revert fires between confirm's checks and its stop
-new_hub L13; g L13 enable; touch "$(S L13)/fire-on-stop"; proc "$T/L13/proc" 700 1 sshd-session 7000; proc "$T/L13/proc" 790 700 sudo 7001
-PID=790 g L13 confirm; check "L13 rc 1" 1 "$(rc L13)"; has "L13 says fired while confirming" 'fired while confirming' "$T/L13.err"
+new_hub L13; g L13 enable; touch "$(S L13)/fire-on-stop"; PID=790 g L13 confirm
+check "L13 rc 1" 1 "$(rc L13)"; has "L13 says fired while confirming" 'fired while confirming' "$T/L13.err"
+# --- Amendment 1 (D8): checked, durable writes ---
+# H1 a disk that takes no writes refuses the change (skipped as root: chmod does not bind root)
+if [ "$(id -u)" != 0 ]; then
+  new_hub H1 yes; chmod 500 "$T/H1/fw"; g H1 arm
+  check "H1 read-only dir: arm rc 1" 1 "$(rc H1)"; has "H1 says disk" 'not taking writes' "$T/H1.err"; hasnt "H1 no timer started" '^systemd-run ' "$(S H1)/calls"
+  new_hub H1e; chmod 500 "$T/H1e/fw"; g H1e enable; hasnt "H1e read-only dir: never enables" '^ufw --force enable' "$(S H1e)/calls"
+fi
+# H2 the marker is on disk and synced before the timer is armed (M7 must turn this red)
+new_hub H2; g H2 enable
+before "H2 a sync with the marker present, before systemd-run" "$(S H2)/calls" '^sync .*marker=yes' '^systemd-run '
+has "H2 systemd-run saw the marker" '^systemd-run .*marker=yes' "$(S H2)/calls"
+# H3 marker content
+has "H3 marker names the arming connection" '^conn=900:5000$' "$T/H2/fw/armed"; has "H3 marker has armed-at" '^armed-at=20[0-9-]+T' "$T/H2/fw/armed"
+# --- Amendment 1 (D8): confirm enforces a fresh connection ---
+PID=990 g H2 confirm; check "H4 same connection: rc 1" 1 "$(rc H2)"; has "H4 says same SSH connection" 'same SSH connection' "$T/H2.err"
+proc "$T/H2/proc" 991 900 bash 6000; PID=991 g H2 confirm; check "H4b multiplexed channel: rc 1" 1 "$(rc H2)"
+check "H4 timer still active" yes "$(timer H2)"
+proc "$T/H2/proc" 500 1 login 400; PID=500 g H2 confirm; check "H6 no ssh ancestor: rc 1" 1 "$(rc H2)"; has "H6 says not from SSH" 'not from an SSH connection' "$T/H2.err"
+proc "$T/H2/proc" 900 1 sshd-session 9999; PID=990 g H2 confirm; check "H9 reused pid, new start time: rc 0" 0 "$(rc H2)"
+new_hub H8; g H8 enable; proc "$T/H8/proc" 600 1 sshd 8000; proc "$T/H8/proc" 690 600 sudo 8001; PID=690 g H8 confirm
+check "H8 old-style sshd ancestor: rc 0" 0 "$(rc H8)"
+# --- Amendment 1 (D8): confirm checks what the next boot loads ---
+new_hub H10; g H10 enable; printf '*filter\n-A ufw-user-input -p tcp\n' > "$T/H10/etc/ufw/user.rules"; PID=790 g H10 confirm
+check "H10 truncated user.rules: rc 1" 1 "$(rc H10)"; has "H10 says persisted" 'persisted rules incomplete' "$T/H10.err"; check "H10 timer still active" yes "$(timer H10)"
+new_hub H11; g H11 enable; sed -i 's/^ENABLED=.*/ENABLED=no/' "$T/H11/etc/ufw/ufw.conf"; PID=790 g H11 confirm
+check "H11 ENABLED not yes on disk: rc 1" 1 "$(rc H11)"
+new_hub H12; g H12 enable; : > "$(S H12)/calls"; PID=790 g H12 confirm
+before "H12 confirm syncs before stopping the timer" "$(S H12)/calls" '^sync' '^systemctl stop hub-ufw-revert\.timer'
+check "H12 a sync after the timer stop (marker removal made durable)" 1 "$(awk '/^systemctl stop hub-ufw-revert\.timer/{s=1} s&&/^sync/{print 1; exit}' "$(S H12)/calls")"
 # hygiene: the guard never restores or flushes tables, never touches Docker
-for n in L1 L3 L6 L11 L12a; do hasnt "$n never iptables-restore / flush-all / nat / DOCKER write" '(restore|flush-all| -t nat| -[ADINFX] DOCKER)' "$(S $n)/calls"; done
+for n in L1 L3 L6 L11 L12a H2; do hasnt "$n never iptables-restore / flush-all / nat / DOCKER write" '(restore|flush-all| -t nat| -[ADINFX] DOCKER)' "$(S $n)/calls"; done
 exit "$fail"
 ```
-Note: L3, L9, L10 and L13 confirm from PID 790 (a different connection), so they keep passing once Task 2 enforces fresh connections.
+`tests/hub/fixtures/lockdown/before.rules` and `before6.rules` are minimal, hand-written excerpts with only the structure and anchors the guard uses:
+- `*filter` and the `:ufw-before-input - [0:0]` declarations;
+- the `-i lo` line;
+- `-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` for v4, and the `ufw6-` equivalent for v6;
+- `COMMIT`.
 
-`tests/hub/fixtures/lockdown/before.rules` and `before6.rules`: minimal, hand-written excerpts with only the structure and anchors the guard uses (`*filter`, the `:ufw-before-input - [0:0]` declarations, the `-i lo` line, `-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` for v4 and the `ufw6-` equivalent for v6, `COMMIT`), with a first-line comment `# test fixture: anchor lines as in ufw 0.36.2 conf/before*.rules (not a copy)`.
+Each starts with the comment line `# test fixture: anchor lines as in ufw 0.36.2 conf/before*.rules (not a copy)`.
 
 - [ ] **Step 2: Run it and see it fail**
 
 Run: `bash tests/hub/lockdown-guard.test.sh`
-Expected: FAIL. `sh -n` reports that `tests/hub/lockdown/ufw-guard.sh` does not exist, and every L-check is red.
+Expected: FAIL. `sh -n` reports that `tests/hub/lockdown/ufw-guard.sh` does not exist, and every check is red.
 
-- [ ] **Step 3: Write the stubs, then `ufw-guard.sh` = spec §7.6 verbatim plus the overrides**
+- [ ] **Step 3: Write the stubs, then `ufw-guard.sh` = spec §7.6 without its three boot-time branches**
 
-The stubs implement the interface above. `ufw --force enable` writes the legacy view for both families: `-P INPUT DROP`, `-N ufw-before-input`, the ESTABLISHED line (unless `ufw.no-base`), and `-N ufw-user-input` with `-A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT` (unless `ufw.no-ssh`). It then sets `ENABLED=yes` in `$HUBFW_UFW_ETC/ufw/ufw.conf`. `ufw disable` removes every `ufw*` line, sets the three legacy policies to ACCEPT and writes `ENABLED=no`. `ufw status` prints `Status: active|inactive`.
+The stubs implement the interface above.
+- `ufw --force enable` writes the legacy view for both families: `-P INPUT DROP`, `-N ufw[6]-before-input`, the ESTABLISHED line (unless `ufw.no-base`), and `-N ufw[6]-user-input` with `-A ufw[6]-user-input -p tcp -m tcp --dport 22 -j ACCEPT` (unless `ufw.no-ssh`). It then sets `ENABLED=yes` in `$HUBFW_UFW_ETC/ufw/ufw.conf`.
+- `ufw disable` removes every `ufw*` line, sets the three legacy policies to ACCEPT and writes `ENABLED=no`.
+- `ufw status` prints `Status: active|inactive`.
 
-In the guard, copy §7.6 unchanged except:
-- `DIR=${HUBFW_DIR:-/root/hub-fw}`, `UFW=${HUBFW_UFW:-/snap/bin/ufw}`, `ETC=${HUBFW_UFW_ETC:-/var/snap/ufw/current/etc}`, `CONF=$ETC/ufw/ufw.conf`, `SELF=${HUBFW_SELF:-$DIR/ufw-guard.sh}`;
-- `record()` copies `$ETC`, and the timer payload is `/bin/sh "$SELF" revert`.
+Copy spec §7.6 verbatim, **except** the `boot`, `bootcheck` and `ssh-allow` case branches and the three helpers only they use (`ssh_live`, `user_short`, `ssh_allow_one`). Task 2 adds those. Keep the usage line as in the spec.
 
 - [ ] **Step 4: Run it and see it pass**
 
@@ -235,28 +264,32 @@ Expected: every line `ok`, exit 0.
 
 - [ ] **Step 5: Write the mutation script and see every mutant killed**
 
-`tests/hub/lockdown-guard.mutate.sh`, in the pattern of `.github/scripts/remote-build.mutate.sh`. It copies the guard, applies a `perl -0pi` substitution, and runs the suite with `GUARD=<copy>`. A survivor or an unapplied mutant exits 1.
+`tests/hub/lockdown-guard.mutate.sh` follows the pattern of `.github/scripts/remote-build.mutate.sh`. It copies the guard to `$M/ufw-guard.sh`, applies a `perl -0pi` substitution, and runs the suite with `GUARD=$M/ufw-guard.sh`. A survivor or an unapplied mutant (`NOT APPLIED`) exits 1. Every pattern below applies to the spec §7.6 text (checked in the plan session). If one does not apply, fix the pattern, never the guard.
 ```bash
 mutate "M1 the timer does not revert"        's#/bin/sh "\$SELF" revert#/bin/true#'
-mutate "M2 enable before arming"             's/(    if ! arm; then rm -f "\$DIR\/armed"; echo "ufw-guard: revert timer did not start: NOT enabling" >&2; exit 1; fi\n)(    if timeout 120 "\$UFW" --force enable)/    timeout 120 "\$UFW" --force enable || true\n$1$2/'
+mutate "M2 enable before arming"             's/(    if ! arm "\$\(conn_id\)"; then rm -f "\$DIR\/armed"; echo "ufw-guard: revert timer did not start: NOT enabling")/    timeout 120 "\$UFW" --force enable || true\n$1/'
 mutate "M3 confirm without the timer check"  's/    if ! systemctl is-active --quiet "\$U\.timer"; then\n/    if false; then\n/'
 mutate "M4 docker_fwd inverted"              's/then echo DROP; else echo ACCEPT; fi/then echo ACCEPT; else echo DROP; fi/'
 mutate "M5 confirm without base-rules check" 's/^    loaded_ok \|\| \{ echo "ufw-guard: ufw.s base rules[^\n]*\n//m'
 mutate "M6 revert without ENABLED=no"        's/ok=no; set_conf_disabled \|\| true/ok=no/'
+mutate "M7 marker not synced"                's/sync && mv -f "\$DIR\/\.armed\.tmp" "\$DIR\/armed" && sync && grep/mv -f "\$DIR\/.armed.tmp" "\$DIR\/armed" && grep/'
+mutate "M8 confirm skips the connection"     's/if \[ "\$me" = none \] \|\| \[ "\$me" = "\$was" \]; then/if false; then/'
+mutate "M9 confirm skips persisted_ok"       's/persisted_ok \|\| \{/true || {/'
+mutate "M11 marker failure masked"           's/write_marker "\$1" \|\| return 1/write_marker "\$1" || true/'
 ```
 Run: `bash tests/hub/lockdown-guard.mutate.sh`
-Expected: six `killed` lines, exit 0. **M1 is the brief's mandatory mutant:** removing the revert must turn L2 red.
+Expected: ten `killed` lines, exit 0. **M1 is the brief's mandatory mutant:** removing the revert must turn L2 red.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add tests/hub/lockdown-lib.sh tests/hub/fixtures/lockdown-stub tests/hub/fixtures/lockdown tests/hub/lockdown/ufw-guard.sh tests/hub/lockdown-guard.test.sh tests/hub/lockdown-guard.mutate.sh
-git commit -m "feat(w18): ufw lock-out guard (spec 7.6) with stubbed lock-out suite and mutants"
+git commit -m "feat(w18): ufw lock-out guard core (spec 7.6, D8): durable marker, fresh-connection confirm, persisted check, mutants"
 ```
 
 ---
 
-### Task 2: Guard hardening for unclean reboots (PD2, PD4, PD5) and the boot guard unit
+### Task 2: Guard boot paths: `boot`, `bootcheck`, `ssh-allow` (D2, D8, D18) and the boot-guard unit
 
 **Files:**
 - Modify: `tests/hub/lockdown/ufw-guard.sh`
@@ -264,60 +297,24 @@ git commit -m "feat(w18): ufw lock-out guard (spec 7.6) with stubbed lock-out su
 - Test: append to `tests/hub/lockdown-guard.test.sh` and `tests/hub/lockdown-guard.mutate.sh`
 
 **Interfaces:**
-- Consumes: Task 1's guard, stubs and `genv`/`g`/`fire`.
-- Produces:
-  - `conn_id` prints `PID:STARTTIME` of the nearest ancestor whose comm is `sshd` or `sshd-session`, starting at `${HUBFW_PID:-$$}` under `${HUBFW_PROC:-/proc}`, at most 64 levels. It prints `none` if there is none.
-  - `write_marker CONN` writes the marker durably or returns 1. Its content is two lines: `conn=<id>` and `armed-at=<UTC ISO>`.
-  - `persisted_ok` returns 0 iff `user.rules` and `user6.rules` end (last non-blank line) in `COMMIT`, and `ufw.conf` has `ENABLED=yes`.
-  - `ssh_live` returns 0 iff both legacy families have `-A ufw[6]-(before|user)-input -p tcp( -m tcp)? --dport 22 -j ACCEPT` with no `-s`.
-  - New subcommands: `boot` and `ssh-allow`.
+- Consumes: Task 1's guard, stubs and `new_hub`/`g`/`fire`/`S`/`rc`/`uactive`/`timer`/`pol`.
+- Produces: the `boot`, `bootcheck` and `ssh-allow` branches and their helpers, `ssh_live`, `user_short` and `ssh_allow_one`, exactly as in spec §7.6. `bootcheck` follows D18's decision table. The unit `hub-ufw-guard.service` is spec §7.7.
 
 - [ ] **Step 1: Write the failing tests (append before `exit "$fail"`)**
 
 ```bash
-# H1 a disk that takes no writes refuses the change (skip as root: chmod does not bind root)
-if [ "$(id -u)" != 0 ]; then
-  new_hub H1 yes; chmod 500 "$T/H1/fw"; g H1 arm
-  check "H1 read-only dir: arm rc 1" 1 "$(rc H1)"; has "H1 says disk" 'not taking writes' "$T/H1.err"; hasnt "H1 no timer started" '^systemd-run ' "$(S H1)/calls"
-  new_hub H1e; chmod 500 "$T/H1e/fw"; g H1e enable; hasnt "H1e read-only dir: never enables" '^ufw --force enable' "$(S H1e)/calls"
-fi
-# H2 durable marker: sync'ed and present before the timer is armed and before ufw changes
-new_hub H2; g H2 enable
-before "H2 sync before systemd-run" "$(S H2)/calls" '^sync' '^systemd-run '
-has "H2 systemd-run saw the marker" '^systemd-run .*marker=yes' "$(S H2)/calls"
-# H3 marker content
-has "H3 marker names the arming connection" '^conn=900:5000$' "$T/H2/fw/armed"; has "H3 marker has armed-at" '^armed-at=20[0-9-]+T' "$T/H2/fw/armed"
-# H4 confirm from the arming connection, or a multiplexed channel of it, is refused
-PID=990 g H2 confirm; check "H4 same connection: rc 1" 1 "$(rc H2)"; has "H4 says same SSH connection" 'same SSH connection' "$T/H2.err"
-proc "$T/H2/proc" 991 900 bash 6000; PID=991 g H2 confirm; check "H4b multiplexed channel: rc 1" 1 "$(rc H2)"
-check "H4 timer still active" yes "$([ -e "$(S H2)/timer.active" ] && echo yes)"
-# H6 no SSH ancestor (console, cron) is refused
-proc "$T/H2/proc" 500 1 login 400; PID=500 g H2 confirm; check "H6 no ssh ancestor: rc 1" 1 "$(rc H2)"; has "H6 says not from SSH" 'not from an SSH connection' "$T/H2.err"
-# H5/H8/H9 a fresh connection is accepted: new sshd-session, or old-style sshd, or a reused pid with a new start time
-proc "$T/H2/proc" 900 1 sshd-session 9999; PID=990 g H2 confirm; check "H9 reused pid, new start time: rc 0" 0 "$(rc H2)"
-new_hub H8; g H8 enable; proc "$T/H8/proc" 600 1 sshd 8000; proc "$T/H8/proc" 690 600 sudo 8001; PID=690 g H8 confirm
-check "H8 old-style sshd ancestor: rc 0" 0 "$(rc H8)"
-# H10/H11 confirm refuses an incomplete persisted state; H12 it syncs first
-new_hub H10; g H10 enable; printf '*filter\n-A ufw-user-input -p tcp\n' > "$T/H10/etc/ufw/user.rules"; proc "$T/H10/proc" 600 1 sshd 8000; proc "$T/H10/proc" 690 600 sudo 8001
-PID=690 g H10 confirm; check "H10 truncated user.rules: rc 1" 1 "$(rc H10)"; has "H10 says persisted" 'persisted rules incomplete' "$T/H10.err"
-check "H10 timer still active" yes "$([ -e "$(S H10)/timer.active" ] && echo yes)"
-new_hub H11; g H11 enable; sed -i 's/^ENABLED=.*/ENABLED=no/' "$T/H11/etc/ufw/ufw.conf"; proc "$T/H11/proc" 600 1 sshd 8000; proc "$T/H11/proc" 690 600 sudo 8001
-PID=690 g H11 confirm; check "H11 ENABLED not yes on disk: rc 1" 1 "$(rc H11)"
-# H12 confirm itself syncs before it stops the timer, and again after removing the marker
-new_hub H12; g H12 enable; proc "$T/H12/proc" 600 1 sshd 8000; proc "$T/H12/proc" 690 600 sudo 8001; : > "$(S H12)/calls"; PID=690 g H12 confirm
-before "H12 confirm syncs before stopping the timer" "$(S H12)/calls" '^sync' '^systemctl stop hub-ufw-revert\.timer'
-check "H12 a sync after the timer stop (marker removal made durable)" 1 "$(awk '/^systemctl stop hub-ufw-revert\.timer/{s=1} s&&/^sync/{print 1; exit}' "$(S H12)/calls")"
-# H13 power loss before confirm: transient timer gone, marker survives; boot re-arms
+# H13 power loss before confirm: the transient timer is gone, the marker survives; boot re-arms
 new_hub H13; g H13 enable; rm -f "$(S H13)/timer.active"; : > "$(S H13)/calls"
-g H13 boot; check "H13 boot: rc 0" 0 "$(rc H13)"; check "H13 timer re-armed" yes "$([ -e "$(S H13)/timer.active" ] && echo yes)"
+g H13 boot; check "H13 boot: rc 0" 0 "$(rc H13)"; check "H13 timer re-armed" yes "$(timer H13)"
 has "H13 re-armed timer reverts" 'ufw-guard\.sh revert$' "$(S H13)/timer.cmd"; has "H13 marker now conn=boot" '^conn=boot$' "$T/H13/fw/armed"
+PID=990 g H13 confirm; check "H13 any SSH connection after the reboot may confirm" 0 "$(rc H13)"
 new_hub H14; g H14 boot; check "H14 no marker: rc 0" 0 "$(rc H14)"; hasnt "H14 no marker: no timer" '^systemd-run ' "$(S H14)/calls"
 new_hub H15; g H15 enable; rm -f "$(S H15)/timer.active"; touch "$(S H15)/systemd-run.fails"; g H15 boot
 check "H15 boot arm fails: rc 1" 1 "$(rc H15)"; has "H15 says arming FAILED" 'arming FAILED at boot' "$T/H15.err"
 # H16 the boot-guard unit text (spec 7.7)
 U=tests/hub/lockdown/hub-ufw-guard.service
 for l in '^ConditionPathExists=/root/hub-fw/armed$' '^ConditionPathExists=/root/hub-fw/ufw-guard\.sh$' '^Type=oneshot$' '^TimeoutStartSec=30s$' '^ExecStart=/bin/sh /root/hub-fw/ufw-guard\.sh boot$' '^WantedBy=multi-user\.target$'; do has "H16 unit: $l" "$l" "$U"; done
-# H17 ssh-allow: one rule after the ESTABLISHED anchor, both families, atomic, idempotent, mode kept
+# H17 ssh-allow (D2): one rule after the ESTABLISHED anchor, both families, atomic, idempotent, mode kept
 new_hub H17; chmod 640 "$T/H17/etc/ufw/before.rules"; cp "$T/H17/etc/ufw/before.rules" "$T/H17.orig"; g H17 ssh-allow
 check "H17 rc 0" 0 "$(rc H17)"
 check "H17 v4: exactly the comment and the rule added" 2 "$(diff "$T/H17.orig" "$T/H17/etc/ufw/before.rules" | grep -c '^>')"
@@ -327,84 +324,74 @@ has "H17 v6 rule" '^-A ufw6-before-input -p tcp --dport 22 -j ACCEPT$' "$T/H17/e
 check "H17 mode kept" 640 "$(stat -c %a "$T/H17/etc/ufw/before.rules")"
 cp "$T/H17/etc/ufw/before.rules" "$T/H17.once"; g H17 ssh-allow; check "H17 idempotent" 0 "$(cmp -s "$T/H17.once" "$T/H17/etc/ufw/before.rules"; echo $?)"
 has "H17 second run says already present" 'already present' "$T/H17.out"
-# H18 a dir that takes no writes leaves the file byte-identical and no temp file
-if [ "$(id -u)" != 0 ]; then
+if [ "$(id -u)" != 0 ]; then   # H18 a dir that takes no writes leaves the file byte-identical and no temp file
   new_hub H18; cp "$T/H18/etc/ufw/before.rules" "$T/H18.orig"; chmod 500 "$T/H18/etc/ufw"; g H18 ssh-allow
   check "H18 rc 1" 1 "$(rc H18)"; check "H18 unchanged" 0 "$(cmp -s "$T/H18.orig" "$T/H18/etc/ufw/before.rules"; echo $?)"
   check "H18 no temp left" 0 "$(find "$T/H18/etc/ufw" -name '.before*' | wc -l)"; chmod 700 "$T/H18/etc/ufw"
 fi
-# H19 a missing anchor is refused, file unchanged
 new_hub H19; sed -i '/RELATED,ESTABLISHED/d' "$T/H19/etc/ufw/before.rules"; cp "$T/H19/etc/ufw/before.rules" "$T/H19.orig"; g H19 ssh-allow
-check "H19 rc 1" 1 "$(rc H19)"; check "H19 unchanged" 0 "$(cmp -s "$T/H19.orig" "$T/H19/etc/ufw/before.rules"; echo $?)"
+check "H19 missing anchor: rc 1" 1 "$(rc H19)"; check "H19 unchanged" 0 "$(cmp -s "$T/H19.orig" "$T/H19/etc/ufw/before.rules"; echo $?)"
+# B1-B6 bootcheck: D18's decision table, row by row
+new_hub B1 yes; g B1 bootcheck; check "B1 sane ufw: rc 0" 0 "$(rc B1)"; has "B1 lifted" '^hub-fw-shield\.sh lift' "$(S B1)/calls"; check "B1 ufw stays" active "$(uactive B1)"
+new_hub B2; touch "$(S B2)/ufw.no-base"; ST=$(S B2) HUBFW_UFW_ETC=$T/B2/etc "$STUBS/ufw" --force enable > /dev/null; g B2 bootcheck
+check "B2 base not loaded: rc 1" 1 "$(rc B2)"; hasnt "B2 shield kept" '^hub-fw-shield\.sh lift' "$(S B2)/calls"
+check "B2 ufw reverted" inactive "$(uactive B2)"; check "B2 INPUT v4 ACCEPT" ACCEPT "$(pol B2 4 INPUT)"; has "B2 says SHIELD KEPT" 'SHIELD KEPT' "$T/B2.err"
+new_hub B3; touch "$(S B3)/ufw.no-ssh"; ST=$(S B3) HUBFW_UFW_ETC=$T/B3/etc "$STUBS/ufw" --force enable > /dev/null; g B3 bootcheck
+check "B3 no SSH allow: rc 1" 1 "$(rc B3)"; hasnt "B3 shield kept" '^hub-fw-shield\.sh lift' "$(S B3)/calls"; check "B3 ufw reverted" inactive "$(uactive B3)"
+new_hub B4; g B4 bootcheck; check "B4 ufw off: rc 0" 0 "$(rc B4)"; has "B4 lifted" '^hub-fw-shield\.sh lift' "$(S B4)/calls"
+new_hub B5; printf 'LOGLEVEL=low\n' > "$T/B5/etc/ufw/ufw.conf"; g B5 bootcheck; check "B5 no ENABLED line: rc 0" 0 "$(rc B5)"; has "B5 warns" 'no ENABLED line' "$T/B5.err"
+new_hub B6 yes; sed -i '/ufw-user-input -p tcp -m tcp --dport 22/d' "$(S B6)/xt.legacy.4"; echo '-A ufw-before-input -p tcp -m tcp --dport 22 -j ACCEPT' >> "$(S B6)/xt.legacy.4"
+g B6 bootcheck; check "B6 user rules not loaded, SSH via before.rules: rc 1" 1 "$(rc B6)"; has "B6 lifted" '^hub-fw-shield\.sh lift' "$(S B6)/calls"
+has "B6 warns user rules" 'user rules NOT loaded' "$T/B6.err"; check "B6 ufw stays" active "$(uactive B6)"
 ```
 
 - [ ] **Step 2: Run it and see it fail**
 
 Run: `bash tests/hub/lockdown-guard.test.sh`
-Expected: H1–H19 FAIL (no `conn=` marker, no `boot`/`ssh-allow` subcommands, no unit file). L1–L13 still pass.
+Expected: H13–H19 and B1–B6 FAIL, because the guard answers `usage` (exit 2) to `boot`, `bootcheck` and `ssh-allow`, and the unit is missing. L1–L13 and H1–H12 still pass.
 
-- [ ] **Step 3: Implement the deltas in `ufw-guard.sh` and write the unit**
-
-- `conn_id()`. Read `$PROC/$pid/stat`. The comm is between the first `(` and the **last** `)`. In the rest of the line, `$2` is the ppid and `$20` is the starttime. Loop at most 64 times, and stop at pid 0 or 1.
-- `write_marker()`: `umask 077; printf 'conn=%s\narmed-at=%s\n' … > "$DIR/.armed.tmp" && sync && mv -f "$DIR/.armed.tmp" "$DIR/armed" && sync && grep -qx "conn=$1" "$DIR/armed"`, each step `|| { rm -f "$DIR/.armed.tmp"; echo "ufw-guard: the disk is not taking writes: NOT changing anything" >&2; return 1; }`.
-- `arm CONN` replaces `touch` with `write_marker "$1" || return 1`. Every command inside it ends in `|| return 1`, because POSIX suspends `set -e` inside `if ! arm`. `enable` and `arm` call `arm "$(conn_id)"`; `boot` calls `arm boot`.
-- `record()` gets the same treatment: every command ends in `|| return 1`, and both callers say `record || { echo "ufw-guard: the disk is not taking writes: NOT changing anything" >&2; exit 1; }`. A bare `record` under `set -e` would exit without that message, and inside `||` it would not exit at all.
-- `confirm`. The order is:
-  1. the existing timer, active and base-rules checks;
-  2. `me=$(conn_id)`, `was=$(sed -n 's/^conn=//p' "$DIR/armed")`, then `if [ "$me" = none ] || [ "$me" = "$was" ]; then`. Refuse with `not from an SSH connection` when `$me` is `none`, otherwise with `same SSH connection as the one that armed: open a NEW one`;
-  3. `sync`;
-  4. `persisted_ok` (else `persisted rules incomplete: not confirming; let the timer revert`);
-  5. stop the timer;
-  6. the existing re-check, `rm -f "$DIR/armed" && sync`. If the `rm` fails, print `marker could not be removed: the next boot will arm a revert` and exit 1.
-- `ssh-allow`: for each of `before.rules`/`v4` and `before6.rules`/`v6`:
-  - if a line equal to the target rule exists, print `already present`;
-  - else, if the ESTABLISHED anchor `-A ufw[6]-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT` is missing, refuse with exit 1;
-  - else `awk` writes the file with `# W-18: ssh from any source (ufw-guard.sh ssh-allow)` and `-A ufw[6]-before-input -p tcp --dport 22 -j ACCEPT` after the anchor into `$ETC/ufw/.before.rules.w18` (same directory), then `chmod --reference`, `sync`, `mv -f`, `sync`. On any failure, remove the temporary file and exit 1.
-  - It prints `ssh-allow written: takes effect at the next ufw start (ufw reload or boot)`.
-- `status` also prints `armed marker: present (conn=…)`.
-- The unit `hub-ufw-guard.service` is spec §7.7 verbatim.
+- [ ] **Step 3: Add the three branches and their helpers from spec §7.6 verbatim, and write the unit from spec §7.7 verbatim**
 
 - [ ] **Step 4: Run it and see it pass**
 
 Run: `bash tests/hub/lockdown-guard.test.sh`
-Expected: all `ok`, exit 0.
+Expected: all `ok`, exit 0. Then check that the guard is byte-identical to spec §7.6:
+```bash
+python3 -I -c 'import re,sys; s=open(sys.argv[1]).read(); print(re.search(r"\x60{3}sh\n(#!/bin/sh\n# ufw-guard\.sh:.*?)\x60{3}", s, re.S).group(1), end="")' docs/superpowers/specs/2026-11-13-hub-lockdown-design.md | diff - tests/hub/lockdown/ufw-guard.sh
+```
+Expected: no output.
 
 - [ ] **Step 5: Add the mutants and see them killed**
 
 ```bash
-mutate "M7 no sync before arming"           's/ && sync && mv -f "\$DIR\/\.armed\.tmp"/ \&\& mv -f "\$DIR\/.armed.tmp"/'
-mutate "M8 confirm skips the connection"    's/if \[ "\$me" = none \] \|\| \[ "\$me" = "\$was" \]; then/if false; then/'
-mutate "M9 confirm skips persisted_ok"      's/persisted_ok \|\| \{/true || {/'
-mutate "M10 boot does not re-arm"           's/^  boot\)\n    if \[ -e "\$DIR\/armed" \]; then arm/  boot)\n    if false; then arm/m'
-mutate "M11 marker failure masked"          's/write_marker "\$1" \|\| return 1/write_marker "\$1" || true/'
-mutate "M12 ssh-allow writes in place"      's/> "\$tmp"/> "\$f"/'
+mutate "M10 boot does not re-arm"            's/^  boot\)\n    if \[ -e "\$DIR\/armed" \]; then arm boot/  boot)\n    if false; then arm boot/m'
+mutate "M12 ssh-allow writes in place"       's/"\$f" > "\$tmp" &&/"\$f" > "\$f" \&\&/'
+mutate "M15 bootcheck lifts on a bad load"   's/      revert \|\| true; exit 1\n/      sh "\$SHIELD" lift; revert || true; exit 1\n/'
 ```
-The `perl` patterns must match the code as written in Step 3. A mutant that does not apply prints `NOT APPLIED`, and the script exits 1. Fix the pattern, never the guard.
 Run: `bash tests/hub/lockdown-guard.mutate.sh`
-Expected: M1–M12 `killed`, exit 0.
+Expected: M1–M12 and M15 `killed`, exit 0.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add tests/hub/lockdown/ufw-guard.sh tests/hub/lockdown/hub-ufw-guard.service tests/hub/lockdown-guard.test.sh tests/hub/lockdown-guard.mutate.sh
-git commit -m "feat(w18): guard survives unclean reboots: durable marker, fresh-connection confirm, persisted check, boot re-arm, ssh-allow in before.rules"
+git commit -m "feat(w18): guard boot paths: boot re-arm, bootcheck (D18), ssh-allow into before.rules (D2), boot-guard unit"
 ```
 
 ---
 
-### Task 3: Boot shield and boot check (PD3)
+### Task 3: Boot shield and its two units (D18, spec §7.8)
 
 **Files:**
 - Create: `tests/hub/lockdown/hub-fw-shield.sh`, `tests/hub/lockdown/hub-fw-shield.service`, `tests/hub/lockdown/hub-fw-lift.service`
-- Modify: `tests/hub/lockdown/ufw-guard.sh` (add `bootcheck`)
 - Test: `tests/hub/lockdown-shield.test.sh`, `tests/hub/lockdown-shield.mutate.sh`
 
 **Interfaces:**
-- Consumes: the `xt` stub (nft view, `iptables`/`ip6tables` names), and the guard's `loaded_ok`, `ssh_live` and `revert`.
-- Produces:
-  - `hub-fw-shield.sh shield|lift|status`. `shield` exits 0 when the shield is up in both families and 1 on any failure (with no jump left behind for a failed family). `lift` exits 0 whether or not a shield was present.
-  - `ufw-guard.sh bootcheck` exits 0 when it lifted the shield with ufw sane or off, and 1 when it kept the shield or warned.
-  - The shield script's path comes from `HUBFW_SHIELD` (default `$DIR/hub-fw-shield.sh`).
+- Consumes: the `xt` stub (nft view, under the names `iptables`/`ip6tables`) and `live_ok` from `lockdown-lib.sh`.
+- Produces: `hub-fw-shield.sh shield|lift|status`, spec §7.8 verbatim.
+  - `shield` exits 0 when the shield is up in both families, and 1 on any failure, with no jump left behind in a family whose chain is incomplete.
+  - `lift` exits 0 whether or not a shield was present.
+  - `status` prints `shield v4: up|down` and `shield v6: up|down`.
 
 - [ ] **Step 1: Write the failing suite**
 
@@ -417,15 +404,15 @@ sh_run() { local n=$1; shift; mkdir -p "$T/$n"; [ -e "$T/$n/xt.nft.4" ] || print
   env PATH="$STUBS:$PATH" ST="$T/$n" timeout 30 dash "$X" "$@" > "$T/$n.out" 2> "$T/$n.err"; echo $? > "$T/$n.rc"; }
 chain() { grep -E "^-A $3 " "$T/$1/xt.nft.$2"; }   # NAME FAM CHAIN
 lint "$X"
-# S1 exact chain, both families, DROP last, jump first in INPUT
+# S1 exact chain, both families, DROP last, jump first in INPUT (D18's list, in order)
 sh_run S1 shield; check "S1 rc 0" 0 "$(cat "$T/S1.rc")"
 check "S1 v4 chain" "$(printf '%s\n' '-A HUB-BOOT -i lo -j ACCEPT' '-A HUB-BOOT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' \
   '-A HUB-BOOT -p udp --sport 67 --dport 68 -j ACCEPT' '-A HUB-BOOT -p tcp --dport 22 -j ACCEPT' '-A HUB-BOOT -j DROP')" "$(chain S1 4 HUB-BOOT)"
 check "S1 v6 chain" "$(printf '%s\n' '-A HUB-BOOT -i lo -j ACCEPT' '-A HUB-BOOT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' \
   '-A HUB-BOOT -p ipv6-icmp -j ACCEPT' '-A HUB-BOOT -s fe80::/10 -p udp --sport 547 --dport 546 -j ACCEPT' '-A HUB-BOOT -p tcp --dport 22 -j ACCEPT' '-A HUB-BOOT -j DROP')" "$(chain S1 6 HUB-BOOT)"
 for f in 4 6; do check "S1 v$f jump is INPUT rule 1" '-A INPUT -j HUB-BOOT' "$(grep -m1 '^-A INPUT ' "$T/S1/xt.nft.$f")"; done
-# S2 a write failure at ANY point never leaves a jump to a chain that drops before allowing SSH
-# a full shield is 17 mutating calls (v4: -N -F 5x-A -I; v6: -N -F 6x-A -I): fail after k = 0..16 must exit 1, k = 17 must succeed
+# S2 a write failure at ANY point never leaves a jump to a chain that drops before allowing SSH.
+# A full shield is 17 mutating calls (v4: -N -F 5x-A -I; v6: -N -F 6x-A -I): fail after k = 0..16 must exit 1, k = 17 must succeed.
 for k in $(seq 0 17); do n=S2_$k; mkdir -p "$T/$n"; echo "$k" > "$T/$n/xt.fail-after"; sh_run "$n" shield
   for f in 4 6; do live_ok "S2 fail after $k" "$T/$n/xt.nft.$f" HUB-BOOT; done
   if [ "$k" -lt 17 ]; then check "S2 fail after $k: rc 1" 1 "$(cat "$T/$n.rc")"; else check "S2 no failure: rc 0" 0 "$(cat "$T/$n.rc")"; fi; done
@@ -433,83 +420,53 @@ for k in $(seq 0 17); do n=S2_$k; mkdir -p "$T/$n"; echo "$k" > "$T/$n/xt.fail-a
 before "S3 v4 DROP appended before the jump" "$T/S1/calls" '^iptables -w -A HUB-BOOT -j DROP' '^iptables -w -I INPUT 1 -j HUB-BOOT'
 # S4 idempotent
 sh_run S1 shield; for f in 4 6; do check "S4 v$f one jump after two runs" 1 "$(grep -cx -- '-A INPUT -j HUB-BOOT' "$T/S1/xt.nft.$f")"; done
+sh_run S1 status; has "S4 status up" '^shield v4: up$' "$T/S1.out"
 # S5 lift removes only ours; idempotent
 sh_run S1 lift; check "S5 lift rc 0" 0 "$(cat "$T/S1.rc")"
 for f in 4 6; do check "S5 v$f no HUB-BOOT left" 0 "$(grep -c HUB-BOOT "$T/S1/xt.nft.$f")"; has "S5 v$f other INPUT rule kept" '^-A INPUT -i docker0 -j DOCKER-PRE$' "$T/S1/xt.nft.$f"; done
 sh_run S1 lift; check "S5 second lift rc 0" 0 "$(cat "$T/S1.rc")"
 # S6 never anything else
-hasnt "S6 no policy, no INPUT flush, no nat, no Docker" '( -P | -F INPUT| -t | DOCKER|restore)' "$T/S1/calls"
-# units
-for l in '^DefaultDependencies=no$' '^Before=network-pre\.target' '^Wants=network-pre\.target$' '^ExecStart=/bin/sh /root/hub-fw/hub-fw-shield\.sh shield$' '^RemainAfterExit=yes$' '^TimeoutStartSec=30s$'; do
+hasnt "S6 no policy, no INPUT flush, no table switch, no Docker, no restore" '( -P | -F INPUT| -t | DOCKER|restore)' "$T/S1/calls"
+# the units (spec 7.8)
+for l in '^DefaultDependencies=no$' '^Before=network-pre\.target shutdown\.target$' '^Wants=network-pre\.target$' '^ExecStart=/bin/sh /root/hub-fw/hub-fw-shield\.sh shield$' '^RemainAfterExit=yes$' '^TimeoutStartSec=30s$'; do
   has "U shield unit: $l" "$l" tests/hub/lockdown/hub-fw-shield.service; done
 for l in '^After=snap\.ufw\.srv\.service hub-fw-shield\.service$' '^ExecStart=/bin/sh /root/hub-fw/ufw-guard\.sh bootcheck$' '^Type=oneshot$' '^TimeoutStartSec=180s$' '^WantedBy=multi-user\.target$'; do
   has "U lift unit: $l" "$l" tests/hub/lockdown/hub-fw-lift.service; done
-# bootcheck matrix: reuses the guard harness (new_hub, g) from lockdown-guard.test.sh via a shared function file
-. tests/hub/lockdown-guard-harness.sh   # new_hub, genv, g, S, uactive, pol (moved here from the guard suite in this task)
-bc() { local n=$1; shift; HUBFW_SHIELD_STUB=1 g "$n" bootcheck; }
-new_hub B1 yes; bc B1; check "B1 sane ufw: rc 0" 0 "$(rc B1)"; has "B1 lifted" '^hub-fw-shield.sh lift' "$(S B1)/calls"; check "B1 ufw stays" active "$(uactive B1)"
-new_hub B2; touch "$(S B2)/ufw.no-base"; sed -i 's/^ENABLED=.*/ENABLED=yes/' "$T/B2/etc/ufw/ufw.conf"; ST=$(S B2) HUBFW_UFW_ETC=$T/B2/etc "$STUBS/ufw" --force enable >/dev/null
-bc B2; check "B2 base not loaded: rc 1" 1 "$(rc B2)"; hasnt "B2 shield kept" '^hub-fw-shield.sh lift' "$(S B2)/calls"
-check "B2 ufw reverted" inactive "$(uactive B2)"; check "B2 INPUT v4 ACCEPT" ACCEPT "$(pol B2 4 INPUT)"; has "B2 says SHIELD KEPT" 'SHIELD KEPT' "$T/B2.err"
-new_hub B3; touch "$(S B3)/ufw.no-ssh"; sed -i 's/^ENABLED=.*/ENABLED=yes/' "$T/B3/etc/ufw/ufw.conf"; ST=$(S B3) HUBFW_UFW_ETC=$T/B3/etc "$STUBS/ufw" --force enable >/dev/null
-bc B3; check "B3 no SSH allow: rc 1" 1 "$(rc B3)"; hasnt "B3 shield kept" '^hub-fw-shield.sh lift' "$(S B3)/calls"; check "B3 ufw reverted" inactive "$(uactive B3)"
-new_hub B4; bc B4; check "B4 ufw off: rc 0" 0 "$(rc B4)"; has "B4 lifted" '^hub-fw-shield.sh lift' "$(S B4)/calls"
-new_hub B5; printf 'LOGLEVEL=low\n' > "$T/B5/etc/ufw/ufw.conf"; bc B5; check "B5 no ENABLED line: rc 0" 0 "$(rc B5)"; has "B5 warns" 'no ENABLED line' "$T/B5.err"
-new_hub B6 yes; sed -i '/ufw-user-input -p tcp -m tcp --dport 22/d' "$(S B6)/xt.legacy.4"; echo '-A ufw-before-input -p tcp -m tcp --dport 22 -j ACCEPT' >> "$(S B6)/xt.legacy.4"
-bc B6; check "B6 user rules not loaded, ssh via before.rules: rc 1" 1 "$(rc B6)"; has "B6 lifted" '^hub-fw-shield.sh lift' "$(S B6)/calls"
-has "B6 warns user rules" 'user rules NOT loaded' "$T/B6.err"; check "B6 ufw stays" active "$(uactive B6)"
 exit "$fail"
 ```
-In this task, move `new_hub`, `genv`, `g`, `fire`, `rc`, `S`, `uactive` and `pol` out of `lockdown-guard.test.sh` into `tests/hub/lockdown-guard-harness.sh`, and source that file from both suites. When `HUBFW_SHIELD_STUB=1`, `genv` adds `HUBFW_SHIELD=$STUBS/hub-fw-shield.sh`, a stub that only logs `hub-fw-shield.sh <args>`. B6's "user rules not loaded" check means: the `ufw-user-input` chain has fewer `-A` rules than `user.rules` has `-A ufw-user-input` lines.
 
 - [ ] **Step 2: Run it and see it fail**
 
 Run: `bash tests/hub/lockdown-shield.test.sh`
-Expected: FAIL (the script, the units and `bootcheck` are missing).
+Expected: FAIL (the script and the units are missing).
 
-- [ ] **Step 3: Implement**
+- [ ] **Step 3: Write `hub-fw-shield.sh` and the two units from spec §7.8 verbatim**
 
-- `hub-fw-shield.sh`, `set -eu`, with `v4() { iptables -w "$@"; }` and `v6() { ip6tables -w "$@"; }`.
-- `build F`: `-N HUB-BOOT 2>/dev/null || true`. Then, **if the jump already exists, return 0** (idempotent). Otherwise `-F HUB-BOOT`, then `-A` the rules in S1's order, then verify: `-S HUB-BOOT` has a `--dport 22 -j ACCEPT` line, and its last line is `-A HUB-BOOT -j DROP`. Only then `-I INPUT 1 -j HUB-BOOT`.
-- `shield`: `build v4`, then `build v6`, and exit 1 if either fails. A v4-only shield is still a valid SSH-only shield, so a v6 failure does not undo v4. An undo would itself be a write that can fail.
-- `lift`: for each family, `while $f -D INPUT -j HUB-BOOT 2>/dev/null; do :; done; $f -F HUB-BOOT 2>/dev/null || true; $f -X HUB-BOOT 2>/dev/null || true`.
-- `status`: `-S INPUT | grep -c HUB-BOOT` per family, printed as `shield v4: up|down`.
-- Units:
-  - `hub-fw-shield.service`: the text of spec §7.3, with `Description=W-18 boot shield: SSH-only until ufw has loaded`, `ConditionPathExists=/root/hub-fw/hub-fw-shield.sh` and `ExecStart=/bin/sh /root/hub-fw/hub-fw-shield.sh shield`.
-  - `hub-fw-lift.service`: `[Unit] Description=W-18 boot check: ufw loaded with SSH allowed, then lift the boot shield`, `After=snap.ufw.srv.service hub-fw-shield.service`, `ConditionPathExists=/root/hub-fw/ufw-guard.sh`; `[Service] Type=oneshot`, `TimeoutStartSec=180s`, `ExecStart=/bin/sh /root/hub-fw/ufw-guard.sh bootcheck`; `[Install] WantedBy=multi-user.target`.
-- `bootcheck` in the guard (decision table; each branch prints one `bootcheck:` line):
+- [ ] **Step 4: Run it and see it pass**
 
-| `ufw.conf` | base loaded (`loaded_ok`) | SSH live (`ssh_live`) | action | rc |
-|---|---|---|---|---|
-| `ENABLED=no` | any | any | lift (`ufw off`) | 0 |
-| no `ENABLED` line | any | any | lift, warn `no ENABLED line` on stderr | 0 |
-| `ENABLED=yes` | no | any | `revert`, keep shield, stderr `SHIELD KEPT: SSH only` | 1 |
-| `ENABLED=yes` | yes | no | `revert`, keep shield, `SHIELD KEPT` | 1 |
-| `ENABLED=yes` | yes | yes, user rules short | lift, warn `user rules NOT loaded: LAN holes closed, SSH open` | 1 |
-| `ENABLED=yes` | yes | yes | lift (`ok`) | 0 |
-
-- [ ] **Step 4: Run both suites and see them pass**
-
-Run: `bash tests/hub/lockdown-shield.test.sh && bash tests/hub/lockdown-guard.test.sh`
-Expected: all `ok`.
+Run: `bash tests/hub/lockdown-shield.test.sh`
+Expected: all `ok`. The same invariant held for all 18 failure points in the plan session's smoke run. Then check that the script is byte-identical to spec §7.8:
+```bash
+python3 -I -c 'import re,sys; s=open(sys.argv[1]).read(); print(re.search(r"\x60{3}sh\n(#!/bin/sh\n# hub-fw-shield\.sh:.*?)\x60{3}", s, re.S).group(1), end="")' docs/superpowers/specs/2026-11-13-hub-lockdown-design.md | diff - tests/hub/lockdown/hub-fw-shield.sh
+```
+Expected: no output.
 
 - [ ] **Step 5: Mutants**
 
-`tests/hub/lockdown-shield.mutate.sh` mutates `SHIELD` and `GUARD` copies, and kills each mutant with the shield suite:
+`tests/hub/lockdown-shield.mutate.sh` mutates a copy `$M/hub-fw-shield.sh` and runs the suite with `SHIELD=$M/hub-fw-shield.sh`:
 ```bash
-mutate_shield "M13 DROP before SSH"        's/(\$f -A HUB-BOOT -p tcp --dport 22 -j ACCEPT\n)(\s*\$f -A HUB-BOOT -j DROP\n)/$2$1/'
-mutate_shield "M14 jump before the verify" (a perl substitution that moves the `-I INPUT 1 -j HUB-BOOT` line above the first `-A HUB-BOOT`)
-mutate_shield "M16 lift flushes INPUT"     's/while \$f -D INPUT -j HUB-BOOT 2>\/dev\/null; do :; done/$f -F INPUT/'
-mutate_guard  "M15 lift on a bad load"     (a perl substitution that makes the base-not-loaded branch call the lift)
+mutate "M13 DROP before SSH"          's/(  \$f -A "\$C" -p tcp --dport 22 -j ACCEPT\n)(  \$f -A "\$C" -j DROP\n)/$2$1/'
+mutate "M14 jump before the chain"    's/(  \$f -A "\$C" -i lo -j ACCEPT\n)/  \$f -I INPUT 1 -j "\$C"\n$1/'
+mutate "M16 lift flushes INPUT"       's/while \$f -D INPUT -j "\$C" 2>\/dev\/null; do :; done/\$f -F INPUT/'
 ```
 Run: `bash tests/hub/lockdown-shield.mutate.sh`
-Expected: four `killed`.
+Expected: three `killed`. M15, the boot check lifting on a bad load, lives in the guard's mutation script (Task 2).
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add tests/hub/lockdown/hub-fw-shield.sh tests/hub/lockdown/hub-fw-shield.service tests/hub/lockdown/hub-fw-lift.service tests/hub/lockdown/ufw-guard.sh tests/hub/lockdown-guard-harness.sh tests/hub/lockdown-guard.test.sh tests/hub/lockdown-shield.test.sh tests/hub/lockdown-shield.mutate.sh tests/hub/fixtures/lockdown-stub
-git commit -m "feat(w18): boot shield (SSH-only before network) and post-ufw boot check that lifts it or keeps the hub SSH-only"
+git add tests/hub/lockdown/hub-fw-shield.sh tests/hub/lockdown/hub-fw-shield.service tests/hub/lockdown/hub-fw-lift.service tests/hub/lockdown-shield.test.sh tests/hub/lockdown-shield.mutate.sh
+git commit -m "feat(w18): boot shield (D18): SSH-only before the network, jump only after a verified chain"
 ```
 
 ---
@@ -552,7 +509,8 @@ for k in $(seq 0 40); do for mode in fresh reapply; do n=F2_${mode}_$k; prep "$n
   run "$n" "$T/hub-fw.sh" apply; for f in 4 6; do live_ok "F2 $mode fail after $k" "$(S "$n")/xt.nft.$f" HUB-INPUT; done; done; done
 # F3 no timer, no build
 prep F3; touch "$(S F3)/systemd-run.fails"; run F3 "$T/hub-fw.sh" apply
-check "F3 rc 1" 1 "$(rc F3)"; for f in 4 6; do check "F3 v$f nothing built" 0 "$(grep -c HUB-INPUT "$(S F3)/xt.nft.$f")"; done
+check "F3 rc 1" 1 "$(rc F3)"; has "F3 says NOT applying" 'NOT applying' "$T/F3.err"
+for f in 4 6; do check "F3 v$f nothing built" 0 "$(grep -c HUB-INPUT "$(S F3)/xt.nft.$f")"; done
 # F4 off removes only ours
 run F1 "$T/hub-fw.sh" off; check "F4 off rc 0" 0 "$(rc F1)"
 for f in 4 6; do check "F4 v$f no HUB-INPUT" 0 "$(grep -c HUB-INPUT "$(S F1)/xt.nft.$f")"; has "F4 v$f Docker's INPUT rule kept" '^-A INPUT -i docker0 -j DOCKER-PRE$' "$(S F1)/xt.nft.$f"; done
@@ -568,7 +526,7 @@ for n in F1 F5c F6; do hasnt "F7 $n: no policy, INPUT flush, other table, FORWAR
 for l in '^DefaultDependencies=no$' '^Before=network-pre\.target shutdown\.target$' '^ExecStart=/bin/sh /root/hub-fw/hub-fw\.sh boot$' '^TimeoutStartSec=30s$'; do has "unit: $l" "$l" tests/hub/lockdown/hub-firewall.service; done
 exit "$fail"
 ```
-Note: spec §7.2's `arm` ends with `systemd-run`, so under `set -e` a failing timer exits `apply` at once with rc 1, before the `NOT applying` message. F3 therefore pins rc and "nothing built", not the message. This is safe, and the report records it.
+Note: Amendment 1 corrected spec §7.2 so that `apply` says `arm || { echo "… NOT applying" >&2; exit 1; }`. Before, a bare `arm` exited under `set -e` without the message. F3 pins both the message and "nothing built".
 The goldens (`tests/hub/fixtures/lockdown/hub-input.v4.golden`, `.v6.golden`) are written by hand from spec §7.2's `build()`, with `LAN4`/`DISC4` filled as above, `TCP_LAN='8123'`, `DISCOVERY='yes'`, `TCP_HOST4=''` and `LAN6='fe80::/10'`. Each line is in the stub's stored form, `-A HUB-INPUT <args as passed>`.
 
 - [ ] **Step 2: Run it and see it fail.** Run: `bash tests/hub/lockdown-fallback.test.sh`. Expected: FAIL, because the script is missing.
@@ -881,7 +839,7 @@ has "R8 placeholder warning" "Never paste a line that still has" "$R"
   - `## Who runs what`: the labels above. The orchestrator's command form is `M7C_HUB_SOCK=… M7C_HUB_TARGET=… bash tests/hub/ssh-exec.sh exec '<cmd>'`. The maintainer's form is `ssh -t -o ControlMaster=no -o ControlPath=none <HUB_SSH> '<cmd>'`.
   - **H0 [HUB] health gate** (read-only, no copy): `bash tests/hub/ssh-exec.sh exec "$(cat tests/hub/lockdown/hub-health.sh)"`. It opens every phase: each of B1, U1, U3 and U6 starts with the line `Gate: run H0 first; STOP means stop.`
   - **P0 [HUB, maintainer only]**: spec P0.
-  - **P1a–P1h [HUB]**: spec P1a–P1h, plus **P1i**: `sudo iptables-legacy -S ufw-user-input | grep -- '--dport 22'; sudo ip6tables-legacy -S ufw6-user-input | grep -- '--dport 22'`. Expected: one `-A ufw[6]-user-input -p tcp -m tcp --dport 22 -j ACCEPT` line each, the shape `bootcheck`'s `ssh_live` matches. If the shape differs, stop and adjust `ssh_live` in the repo first.
+  - **P1a–P1i [HUB]**: spec P1a–P1i. P1i (Amendment 1) checks the shape of the SSH allow that `bootcheck`'s `ssh_live` matches. If the shape differs, stop, and adjust `ssh_live` in the spec and the repo first.
   - **P2 [LAPTOP]**: the owner questions (spec P2), answered through the orchestrator.
   - **P3 [HUB] inventory re-run**: `bash tests/hub/lockdown/hub-port-sample.sh <scratch>/w18-sample.txt 1440` in the background; then **P3s [LAPTOP]** `bash tests/hub/lockdown/hub-port-summary.sh --redact <scratch>/w18-sample.txt 1440`. An `INVALID` result is not a pass: re-run after the gap. The outfile stays in a scratch directory, never in a repo.
   - **P4 [HUB]**: spec P4, plus `command -v nanomq.cli`.
@@ -954,7 +912,7 @@ git grep -nE '\b(he|him|his|she|her)\b' -- docs/w18-hub-lockdown-runbook.md test
 git log --format=%B origin/main..HEAD | grep -i -F "$(git config user.name | awk '{print $1}')"; echo "commit-message name hits: $?"   # expected: only 7cab51a's, which is reported, not rewritten
 ```
 
-- [ ] **Step 3: Report.** Report the head commit, every suite's result and mutant count, the hygiene output, and the open items: the 7cab51a reword; PD2/PD3 needing a ruling; every UNVERIFIED hub fact the runbook checks first (P1h, P1i, the rpi hwmon path, the `sshd-session` name on Core 26, `nanomq.cli` presence).
+- [ ] **Step 3: Report.** Report the head commit, every suite's result and mutant count, the hygiene output, and the open items: the 7cab51a reword; every UNVERIFIED hub fact the runbook checks first (P1h, P1i, the rpi hwmon path, the `sshd-session` name on Core 26, `nanomq.cli` presence).
 
 ---
 
