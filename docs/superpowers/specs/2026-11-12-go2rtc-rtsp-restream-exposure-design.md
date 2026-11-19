@@ -1,12 +1,19 @@
 # W-16 Design Spec: go2rtc RTSP restream on :8554 is reachable from the LAN without a login
 
 **Status:** draft for review. The decisions marked *pending Q1/Q2* wait for the maintainer's answers on the W-16 card, where Q1 and Q2 are asked in corrected form as Q3 and Q4.
-**Date:** 2026-11-12 (revision 2: 2026-11-19)
+**Date:** 2026-11-12 (revision 2: 2026-11-19; revision 3: 2026-11-19)
 **Branch:** `spec/go2rtc-rtsp-restream-exposure` (from `origin/main` at `a39bfb0`)
-**Evidence base:** the go2rtc sources at tags `v1.9.13` (shipped, sha256-pinned in `snap/snapcraft.yaml:315-321`) and `v1.9.15` (latest tag), and master at `990f4de` (2026-11-05). The Frigate sources at `v0.17.2` (shipped, `snap/snapcraft.yaml:418`), at `v0.18.0`, `v0.18.1` and `v0.18.2`, and on `dev` at `b2f5315` (2026-11-12). The Home Assistant Frigate integration (`blakeblackshear/frigate-hass-integration`, default branch at `8e32f2c`, 2026-11-05). This repository. Read-only loopback probes on the production host (2026-11-12).
+**Evidence base:** the go2rtc sources at tags `v1.9.13` (shipped at `a39bfb0` *(rev 3, nit 3)*, sha256-pinned in `snap/snapcraft.yaml:315-321`) and `v1.9.15` (latest tag), and master at `990f4de` (2026-11-05). The Frigate sources at `v0.17.2` (shipped at `a39bfb0`, `snap/snapcraft.yaml:418`), at `v0.18.0`, `v0.18.1` and `v0.18.2`, and on `dev` at `b2f5315` (2026-11-12). The Home Assistant Frigate integration (`blakeblackshear/frigate-hass-integration`, default branch at `8e32f2c`, 2026-11-05). This repository. Read-only loopback probes on the production host (2026-11-12).
 *(rev 2, F2)* Re-checked against `origin/main` at `9000f91`. Main pins go2rtc **v1.9.14** for amd64 and arm64 (`snap/snapcraft.yaml:388-396`) and Frigate **v0.18.2** (`snap/snapcraft.yaml:3`), and arm64 is a release arch (`platforms:`, `:81-83`). The go2rtc files this spec relies on (`internal/rtsp/rtsp.go`, `pkg/creds/creds.go`, `pkg/creds/secrets.go`, `internal/app/config.go`, `internal/api/config.go`, `internal/streams/api.go`) were re-fetched at v1.9.13, v1.9.14 and v1.9.15. The auth, `${…}` and `/api/config` code is the same in all three. `rtsp.go` gains only two AAC backchannel codec lines from v1.9.14 on, and `secrets.go` in v1.9.15 adds a URL-userinfo scrub. **[VERIFIED: raw source fetched and diffed]**
 
 **Revision 2 (2026-11-19).** The maintainer approved revision `c4ceedc`. An independent review then approved it with changes: six should-fix findings (F1–F6) and six nits (N1–N6). This revision folds those in and changes nothing else. Each change is marked *(rev 2, Fn)* or *(rev 2, Nn)*, except F6: the maintainer's name and pronouns are replaced with "the maintainer" throughout, without markers. The one design change is F1: the username is now written literally, and only the password goes through `${…}`. Repository facts were re-checked against `origin/main` at `9000f91` (F2). The branch itself has not been rebased, so line citations not marked rev 2 still point at `a39bfb0`, and the plan re-anchors them on main. Q1 and Q2 stay open.
+
+**Revision 3 (2026-11-19).** A scoped re-review approved revision 2 (`c709794`) with changes. It found three new should-fix items (SF1–SF3) and nine nits, and this revision folds them in. Each change is marked *(rev 3, SFn)* or *(rev 3, nit n)*.
+- **SF1:** the production path held only if Q1 is answered with option 1. A new §4a table gives each combination of Q1 and Q2 options, and Exit 3, R9, V3/V10, V12 and Appendix A step 8 now refer to it.
+- **SF2:** the systemd start limit also refuses manual restarts, so the recovery command now runs `systemctl reset-failed` first.
+- **SF3:** a whitespace-only password file is now treated as empty, and so is anything that is not a regular file.
+
+Q1 and Q2 stay open.
 
 **Classification: bounded.** The change is confined to the go2rtc start path (`go2rtc-run` and `go2rtc-config-gen.py`), one snap option in the configure hook, and one small on-demand app. There is no new daemon, no new interface or plug, and no change to the four-daemon architecture or to config ownership (config.yml stays operator-owned). It is snap-affecting, so it goes through spec, plan, worktree, review and a Store revision. It is not a spike: every mechanism below is proven from source. What is still open is policy (Q1/Q2) and runtime verification.
 
@@ -24,9 +31,9 @@ Claim tags: **[VERIFIED: how]** means checked in this session by the stated mean
 Frigate's own loopback consumers, the probes and the smoke gate must keep working unchanged. Home Assistant, on a separate machine, must still be able to get live video with a documented, one-time step.
 
 **Exit.**
-1. The snap change passes the VM gate assertions V1–V12 (§7) on `m8-gate`.
+1. The snap change passes V1 in CI, and the VM gate assertions V2–V11, V13 and V14 (§7) on `m8-gate` *(rev 3, nit 2: V12 is the production check, item 3)*.
 2. It is released to `latest/edge`.
-3. On the production host the nvr-safe gate passes, including the new read-only V12 assertion: anonymous DESCRIBE on the host's own non-loopback address returns `401`.
+3. On the production host the nvr-safe gate passes, including the new read-only V12 assertion. *(rev 3, SF1)* The expected V12 result is the one §4a gives for the chosen Q1 and Q2 options: `401` (a login is in force), `loopback` (a refused connect), or, only under Q1 options 2 and 4 without an opt-in, a labelled `OPEN` result.
 4. Until then, the production host can be closed without a snap change by using the operator-only runbook (Appendix A), if the maintainer chooses that (Q2).
 
 ---
@@ -68,6 +75,7 @@ Frigate's own loopback consumers, the probes and the smoke gate must keep workin
 - The production host has 2 cameras with 4 ffmpeg inputs, **all 4** via `rtsp://127.0.0.1:8554/…`. The go2rtc section has no `rtsp` key, and `birdseye.restream` is `false`. **[VERIFIED: loopback `GET :5000/api/config`, counts and booleans only]**
 - The probes and the smoke gate use loopback only: `spike/bin/vaapi-probe:7` and `tests/spike-smoke.sh:580-581` (ffprobe on `rtsp://127.0.0.1:8554/test`). **[VERIFIED: grep]**
 - **Frigate does not inject credentials into input URLs.** The brief's premise that "Frigate is documented to inject credentials" does not hold. Frigate's only handling of `go2rtc.rtsp.username/password` is in upstream's Docker-only `create_config.py:84-92`, which runs `str.format(**FRIGATE_ENV_VARS)` on those two values. The snap's generator deliberately does no `FRIGATE_*` substitution (`go2rtc-config-gen.py:48-51`). Inputs need no credentials, because loopback is exempt (E2). **[VERIFIED: source read]**
+- *(rev 3, nit 9)* **exec sources publish over loopback.** go2rtc rewrites an exec source's `{output}` to `rtsp://127.0.0.1:<rtsp port>/<hash>` (`internal/exec/exec.go:74-81` at v1.9.14). Their ANNOUNCE is therefore exempt in every mode. That covers the baseline `test`/`testclip` streams and W-23's hub helper. The hub's `rtsp.listen: "127.0.0.1:8554"` gives scope `loopback` (D7). With an empty listen there is no RTSP port, and exec sources fail with `exec: rtsp module disabled` (`exec.go:76-78`). **[VERIFIED: source read; the W-23 hub config per the re-review, the W-23 spec not read here]**
 
 ### E4. Where an operator-set credential would leak (Frigate)
 - **`GET /api/config` returns `go2rtc.rtsp.password` to any logged-in user, the viewer role included.** At v0.17.2, `frigate/api/app.py:115-160`:
@@ -150,7 +158,7 @@ I ran the generator from this branch (system Python 3.12 / PyYAML 6.0.1 in a scr
 
 `auth` keeps the port and the upstream URL shape, and HA needs one template edit (W-15 D7). With `loopback`, HA's WebRTC fallback does not work on the production config without alias streams (E5). See §4 for the full comparison.
 
-**D3. Existing installs get the policy at their next refresh. Pending Q1.** The generator regenerates `go2rtc.yaml` from the baseline on every go2rtc start (E1), so a new baseline reaches existing installs on refresh whether we want it to or not. The question is only whether we exempt them. The snap is not yet on `latest/beta`, so the installed base is edge users, today essentially the production host. Breaking anonymous RTSP consumers now costs one HA template edit on one host. Grandfathering would leave an exposure that has to be closed again at beta, with a migration marker to maintain. The new revision logs one line at go2rtc start: `go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'`. *(rev 2, F4)* It logs that line only when the effective listen scope (D7) is `lan`. A host whose RTSP is bound to loopback is not told about a LAN login it cannot use. The README states the change.
+**D3. Existing installs get the policy at their next refresh. Pending Q1.** The generator regenerates `go2rtc.yaml` from the baseline on every go2rtc start (E1), so a new baseline reaches existing installs on refresh whether we want it to or not. The question is only whether we exempt them. The snap is not yet on `latest/beta`, so the installed base is edge users, today essentially the production host. Breaking anonymous RTSP consumers now costs one HA template edit on one host. Grandfathering would leave an exposure that has to be closed again at beta, with a migration marker to maintain. The new revision logs one line at go2rtc start: `go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'`. *(rev 2, F4)* It logs that line only when the effective listen scope (D7) is `lan` *(rev 3, nit 7: and the credential source is `snap`; a host on operator credentials, such as one that ran Appendix A, has nothing to change)*. A host whose RTSP is bound to loopback is not told about a LAN login it cannot use. The README states the change.
 
 *(rev 2, F5)* **Mechanism if Q1 is answered with option 2 (login on new installs only).**
 - A new `snap/hooks/install` runs `snapctl set rtsp.access=auth`. snapd runs that hook on a fresh install only, never on a refresh. Main has no install hook today.
@@ -186,18 +194,31 @@ Rejected alternatives:
 **D5. The credential.**
 - **Username:** the fixed `frigate`. It is not a secret. *(rev 2, F1)* It is written literally into `go2rtc.yaml` and is never resolved through `${…}` (D4). There is no username file. It satisfies Frigate's own redaction regex `[a-zA-Z0-9_-]+` (`frigate/const.py:86`) in case it ever appears in a URL that Frigate logs.
 - **Password:** `secrets.token_urlsafe(24)` from the snap's Python 3.11. That is 32 characters of 192-bit entropy, in the alphabet `A–Z a–z 0–9 - _`. That alphabet goes into an RTSP URL and an HA template without percent-encoding (no `@ : / % #`).
-- **When it is generated:** by `go2rtc-run` on start whenever the password file is missing or empty, under `umask 077`, written to a temp file and renamed. The value is never printed. This covers a fresh install and the first start after refresh (D3) in one code path.
+- *(rev 3, SF3)* **Usable password file.** The file is usable only when all of these hold:
+  - it is a regular file (`-f`; `-r` and `-s` are also true on a directory);
+  - it is readable;
+  - it contains at least one non-whitespace character. go2rtc trims the value (`creds.go:48`), so a file holding only whitespace resolves to `""`. `rtsp.go:73` gates auth on the username alone, and `Validate` then accepts `Basic base64("frigate:")` (`pkg/tcp/auth.go:88-103`, `:137-139`): a known credential.
+
+  A missing, empty, whitespace-only, unreadable or non-regular file is unusable, and D5 and D6 treat all of these the same way. An implementation sketch, which never prints the value: `[ -f "$P" ] && [ -r "$P" ] && grep -q '[^[:space:]]' "$P"`. **[VERIFIED: source read at v1.9.14]**
+- **When it is generated:** by `go2rtc-run` on start whenever the password file is missing or unusable *(rev 3, SF3)*, under `umask 077`, written to a temp file and renamed. The value is never printed. This covers a fresh install and the first start after refresh (D3) in one code path. *(rev 3, SF3)* A path that exists but is not a regular file, such as a directory, is never written over (`mv -f` would move the temp file *into* a directory). D6 then refuses.
 
 The generator (Python) does not read the files at all. It only writes placeholders, so it cannot leak the value even by accident.
 
-**D6. Fail closed.** go2rtc leaves an unresolved `${NAME}` literally in place (E2). A missing file would therefore make the password the public string `${GO2RTC_RTSP_PASSWORD}`, and *(rev 2, F3)* an empty file would make it the empty string (E2). So, in `auth` mode, `go2rtc-run` checks after the bootstrap that the password file exists, is readable and is non-empty (*rev 2, F1:* there is no username file). If not, it logs `go2rtc-run: ERROR rtsp credentials unavailable; refusing to start` and exits non-zero before `exec`.
+**D6. Fail closed.** go2rtc leaves an unresolved `${NAME}` literally in place (E2). A missing file would therefore make the password the public string `${GO2RTC_RTSP_PASSWORD}`, and *(rev 2, F3)* an empty file would make it the empty string (E2). So, in `auth` mode, `go2rtc-run` checks after the bootstrap that the password file is usable (D5 *(rev 3, SF3)*: a regular, readable file with at least one non-whitespace character) (*rev 2, F1:* there is no username file). If not, it logs `go2rtc-run: ERROR rtsp credentials unavailable; refusing to start` and exits non-zero before `exec`.
 
-*(rev 2, F3)* snapd's `on-failure` restart does **not** recover from this. The snap declares no `restart-delay`, so the generated unit restarts after systemd's 100 ms default. It then hits the default start limit (5 starts in 10 s) and stays `failed`. That happens within seconds, as long as each failed start takes less than about 2 s, which an exit before `exec` does. **Recovery:** fix the cause, then run `sudo snap restart frigate.go2rtc`. The README states this step. **[VERIFIED: a snapd-generated `Restart=on-failure` unit on this laptop has no `RestartSec`/`StartLimit*` lines, and `systemctl show` resolves it to `RestartUSec=100ms`, `StartLimitBurst=5`, `StartLimitIntervalUSec=10s`. The go2rtc unit on `m8-gate` is UNVERIFIED; V2 exercises it.]** Rejected: a `restart-delay` long enough to stay under the start limit. It would slow every crash restart of the service that all camera inputs depend on. A fail-closed exit is a broken-host state that needs the operator anyway.
+*(rev 2, F3)* snapd's `on-failure` restart does **not** recover from this. The snap declares no `restart-delay`, so the generated unit restarts after systemd's 100 ms default. It then hits the default start limit (5 starts in 10 s) and stays `failed`. That happens within seconds, as long as each failed start takes less than about 2 s, which an exit before `exec` does. **Recovery:** fix the cause, then run `sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc`. The README states this step.
+
+*(rev 3, SF2)* Why `reset-failed` is needed:
+- The start limit applies to every kind of start, manual ones included (`man systemd.unit`, `StartLimitIntervalSec=`). A bare `snap restart` inside the 10 s window opened by the failing burst is therefore refused ("start request repeated too quickly").
+- `systemctl reset-failed` flushes the counter. On a unit that has not failed it is harmless.
+- `snap restart` does not reset the counter itself. In snapd's source at tag 2.67, `Restart` is `Stop` followed by `systemctl start` (`systemd/systemd.go:1176-1184`), and none of `systemd/systemd.go`, `wrappers/services.go` or `overlord/servicestate/servicestate.go` contains `reset-failed`.
+
+**[VERIFIED: man page on this laptop (systemd 255); snapd source read at tag 2.67. The installed snapd 2.77 source and the go2rtc unit on `m8-gate` are UNVERIFIED.]** **[VERIFIED: a snapd-generated `Restart=on-failure` unit on this laptop has no `RestartSec`/`StartLimit*` lines, and `systemctl show` resolves it to `RestartUSec=100ms`, `StartLimitBurst=5`, `StartLimitIntervalUSec=10s`. The go2rtc unit on `m8-gate` is UNVERIFIED; V2 exercises it.]** Rejected: a `restart-delay` long enough to stay under the start limit. It would slow every crash restart of the service that all camera inputs depend on. A fail-closed exit is a broken-host state that needs the operator anyway.
 
 Frigate then shows its camera streams as down, which is loud, rather than serving a known password. Reason: an anonymous or known-password listener is worse than a visible outage. Rejected: falling back to `loopback` silently, because it hides a broken host behind a working-looking UI.
 
 **D7. Operator precedence.** (Revised after the builder check: the first draft tested only the username. That would have kept upstream's documented shape, a literal username with `password: "{FRIGATE_GO2RTC_RTSP_PASSWORD}"`, and so served a public password.)
-- **What counts as valid operator credentials.** Both `rtsp.username` and `rtsp.password` are non-empty strings, and **neither** matches `^\{FRIGATE_[A-Za-z0-9_]+\}$` (upstream's Docker placeholder form, which the snap does not substitute, E9). Anything else is invalid: only one of the two set, an empty value, a non-string, or the placeholder form in either field.
+- **What counts as valid operator credentials.** Both `rtsp.username` and `rtsp.password` are non-empty strings, and **neither** matches `^\{FRIGATE_[A-Za-z0-9_]+\}$` (upstream's Docker placeholder form, which the snap does not substitute, E9). Anything else is invalid: only one of the two set, an empty value, a non-string, or the placeholder form in either field. *(rev 3, SF3)* "Non-empty" means non-empty after stripping whitespace, as for the password file (D5). A whitespace-only operator value is invalid, so the snap path never accepts an empty password. *(rev 3, nit 5)* A `${NAME:default}` reference with an **empty** default (go2rtc's default form, `creds.go:55,64-66`) is invalid too. It can resolve to `""`, and in the username that would turn auth off (`rtsp.go:73`).
 - **`auth` mode.**
   - Valid operator credentials are kept exactly as written. This is upstream parity: the documented `go2rtc.rtsp` block keeps working. The generator logs `operator rtsp credentials in use`, with no values, and E4's `/api/config` exposure applies, which the README states.
   - Invalid operator credentials: the generator logs a WARN naming the offending key(s), never a value, and replaces **both** fields with the snap credential: the literal `frigate` plus the password placeholder *(rev 2, F1)*.
@@ -206,8 +227,12 @@ Frigate then shows its camera streams as down, which is loud, rather than servin
   - Valid operator credentials are kept.
   - Invalid ones: the generator logs the same WARN and **removes** both fields, so the listener is anonymous, as `open` declares. Reason: a "login" with a public or empty password is false assurance, which is worse than an honestly open port. Injecting the snap credential would contradict the mode.
 - **`loopback` mode.** The listen address is forced, and the credential fields are left as merged. They are moot, because loopback is exempt (E2).
-- *(rev 2, N3)* **Operator `${…}` values.** An operator value that is itself a `${NAME}` reference passes the validity test, unless it is the snap's own `${GO2RTC_RTSP_PASSWORD}`. go2rtc may resolve it, from a file the operator put in the credentials directory or from the environment. If it does not resolve, go2rtc serves it literally (E2). The generator therefore logs a WARN naming the key, never a value, and keeps the value. Rejected: refusing it, which would break an operator's own working credentials file.
-- **The operator's `rtsp.listen`** is honoured in `auth` and `open` (for example to bind one interface) and forced in `loopback`.
+- *(rev 2, N3)* **Operator `${…}` values.** An operator value that is itself a `${NAME}` reference passes the validity test, unless it is the snap's own `${GO2RTC_RTSP_PASSWORD}`. go2rtc may resolve it, from a file the operator put in the credentials directory or from the environment. If it does not resolve, go2rtc serves it literally (E2). The generator therefore logs a WARN naming the key, never a value, and keeps the value. *(rev 3, nit 5)* The same WARN covers the `${NAME:default}` form with a non-empty default. Rejected: refusing it, which would break an operator's own working credentials file.
+- **The operator's `rtsp.listen`** is honoured in `auth` and `open`, and forced in `loopback`. *(rev 3, nit 4)* Two cases are documented, not recommended:
+  - A single non-loopback address breaks Frigate's `rtsp://127.0.0.1:8554` inputs and every exec source, which publish to `127.0.0.1` (E3).
+  - An empty listen turns the RTSP server off, with the same effect (E3).
+
+  The README says so. The generator does not refuse either, because both are operator choices that upstream allows.
 - **Credential source marker.** The generator writes the credential source it applied to `$SNAP_DATA/rtsp-credentials.source`: one word, `snap`, `operator` or `none`, mode 0600. `frigate.rtsp-credentials` (D10) reads it, so the command never has to parse config.yml. The configure hook's D9 comparison keeps using only `rtsp-access.applied`.
 - *(rev 2, F4)* **Listen-scope marker.** Next to it, the generator writes `$SNAP_DATA/rtsp-listen.scope`, mode 0600. It holds one word for the **effective** `rtsp.listen`, after every merge and force:
   - `loopback` when the host part is in `127.0.0.0/8`, `localhost` or `::1`;
@@ -237,7 +262,7 @@ Rejected: separate boolean options. They allow contradictory combinations.
 
 **D9. Restart go2rtc only when `rtsp.access` changed.**
 - `go2rtc-run` records the mode it applied in `$SNAP_DATA/rtsp-access.applied` (one word).
-- The configure hook compares the new effective value (empty means `auth`) with that file. It runs `snapctl restart frigate.go2rtc` only when they differ, or when the file is missing *and* the go2rtc service is active. It keeps the existing nginx/certsync restart.
+- The configure hook compares the new effective value (empty means the Q1 default, D8 *(rev 3, nit 1)*) with that file. It runs `snapctl restart frigate.go2rtc` only when they differ, or when the file is missing *and* the go2rtc service is active. It keeps the existing nginx/certsync restart.
 
 Reason: restarting go2rtc drops every camera feed for a few seconds, and an unrelated `snap set ports.https=…` must not cause that (E7). At install time the restart is skipped, as today's `|| true` pattern does.
 
@@ -251,6 +276,7 @@ Reason: restarting go2rtc drops every camera feed for a few seconds, and an unre
 - **Who can run it.** Run as non-root, the files are unreadable. It then prints `run with sudo` to stderr and exits 1, with nothing on stdout.
 - **Other sources.** When the source is `operator`, it prints one line saying the operator's config.yml credentials are in use, and does not read config.yml. When the source is `none` (`open` mode, or `loopback`), it prints one line saying that no RTSP credential is in use. *(rev 2, F4)* In `loopback` mode, the scope line below is printed instead.
 - *(rev 2, F4)* **Loopback scope.** It reads `rtsp-listen.scope` (D7) first. When the scope is `loopback`, it prints one line, `RTSP is bound to loopback; no LAN credential needed`, whatever the source. When the scope is `off`, it prints one line, `RTSP listener is off`. In both cases it exits 0. It prints the 3 credential lines only when the scope is `lan` and the source is `snap`.
+- *(rev 3, nit 6)* **No markers.** If `rtsp-listen.scope` or `rtsp-credentials.source` is missing, go2rtc has not started on this revision. The command prints one line, `go2rtc has not started on this revision`, to stderr and exits 1.
 - **Rotation** is documented, not a subcommand: `sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc`. D5 regenerates the file on start. Reason: a `--rotate` subcommand would need to restart a service from an app context, which brings a second code path and a permission question (`snapctl restart` from an app, **[UNVERIFIED]**) for a rare action.
 
 **D11. Home Assistant: W-15 owns the guidance, and W-16 points to it.** (Revised after the builder check found the parallel W-15 spec.) W-15 already specifies the HA hookup, including the RTSP URL template for the login case (E5). W-16 therefore does **not** write a README "Home Assistant" section. It adds to its "Network exposure" subsection (C6):
@@ -290,6 +316,36 @@ Effects are given per axis. "HA" means the Frigate integration on a separate mac
 
 *(rev 2, F5)* Q1's option 2 (login on new installs only) is C for fresh installs and D for existing ones until their owners opt in. Its mechanism and its beta-promote cost are under D3.
 
+### 4a. The production host under each answer *(rev 3, SF1)*
+
+The production host is an existing install that tracks `latest/edge`. The merge reaches it at its next auto-refresh (R9). Q1 (the snap default, card Q3) and Q2 (what to do on the host now, card Q4) are independent, so every pair is listed. The columns are:
+- **go2rtc after the refresh:** mode / scope / credential source (D7, D8);
+- **HA live video:** HA's RTSP live view through the Frigate integration;
+- **V12 expects:** the production check (§7);
+- **Moving to the snap credential later:** Appendix A step 8.
+
+Under Q1 options 2 and 4 the host keeps an unset key, which means `open`.
+
+| Q1 | Q2 | go2rtc after the refresh | HA live video | V12 expects | Moving to the snap credential later |
+|---|---|---|---|---|---|
+| 1 login everywhere | 1 operator login now | `auth` / `lan` / `operator` | unchanged | `401` | remove the block; set HA's template from `sudo frigate.rtsp-credentials` |
+| 1 | 2 loopback now | `auth` / `loopback` / `snap` | stays dark | `loopback` | remove the step-7 `listen` block; set HA's template |
+| 1 | 3 nothing now | `auth` / `lan` / `snap` | `401` until HA's template is set | `401` | — |
+| 2 new installs only | 1 | `open` / `lan` / `operator` (D7 keeps valid ones) | unchanged | `401` | `snap set frigate rtsp.access=auth` **first**, then remove the block |
+| 2 | 2 | `open` / `loopback` / `none` | stays dark | `loopback` | `snap set frigate rtsp.access=auth`, then remove the `listen` block |
+| 2 | 3 | `open` / `lan` / `none`, with the anonymous-LAN notice | unchanged, anonymous | `OPEN` (labelled, not a pass) | `snap set frigate rtsp.access=auth`; set HA's template |
+| 3 loopback default | 1 | `loopback` / `loopback` / `none` (listen forced) | **goes dark at the refresh**, despite the operator login | `loopback` | `snap set frigate rtsp.access=auth` restores HA with the operator login; then remove the block for the snap credential |
+| 3 | 2 | `loopback` / `loopback` / `none` | stays dark | `loopback` | `snap set frigate rtsp.access=auth`, then remove the `listen` block |
+| 3 | 3 | `loopback` / `loopback` / `none` | **goes dark at the refresh** | `loopback` | `snap set frigate rtsp.access=auth`; set HA's template |
+| 4 open default | 1 | `open` / `lan` / `operator` | unchanged | `401` | `snap set frigate rtsp.access=auth` **first**, then remove the block |
+| 4 | 2 | `open` / `loopback` / `none` | stays dark | `loopback` | `snap set frigate rtsp.access=auth`, then remove the `listen` block |
+| 4 | 3 | `open` / `lan` / `none` | unchanged, anonymous | `OPEN` (labelled, not a pass) | `snap set frigate rtsp.access=auth`; set HA's template |
+
+Consequences that are easy to miss:
+- Under Q1 option 3, the operator login from Q2 option 1 does **not** keep HA working through the refresh. The forced loopback listen wins (D8). The card's Q2 text says "with the login already in place that refresh changes nothing for HA", and that holds only if Q1 is not option 3.
+- Under Q1 options 2 and 4, removing the Appendix A block **without** first running `snap set frigate rtsp.access=auth` silently re-opens anonymous LAN RTSP.
+- `snap set frigate rtsp.access=…` restarts go2rtc when the mode changes (D9). Recordings then get a gap of a few seconds.
+
 ---
 
 ## 5. Components
@@ -298,10 +354,10 @@ Effects are given per axis. "HA" means the Frigate integration on a separate mac
 1. *(rev 2, F2)* `. "$SNAP/bin/lib-wait.sh"`, then `MODE=$(cfg_get rtsp.access <Q1 default>)` (D8). `cfg_get` already maps an unset key, or a failing `snapctl`, to the default.
 2. If `MODE=auth`:
    - `install -d -m 0700 "$SNAP_COMMON/credentials"`;
-   - if `GO2RTC_RTSP_PASSWORD` is missing or empty, write a value from `"$SNAP/usr/bin/python3.11" -c 'import secrets;print(secrets.token_urlsafe(24))'` under `umask 077` to `GO2RTC_RTSP_PASSWORD.tmp`, then `mv -f` it into place. The value is never echoed. *(rev 2, F1)* There is no username file;
+   - if `GO2RTC_RTSP_PASSWORD` is missing or unusable (D5 *(rev 3, SF3)*; a non-regular path is left alone and D6 refuses), write a value from `"$SNAP/usr/bin/python3.11" -c 'import secrets;print(secrets.token_urlsafe(24))'` under `umask 077` to `GO2RTC_RTSP_PASSWORD.tmp`, then `mv -f` it into place. The value is never echoed. *(rev 2, F1)* There is no username file;
    - the D6 check, which on failure logs the ERROR line and runs `exit 1`. A failed write or `mv` in the step above must take the same ERROR path, rather than aborting silently under `set -e`, so that V2 sees the line.
 3. The existing generator call, with `"$MODE"` as the fifth argument.
-   - *(rev 2, F4)* After it, the D3 notice. It is logged only when the password file was created by this start and `rtsp-listen.scope` reads `lan`. It moved here from step 2 because the scope is known only after the generator.
+   - *(rev 2, F4)* After it, the D3 notice. It is logged only when the password file was created by this start, `rtsp-listen.scope` reads `lan`, and *(rev 3, nit 7)* `rtsp-credentials.source` reads `snap`. It moved here from step 2 because the scope is known only after the generator.
    - *(rev 2, F5)* Under Q1 option 2, with the key unset and the scope `lan`, the anonymous-LAN notice (D3) instead, on every start.
 4. `printf '%s\n' "$MODE" > "$SNAP_DATA/rtsp-access.applied"`.
 5. `export CREDENTIALS_DIRECTORY="$SNAP_COMMON/credentials"`. It is exported in every mode: harmless when unused, and one code path.
@@ -333,7 +389,7 @@ Then add the D9 conditional `snapctl restart frigate.go2rtc 2>/dev/null || true`
 - README: a "Network exposure" subsection listing ports, binds and auth for 8971, 8554 and 8555 and the loopback-only 1984/5000/5001; the `rtsp.access` row in the options table; the D1 caveat; the D3 change note; the D11 lines (template plus pointer, no separate HA section); rotation per D10; and *(rev 2, F3)* the recovery step for a fail-closed go2rtc (D6).
 - `docs/superpowers/specs`: this file.
 
-**C7. `tests/spike-smoke.sh`** (changed). Full gate: V3–V10, plus V14 *(rev 2, F1)*. nvr-safe: V12 only, read-only.
+**C7. `tests/spike-smoke.sh`** (changed). Full gate: V3–V10, plus V14 *(rev 2, F1)*. nvr-safe: V12 only, read-only. *(rev 3, nit 2)* The full gate also runs V2, V11 (the scoped journal sweep) and V13. V1 runs in CI (C5).
 
 **C8. `snap/hooks/install`** *(rev 2, F5; only if Q1 is answered with option 2)* (new): `snapctl set rtsp.access=auth`, nothing else (D3).
 
@@ -355,12 +411,14 @@ Then add the D9 conditional `snapctl restart frigate.go2rtc 2>/dev/null || true`
 - **R6. Merge with W-11.** Adjacent edits in `go2rtc-run` (E6). Low risk: this item edits only pre-exec lines.
 - **R7. Revert.** `snap revert` to a pre-W-16 revision restores the anonymous listener, because that revision's baseline has no auth. The credential files stay in `$SNAP_COMMON` and are picked up again on the next refresh. Documented in the README change note.
 - **R8. Operators who rely on anonymous RTSP from other tools** (VLC, other NVRs). They use `rtsp.access=open` or the credential. Documented.
-- **R9. The merge is the deploy.** `release-on-merge.yml` releases every merge to `main` to `latest/edge`, and the production host tracks `latest/edge` with snapd auto-refresh. So under Q1 option 1, HA's RTSP live view on the production host breaks at the host's next auto-refresh after the merge, without a separate deploy step. Mitigation: if Appendix A's operator credentials are already in place, the refresh changes nothing, because D7 keeps valid operator credentials and HA's template stays valid. Otherwise the plan's merge step tells the maintainer that the HA template edit (W-15 D7, with `sudo frigate.rtsp-credentials`) is due when the host refreshes. A `snap refresh --hold` is the maintainer's call.
+- **R9. The merge is the deploy.** `release-on-merge.yml` releases every merge to `main` to `latest/edge`, and the production host tracks `latest/edge` with snapd auto-refresh. So under Q1 option 1, HA's RTSP live view on the production host breaks at the host's next auto-refresh after the merge, without a separate deploy step. Mitigation: if Appendix A's operator credentials are already in place, the refresh changes nothing, because D7 keeps valid operator credentials and HA's template stays valid. Otherwise the plan's merge step tells the maintainer that the HA template edit (W-15 D7, with `sudo frigate.rtsp-credentials`) is due when the host refreshes. A `snap refresh --hold` is the maintainer's call. *(rev 3, SF1)* That mitigation holds for Q1 option 1. For every option, the plan's merge step quotes the §4a row that matches the answers given:
+- Under option 3, HA goes dark at the refresh even with Appendix A's login, until `snap set frigate rtsp.access=auth`.
+- Under options 2 and 4, nothing changes for HA, and the host stays as open or as closed as it is now.
 - **R10. Merge order with W-11 and PR #6.** Both touch `go2rtc-run` (and W-11 touches `tests/spike-smoke.sh`). Per the maintainer's rule, the later branch adapts to main's shape, and never restructures the other item's lines. *(rev 2, F2)* M9 T11 (the exec/echo/expr filter, M9 D13) is the next editor of `go2rtc-config-gen.py` and `go2rtc.yaml.in`. Main sequences it **after** W-16 (`go2rtc-config-gen.py:52-58` docstring and `docs/m9-findings.md:221`, both at `9000f91`). W-16 lands first, and T11 adapts to its shape.
 
 ## 7. Verification plan
 
-All gate assertions run on the `m8-gate` VM unless marked nvr-safe. "Non-loopback address" means the VM's primary address, taken from `ip -4 route get` on the default route. The harness **asserts that this address is not in `127.0.0.0/8`** before using it. Reason: a loopback probe returns `200` with auth on (E2), so a harness that accidentally probes loopback would pass V3 against a broken build. Each item names what it catches, and how a wrong implementation could still pass.
+All gate assertions run on the `m8-gate` VM unless marked nvr-safe. *(rev 3, SF1)* So that the assertions do not depend on the Q1 default, the gate runs `snap set frigate rtsp.access=auth` explicitly before V2–V7, V9 and V14. V8 and V10 cover the other modes and the default. "Non-loopback address" means the VM's primary address, taken from `ip -4 route get` on the default route. The harness **asserts that this address is not in `127.0.0.0/8`** before using it. Reason: a loopback probe returns `200` with auth on (E2), so a harness that accidentally probes loopback would pass V3 against a broken build. Each item names what it catches, and how a wrong implementation could still pass.
 
 - **V1. Generator unit tests (C5)**, with synthetic values only:
   - (a) no operator block, `auth` → *(rev 2, F1)* `username: frigate` as a literal and the password placeholder double-quoted (exact line match), and no `${GO2RTC_RTSP_USERNAME}` anywhere in the output;
@@ -377,7 +435,8 @@ All gate assertions run on the `m8-gate` VM unless marked nvr-safe. "Non-loopbac
   - (i) `rtsp-credentials.source` reads `snap`/`operator`/`none` for the a/b/e cases;
   - (j) *(rev 2, F4)* `rtsp-listen.scope` reads `loopback` for `auth` with operator `rtsp.listen: "127.0.0.1:8554"` (the hub's shape), `lan` for `:8554` and for the baseline, `off` for an empty listen, and `loopback` in `loopback` mode;
   - (k) *(rev 2, N3)* operator `password: "${SOME_NAME}"` in `auth` → kept, and the WARN names `rtsp.password` with no value;
-  - (l) *(rev 2, F2)* the existing 4-argument cases in the file pass unchanged.
+  - (l) *(rev 2, F2)* the existing 4-argument cases in the file pass unchanged;
+  - (m) *(rev 3, SF3, nit 5)* in `auth`, an operator password of `"   "` → the snap credential, with a WARN; an operator username of `"${X:}"` (empty default) → the snap credential, with a WARN; `"${X:secret}"` → kept, with a WARN.
 
   *Catches* precedence, force and quoting bugs. *Mutations that must fail the suite:* test only the username in the validity check (the first-draft bug; c1 fails); swap the D7 precedence; drop the loopback force; emit the placeholder unquoted; delete the `{FRIGATE_` check; keep invalid credentials in `open` (c4 fails); *(rev 2)* route the username through `${…}` (a fails); derive the scope from the mode instead of the effective listen (j fails).
 - **V2. Fail closed (D6).** With `auth` mode and the password file replaced by an empty file made immutable (`chattr +i`), so the bootstrap cannot rewrite it, expect:
@@ -385,10 +444,12 @@ All gate assertions run on the `m8-gate` VM unless marked nvr-safe. "Non-loopbac
   - the ERROR line in the journal;
   - no listener on `:8554`.
 
-  *(rev 2, F3)* Then remove the immutable bit and run `sudo snap restart frigate.go2rtc` **explicitly**: the unit does not recover by itself (D6). Assert recovery:
+  *(rev 2, F3)* Then remove the immutable bit and run `sudo snap restart frigate.go2rtc` **explicitly**: the unit does not recover by itself (D6). *(rev 3, SF2)* Run D6's recovery command, `sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc`. A bare restart inside the start-limit window is refused, and V2 would false-FAIL. Assert recovery:
   - the unit is active;
-  - the password file is non-empty (its size only);
+  - the password file is usable (D5, tested with `grep -q`, never printed);
   - an anonymous non-loopback DESCRIBE returns `401`.
+
+  *(rev 3, SF3)* **V2b and V2c** repeat V2 with the same expectations, using an immutable file that holds only a newline (V2b) and a directory in place of the file (V2c). The point of V2b: a `[ -s ]` check would pass a newline-only file, go2rtc would trim it to `""`, and the host would serve the known credential `frigate:` with an empty password.
 
   *Catches* a missing D6 check. *(rev 2, F3)* Without that check, the empty file would resolve to the empty string (E2), and go2rtc would start with the known credential `frigate:` and an empty password. A missing file would give the literal `${…}` instead. *How a wrong implementation could still pass:* a check for "file exists" only, without "non-empty", would let go2rtc start, which this empty-file case is built to expose. A check that passes here but breaks placeholder resolution in another way is caught by V4/V4b.
 - **V3. Anonymous DESCRIBE on the non-loopback address → `401`.** Covers `test` and one camera-style stream (`testclip`). *Catches* auth not applied. *A wrong implementation that still passes:* one that probes loopback, which is prevented by the address assertion above.
@@ -429,10 +490,18 @@ All gate assertions run on the `m8-gate` VM unless marked nvr-safe. "Non-loopbac
   - `snap set frigate rtsp.access=auth` → anonymous → `401`.
 
   *Catches* an install hook that also runs on refresh, or an unset default that is not `open`.
+
+  *(rev 3, SF1)* **The main V10 sequence assumes Q1 option 1.** Under the other options, the step "install the new artifact over it" expects:
+  - option 3: no password file is created and no D3 line is logged. A TCP connect to the non-loopback address is refused. `snap set frigate rtsp.access=auth` then gives the option-1 results (password file, `401`).
+  - option 4: no password file is created and no D3 line is logged. Anonymous → `200`. `snap set frigate rtsp.access=auth` then gives `401`.
+
+  The restart, revert and refresh-forward steps run after that `snap set`, with the option-1 expectations.
 - **V11. AppArmor.** Zero new `apparmor="DENIED"` lines for `snap.frigate.go2rtc` and `snap.frigate.rtsp-credentials` over the run (the existing journal sweep, scoped to these labels). *Catches* confinement surprises in `$SNAP_COMMON` access.
-- **V12. nvr-safe (read-only, production).** If `rtsp-access.applied` reads `auth`, V12 branches on the scope *(rev 2, F4)*:
-  - `rtsp-listen.scope` reads `lan`: an anonymous DESCRIBE on the host's non-loopback address for `test` → `401`.
-  - The scope reads `loopback` or `off`: a TCP connect to the non-loopback address must be **refused**. That is a PASS, labelled `loopback`. The hub's config binds RTSP to loopback, and a `401` cannot come from a port that is not listening.
+- **V12. nvr-safe (read-only, production).** *(rev 3, SF1)* V12 no longer applies only to `auth`. It reads the markers and branches, in this order:
+  - **Any marker missing** (`rtsp-access.applied`, `rtsp-listen.scope` or `rtsp-credentials.source`): FAIL, labelled `pre-W-16`. This is the host after a `snap revert` to a pre-W-16 revision, or one whose go2rtc never started on this revision.
+  - **The scope reads `loopback` or `off`** *(rev 2, F4)*: a TCP connect to the non-loopback address must be **refused**. That is a PASS, labelled `loopback`, in any mode. The hub's config binds RTSP to loopback, and a `401` cannot come from a port that is not listening.
+  - **The scope reads `lan` and the source is `snap` or `operator`** (a login is in force, in any mode): an anonymous DESCRIBE on the host's non-loopback address for `test` → `401`.
+  - **The scope reads `lan` and the source is `none`** (anonymous LAN RTSP): FAIL under Q1 options 1 and 3. Under options 2 and 4, the result is labelled `OPEN`: it is reported, it is not a pass, and it does not fail the gate. That anonymous state is the default the maintainer chose (§4a). The harness reads the shipped Q1 default from the same single constant the snap uses (the plan pins it).
   - Any other answer FAILs.
 
   Plus the existing loopback ffprobe and the nvr-safe checksum harmlessness proof, unchanged. *Catches* a production host that silently runs open, for example after a revert. It is read-only: one DESCRIBE, no credentials used, no state change.
@@ -510,7 +579,7 @@ rtsp_describe() {  # usage: rtsp_describe <host> <stream> [basic-token]
   timeout 3 head -1 <&3 | tr -d '\r'; exec 3>&-
 }
 LAN=$(hostname -I | awk '{print $1}')     # the host's own LAN address; not printed
-case "$LAN" in ''|127.*) echo "no non-loopback address: stop" ;; esac   # (rev 2, N5) the same guard as §7
+case "$LAN" in ''|127.*) echo "no non-loopback address: do NOT continue with the steps below" ;; esac   # (rev 2, N5) the same guard as §7; (rev 3, nit 8) wording
 rtsp_describe "$LAN" <STREAM>              # expect: RTSP/1.0 200 OK  (proves the exposure, before the fix)
 ```
 
@@ -579,4 +648,4 @@ Then do step 3, and in step 4 expect the LAN probe to fail to connect (refused) 
 sudo cp /root/config.yml.pre-w16 /var/snap/frigate/current/config/config.yml
 sudo snap restart frigate.go2rtc frigate.frigate
 ```
-Then `rtsp_describe "$LAN" <STREAM>` → `200` (back to before). When the W-16 snap revision is installed, removing the block switches the host to the snap-managed credential (`sudo frigate.rtsp-credentials`). Update HA's template with that password. *(rev 2, F4)* If you used the step-7 loopback variant, remove its `rtsp: listen:` block as well. While it stays, RTSP remains on loopback in every mode, HA stays dark, and `frigate.rtsp-credentials` reports `RTSP is bound to loopback`.
+Then `rtsp_describe "$LAN" <STREAM>` → `200` (back to before). When the W-16 snap revision is installed, removing the block switches the host to the snap-managed credential (`sudo frigate.rtsp-credentials`). Update HA's template with that password. *(rev 3, SF1)* That last sentence holds as written only if Q1 is answered with option 1. Under every other option, run `sudo snap set frigate rtsp.access=auth` **before** removing the block. Under options 2 and 4, removing it first silently re-opens anonymous LAN RTSP. Under option 3, `rtsp.access=auth` is what brings HA back at all. The §4a table gives the step for each pair of answers. *(rev 2, F4)* If you used the step-7 loopback variant, remove its `rtsp: listen:` block as well. While it stays, RTSP remains on loopback in every mode, HA stays dark, and `frigate.rtsp-credentials` reports `RTSP is bound to loopback`.
