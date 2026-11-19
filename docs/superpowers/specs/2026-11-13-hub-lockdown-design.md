@@ -16,6 +16,19 @@ The approved design assumed clean reboots and a disk that takes writes. A power 
 
 The runbook steps that use these (P1i, U1–U4, U6, V6, RB-U, F1) and the risks (R1, R15, new R19) follow. Every amended passage is marked *(Amendment 1)*. The plan that implements this is `docs/superpowers/plans/2026-11-19-hub-lockdown.md`.
 
+**Amendment 1, fix wave 1 (2026-11-19).** An independent review of Amendment 1 approved it with changes (S1–S11, N1–N9; no blocker, no lock-out path on the main runbook path). The changes that touch this spec are marked *(fix wave 1, Sn)*:
+- **S1:** `boot` arms the revert timer before it rewrites the marker. A disk that takes no writes at boot must not stop the revert; this was a regression from Amendment 1.
+- **S2:** `lift` reports a jump it could not remove, and `bootcheck` says so.
+- **S3:** `revert` opens the legacy policies before it calls ufw, and every ufw call is `timeout -k`.
+- **S4:** `enable` writes the D2 SSH allow itself.
+- **S5:** `confirm` wants a connection opened after the change and after the last edit of the firewall files.
+- **S6:** `bootcheck` retries the load once, and never persists the disable.
+- **S7:** the persisted check covers `default/ufw`.
+- **N6:** an existing shield jump counts only with a whole chain.
+- **N7, N9:** two notes, in §3.7 (5) and D2.
+
+§7.2, §7.6 and §7.8 now carry the exact code the plan's offline suites run against: 153, 65 and 138 checks, and 25, 6 and 3 mutants, all killed.
+
 **Classification: bounded.** This is an operator change on one device: `ufw` rules and two `ufw` defaults in the already installed `ufw` snap, one small root-owned guard script with one boot-guard unit (the lock-out safety net), and edits to three NanoMQ config files. There is no snap code, no build and no new daemon in any of our snaps, and none of the other projects' snaps changes. It is not a spike, because every mechanism used is standard, documented ufw/iptables/systemd/NanoMQ behaviour, cited below, and the ufw snap's own code was read at the hub's revision. It is not architectural, because nothing in how the hub's services are put together changes. What stays open is policy (the holes list, §6) and the runtime checks (§8).
 
 **Scope.** (A) a host firewall on the hub: default drop inbound, with a short list of holes, which survives reboots and snap refreshes and can never lock out SSH. (B) logins and per-application ACLs on the hub's NanoMQ broker. (C) an inventory of what actually talks to the hub before anything is closed. (D) the operator runbook with a rollback for every step. An optional laptop-side UFW section is included (§11).
@@ -196,6 +209,9 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
   - `user.rules` empty or cut short. At the next boot, `ufw-init` loads `before.rules` (with its `ESTABLISHED` accept), fails on `user.rules` (each file loads atomically, §3.7 (2)), and **still sets `INPUT DROP`**. If the SSH allow is only a user rule, that boot drops every new SSH connection, and no timer is armed, because adding a rule is not "risky" (D8). That is a lock-out.
   - `ufw.conf` without an `ENABLED` line. ufw then does not start, and the hub boots unfiltered (fail-open).
 - **What ufw never rewrites:** `before.rules`, `before6.rules`, `after*.rules`. No `ufw` command writes them. An admin edit survives snap refreshes, because `bin/srv` merges shipped changes only into unedited files (§3.7 (1)).
+- *(fix wave 1, S3)* **A ufw stuck on the disk cannot be stopped.** `timeout` sends TERM, and with `-k` KILL, but a process in uninterruptible disk I/O ignores both until the I/O ends (the H16 hang). So the guard's `revert` forces the legacy `INPUT`/`OUTPUT` policies to ACCEPT **before** it calls ufw. Those `iptables-legacy -P` calls touch no file.
+- *(fix wave 1, S6)* **ufw's `bin/srv` skips the start on a new revision's first run** ("skipping start/reload on upgrade"), and its `.upgraded_<rev>` marker is a `touch` without `sync`. A ufw refresh followed by an unclean shutdown can therefore give a boot with nothing loaded. `bootcheck` retries the load once with `ufw --force enable`: on an already-enabled ufw that writes no config (`frontend.py` `set_enabled`, `changed=False`), and `ufw_start` returns at once when ufw's chains already exist (`ufw-init-functions` 111–114) [RESEARCHED by the reviewer: public ufw 0.36.2].
+- *(fix wave 1, N7)* **`ufw reload` is disable then enable** (`frontend.py` 679–683), so it rewrites `ufw.conf` twice, in place. A power cut there leaves `ENABLED` unset or `no`: fail-open, never a lock-out, and `confirm`'s persisted check refuses it before the change is kept.
 - **Our own writes.** The guard's marker `/root/hub-fw/armed` decides whether a reboot re-arms the revert (D8). Spec revision 2 wrote it with a bare `touch` inside `arm()`. Because `arm` is called as `if ! arm`, POSIX suspends `set -e` inside it, so a failed `touch` (a disk not taking writes, H16) was ignored: the timer was armed and ufw changed with no marker, and a power cut before confirm then came back filtered with no revert. Amendment 1 fixes this in §7.6 (D8).
 
 ---
@@ -260,6 +276,8 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
   - *(Amendment 1)* **The SSH allow lives in two places.** It is in `user.rules` (the `ufw allow 22/tcp` rule, §7.5 B) **and** in `before.rules`/`before6.rules`: one line, `-A ufw-before-input -p tcp --dport 22 -j ACCEPT` (`ufw6-` for v6), directly after the `RELATED,ESTABLISHED` accept, from any source. The guard writes it (`ufw-guard.sh ssh-allow`, §7.6) under an armed timer, and `sudo ufw reload` loads it at once (U3).
   - *Reason:* ufw rewrites `user.rules` in place, with no rename and no fsync (§3.7 (5)). A power cut (H16) can leave it truncated, and the next boot then sets `INPUT DROP` with no SSH allow and no armed timer. `before.rules` is never rewritten by a `ufw` command. It loads in one atomic `iptables-restore` together with the `ESTABLISHED` accept, so it either loads the SSH allow or fails as a whole. A whole failure is caught by the boot check (D18).
   - **The edit rule:** the guard edits `before*.rules` only by writing a temporary file in the same directory, copying the mode, `sync`ing it, renaming it over the original and `sync`ing again. It refuses if the anchor line is missing, and it is idempotent. These are the only ufw files we edit by hand (besides D17's `sysctl.conf` lines). `bin/srv` then treats them as admin-edited and keeps them across refreshes, at the cost of not receiving upstream changes to them (V13 rechecks after a ufw refresh).
+  - *(fix wave 1, S4)* **`ufw-guard.sh enable` writes the SSH allow itself, before it arms**, and refuses to enable without it. Every enable path therefore has it, the recovery paths included: U3's inactive branch, and the restore of the pre-W-18 config, whose `before*.rules` lack the line. The runbook still runs `ssh-allow` explicitly before each `enable`, so the step reads as it acts.
+  - *(fix wave 1, N9)* **This accept wins over any later `ufw deny 22`, `ufw limit 22` or `ufw delete` of the 22 rule**, because `before.rules` is evaluated first, and `ufw status` does not show it. Closing or rate-limiting SSH later means removing these two lines first (under `arm`).
 - **D3 (revision 2). ufw owns only its `ufw-*`/`ufw6-*` chains, their jumps and the legacy built-in policies. Nothing is done to Docker's chains, `nat`, `mangle` or `raw`.** `MANAGE_BUILTINS=no` stays as shipped, and the runbook never runs `ufw-init flush-all` and never `iptables-restore`s a table. *Reason:* §3.7 (2): with `MANAGE_BUILTINS=no`, `start` only appends and `disable` only removes ufw's own chains, so Docker's chains in either backend are never flushed. The one shared knob, the legacy `FORWARD` policy, is handled by D16. *Was:* own `HUB-INPUT` chain (still the fallback's rule).
 - **D4 (revision 2). Default deny incoming (`ufw default deny incoming`, the legacy `INPUT` policy `DROP`), default allow outgoing, and the routed default per D16. Egress is not filtered.** *Reason:* this is ufw's model. It sets the policy **after** loading its rules (§3.7 (2)), so a normal start is not fail-closed half-way. The one fail-closed case, a rules file that fails to load, is covered by arming the revert timer before `enable` (D8). Outbound stays default-allow: cloudflared needs outbound 7844 (H7), HA needs outbound to Frigate and cloud services, and the cameras are reached outbound. *Fallback:* the drop is the last rule of `HUB-INPUT`, and the policy is never changed.
 - **D5 (revision 2: ufw commands in §7.5; the fallback builds the same set in §7.2). Base allows, both families unless noted.** Already in ufw's `before*.rules`: loopback, `ESTABLISHED,RELATED`, ICMP errors and echo from any source, all needed ICMPv6, DHCP/DHCPv6 replies, `INVALID` dropped, and mDNS/SSDP to their multicast groups. Added as user rules: TCP 22 and 443 from any; traffic in on `docker0` and `br-+`; IGMP; the LAN holes from D6. Logging is `ufw logging low` (rate-limited `[UFW BLOCK]` lines in `journalctl -k`). *Fallback list (§7.2), unchanged:* loopback; `ESTABLISHED,RELATED`; ICMPv6, all types, placed before the `INVALID` drop; drop `INVALID`; traffic from the hub's own Docker bridges (`docker0`, `br-+`); a rate-limited `LOG` (prefix `HUB-DROP `, 6/min) before the final DROP, so a silent break is visible in `journalctl -k`; TCP 22 from any source; TCP 443 from any source; IPv4 ICMP echo from `<LAN_CIDR>`; IGMP (IPv4) from any source; DHCPv4 replies (udp 67→68); DHCPv6 replies from link-local (udp 547→546). *Reasons:* loopback carries HA↔ingress panels, HA↔zwave-js (3000), the tunnel→HA leg, Frigate↔broker (target) and a kiosk on the hub using the hub's own LAN address, because Linux delivers to a local address via `lo` [UNVERIFIED on the hub: V10 checks the kiosk]. SSH comes from any source so a renumbered LAN or a remote path can never lock it out. **443 stays because the maintainer asked for it. Today it has no effect at all, because nothing listens there and the tunnel is outbound-only (H3, H7). It only matters if a local HTTPS service is ever added.** The Docker bridges carry the hub's own containers, which the HA project controls. Blocking them would silently break add-ons that reach host services (R3). **IGMP** must be accepted because a default-drop INPUT also drops IGMP membership queries. The hub then stops answering them, and IGMP-snooping switches/APs expire its multicast groups after about 260 s, which silently breaks mDNS/SSDP receive. IPv6's MLD is already covered by the ICMPv6 accept *(review)* [UNVERIFIED: reasoned from IGMP snooping behaviour, not tested; V12].
@@ -276,18 +294,30 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
   - **Risky later edits** on an active ufw (changing defaults, deleting a rule) go through `ufw-guard.sh arm`, then the edit, then `confirm`. Adding an allow rule is not risky.
   - **Never a bare `sudo ufw disable`** to back out, because it leaves the legacy `FORWARD` at ACCEPT. Use `ufw-guard.sh revert`.
   - *(Amendment 1)* **State writes are checked and durable.**
-    - The marker is written through a temporary file, `sync`ed, renamed, `sync`ed again and read back, all **before** the timer is armed (`write_marker`).
+    - The marker is written through a temporary file, `sync`ed, renamed, `sync`ed again and read back, all **before** the timer is armed (`write_marker`). The marker holds the arming connection, the boot id and the boot-clock tick of the change.
+    - *(fix wave 1, S1)* **At boot, the order is the other way round:** the timer first, then a best-effort marker rewrite. A marker that is already on disk is the reason to re-arm, and a disk that takes no writes at boot (H16) must not stop the revert. The old marker then still names the old boot, so `confirm` still works.
     - If any step fails, nothing is changed: no timer and no ufw edit (`the disk is not taking writes: NOT changing anything`).
     - `record` checks each write the same way.
     - The marker's removal (by `confirm` or `revert`) is followed by `sync`.
     - Every step that must not fail silently says `|| return 1`, because POSIX suspends `set -e` inside a function called from `if`, `||` or `&&` (§3.7 (5)).
     - *Reason:* H16. A power cut between arm and confirm must find the marker on disk, so the boot guard re-arms the revert.
-  - *(Amendment 1)* **`confirm` enforces the fresh connection.**
-    - At `arm`/`enable`, the guard records in the marker the identity of its SSH connection: `pid:starttime` of the nearest ancestor process named `sshd` or `sshd-session`.
-    - `confirm` refuses when its own connection is the same one, which is the case for the arming session and for any channel multiplexed over it, because one server-side process serves them all. It also refuses when there is no SSH connection at all.
-    - A reboot re-arm records `boot`, so any SSH connection after the reboot counts as fresh.
-    - *Reason:* revision 2 relied on the operator remembering to open a new connection. A confirm from the old one proves nothing about new connections.
-  - *(Amendment 1)* **`confirm` checks what the next boot will load.** After `sync`, it refuses unless `user.rules` and `user6.rules` end in `COMMIT` and `ufw.conf` says `ENABLED=yes`. Then the timer still reverts a change whose files did not reach the disk whole.
+  - *(Amendment 1, fix wave 1 S5)* **`confirm` enforces a fresh connection: one opened after the change.**
+    - The connection is identified by the nearest ancestor process named `sshd` or `sshd-session`: its pid and its start time in boot-clock ticks (`/proc/PID/stat` field 22). One server-side process serves a connection and every channel multiplexed over it.
+    - `confirm` refuses:
+      - when there is no SSH connection at all;
+      - when the marker is missing, or does not say when the change was made;
+      - in the same boot, when the connection started at or before the tick the marker records. That covers the arming connection, its channels, and **any** session opened before `arm`, which would be ESTABLISHED and prove nothing;
+      - when the connection is not younger than the newest mtime of the firewall files and the marker (wall clock, from `/proc/stat` `btime`). That covers a session opened after `arm` but before the edits.
+    - After a reboot (another boot id), the tick test does not apply, and the clock test still does.
+    - The hub has no RTC, so a clock jump between the edits and confirm can make the clock test refuse a good connection (the timer then reverts: safe), or, in a forward jump, pass an old one. The tick test does not depend on the clock and still refuses any connection older than the change.
+    - *Reason:* revision 2 relied on the operator remembering to open a new connection. A confirm from an old one proves nothing about new connections.
+  - *(Amendment 1)* **`confirm` checks what the next boot will load.** After `sync`, it refuses unless:
+    - `user.rules` and `user6.rules` end in `COMMIT`;
+    - `ufw.conf` says `ENABLED=yes`;
+    - *(fix wave 1, S7)* `default/ufw` holds `IPV6=`, `MANAGE_BUILTINS=` and all three `DEFAULT_*_POLICY` lines with a valid value. `ufw default` and `ufw logging` rewrite it in place too, `ufw-init` aborts on an empty file, and a cut one leaves policies unset.
+    
+    Then the timer still reverts a change whose files did not reach the disk whole.
+  - *(fix wave 1, S3)* **`revert` opens before it calls ufw.** It forces the legacy `INPUT`/`OUTPUT` to ACCEPT, then runs `ufw disable` (`timeout -k 5 120`), then forces them again and sets `FORWARD` per D16. A `ufw` stuck on a hung disk therefore cannot keep SSH closed.
 
   *Reason:* every state can be recovered without console access, either by the timer or by the boot guard. The failed-load case of §3.7 (2) is exactly the one only a pre-armed timer can catch. Disabling is the simplest safe revert, because ufw keeps the rules files, so nothing is lost. R1 covers what happens on a reboot with wrong rules.
 - **D8 for the fallback (own script), unchanged:**
@@ -332,17 +362,19 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
     |---|---|---|---|---|
     | no `ENABLED` line | any | any | lift the shield, warn | 0 |
     | `ENABLED=no` | any | any | lift the shield (ufw is off on purpose) | 0 |
-    | `ENABLED=yes` | no | any | `revert` ufw, **keep the shield** (SSH only) | 1 |
-    | `ENABLED=yes` | yes | no | `revert` ufw, **keep the shield** (SSH only) | 1 |
+    | `ENABLED=yes` | no | any | retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
+    | `ENABLED=yes` | yes | no | retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
     | `ENABLED=yes` | yes | yes, but a user rules file did not load | lift the shield, warn: LAN holes closed by ufw's DROP, SSH open | 1 |
     | `ENABLED=yes` | yes | yes | lift the shield | 0 |
     
     "SSH allow loaded" means `-A ufw[6]-(before|user)-input -p tcp [-m tcp] --dport 22 -j ACCEPT`, with no source, in the legacy view. P1i checks that shape on the hub first.
+    
+    *(fix wave 1, S2)* In every row that lifts, a lift that leaves a jump behind makes the check exit 1 with `shield NOT lifted: SSH only`. The shield's `lift` itself exits 1 and names the family, and leaves that family's chain whole. *(S6)* The lift unit's `TimeoutStartSec` is 300 s, because the retry plus a revert can exceed 180 s. *(S6, S8)* The plan's read-only health gate (H0) prints `bootcheck-failed`, `shield` and `ufw-enabled`, and warns on a failed check or a shield still up after 10 min.
   - **Why every failure mode is safe:**
     - The shield builds its whole chain, verifies that the SSH accept is there and that `DROP` is last, and **only then** inserts the jump. A build that fails part-way leaves a chain with no jump, which filters nothing: the hub is as open as it is today, and SSH works.
     - A shield that comes up in one family only still allows SSH in it.
     - A boot check that never runs (unit failed, ufw never started, timeout) leaves the shield up: SSH plus the tunnel work, the LAN holes do not, and `sudo sh /root/hub-fw/hub-fw-shield.sh lift` restores them.
-    - The boot check takes ufw down only when ufw would drop SSH. `revert` then sets ENABLED=no and opens the legacy policies, so the **next** boot comes up with ufw off and the shield lifted (unfiltered, as before W-18), and the failed `hub-fw-lift` unit shows it.
+    - The boot check takes ufw down only when ufw would drop SSH, and only after one retry. *(fix wave 1, S6)* `revert` opens the legacy policies and sets ENABLED=no, and the check then puts `ENABLED=yes` back. So **this** boot stays SSH-only behind the shield, and the **next** boot tries again behind the shield. One bad load (a ufw refresh plus a power cut is a real trigger, §3.7 (5)) therefore never leaves the hub unfiltered for good. A permanent fault keeps every boot SSH-only until it is repaired, which the failed `hub-fw-lift` unit and H0 show.
     - The shield never touches a policy, Docker's chains or ufw's tables.
   - **Fallback path:** the fallback's own unit already runs before the network (§7.3), so the shield and the lift units are disabled before F1 (§8.4).
   - *Reason:* the brief after H16 requires that rules apply before any service listens, that SSH from the maintainer's networks is always reachable, and that no reboot leaves the default drop without the SSH allow. ufw alone loads after `network.target` (§3.7 (1)), and a partly-loaded ufw drops SSH (§3.7 (2), (5)). The shield costs one small script and two units, uses only the base's front end (which the fallback already relies on), and all of its failures land in "SSH works". *Was:* R15 accepted the boot window.
@@ -432,7 +464,7 @@ TCP_HOST4=''           # 'port/addr' pairs, e.g. '1883/<FRIGATE_HOST>' (interim,
 DISCOVERY='yes'        # Q2: mDNS 5353 + SSDP 1900 from the LAN
 REVERT_SECONDS=600
 # -------------------------------------------------------------------------
-DIR=/root/hub-fw
+DIR=${HUBFW_DIR:-/root/hub-fw}   # HUBFW_* are test overrides; sudo resets them on the hub
 C=HUB-INPUT
 
 case "$LAN4 $DISC4 $LAN6 $TCP_HOST4" in *'<'*) echo "hub-fw: fill the placeholders first" >&2; exit 2;; esac
@@ -488,7 +520,7 @@ arm() {   # --no-block + DefaultDependencies=no: never waits on sysinit.target (
   systemctl reset-failed hub-fw-revert.timer hub-fw-revert.service 2>/dev/null || true
   systemd-run --no-block --unit=hub-fw-revert --on-active="$REVERT_SECONDS" \
     --timer-property=DefaultDependencies=no --timer-property=RemainAfterElapse=no \
-    /bin/sh "$DIR/hub-fw.sh" off
+    /bin/sh "${HUBFW_SELF:-$DIR/hub-fw.sh}" off
 }
 
 confirm() {
@@ -528,6 +560,8 @@ case "${1:-}" in
   *) echo "usage: $0 apply|confirm|off|status|on|boot" >&2; exit 2 ;;
 esac
 ```
+
+*(fix wave 1)* `DIR` and the timer payload take the `HUBFW_*` test overrides, as in §7.6. [VERIFIED in the plan session: the plan's Task 4 suite against exactly this code, **138 checks ok**, including the failure invariant on a first apply and on a re-apply over a live chain. **3 of 3 mutants killed.**]
 
 ### 7.3 Fallback (option a): unit `/etc/systemd/system/hub-firewall.service`
 
@@ -661,18 +695,30 @@ If P1e found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CI
 - new subcommands: `bootcheck` (D18) and `ssh-allow` (D2);
 - `HUBFW_*` test overrides (sudo resets the environment on the hub, so the defaults always apply there).
 
+*(fix wave 1)* Since Amendment 1:
+- `start_timer` is split out of `arm`, and `boot` arms the timer first (S1);
+- `open_input` runs first in `revert` (S3), and every ufw call is `timeout -k`;
+- `enable` writes the SSH allow (S4);
+- `confirm` checks the marker's boot id and tick, and compares the connection with the newest firewall-file mtime (S5);
+- `bootcheck` retries, puts `ENABLED=yes` back, and reports a failed lift (S6, S2);
+- `persisted_ok` covers `default/ufw` (S7).
+
 ```sh
 #!/bin/sh
 # ufw-guard.sh: W-18 lock-out safety net for the ufw snap on the hub. Run as root.
 # Usage: sh /root/hub-fw/ufw-guard.sh enable|arm|confirm|revert|boot|bootcheck|ssh-allow|status
 #   enable    record state, arm the revert timer, then `ufw --force enable` (ufw must be inactive)
 #   arm       arm the revert timer only, before a risky edit on an ACTIVE ufw; then edit, then confirm
-#   confirm   from a NEW ssh connection (enforced): stop the timer, keep ufw as it is
+#   confirm   from an ssh connection opened AFTER the change (enforced): stop the timer, keep ufw as it is
 #   revert    what the timer runs: ufw disable, legacy policies to what the system/Docker need (D16)
 #   boot      run by hub-ufw-guard.service: re-arm the timer if a change was never confirmed
 #   bootcheck run by hub-fw-lift.service after ufw.srv: lift the boot shield, or keep it and take ufw down (D18)
 #   ssh-allow put the SSH allow into ufw's before.rules/before6.rules, atomically (D2)
 # Never touches Docker's chains; never runs iptables-restore.
+# Fix wave 1: boot arms the timer before the marker write (S1); revert opens INPUT before `ufw disable` (S3);
+# enable writes the SSH allow first (S4); confirm wants a connection opened after the change and after the last
+# edit of the firewall files (S5); bootcheck retries the load and never persists a disable (S6); persisted_ok
+# checks default/ufw too (S7); bootcheck reports a shield that did not lift (S2); `timeout -k` on every ufw call.
 # Amendment 1: every state write is checked and made durable (sync). POSIX suspends `set -e` inside a
 # function called from `if`, `||` or `&&`, so each step that must not fail silently says `|| return 1`.
 set -eu
@@ -689,7 +735,7 @@ U=hub-ufw-revert
 
 disk() { echo "ufw-guard: the disk is not taking writes: NOT changing anything" >&2; }
 
-ufw_active() { timeout 60 "$UFW" status | grep -q '^Status: active'; }   # ufw's lock waits forever: bound it
+ufw_active() { timeout -k 5 60 "$UFW" status | grep -q '^Status: active'; }   # ufw's lock waits forever: bound it
 
 loaded_ok() {   # before*.rules really loaded: ESTABLISHED accept present in both families
   iptables-legacy -S ufw-before-input 2>/dev/null | grep -q ESTABLISHED &&
@@ -714,9 +760,11 @@ user_short() {  # a user rules file holds more rules than its loaded chain: that
 
 last_line() { awk 'NF { l = $0 } END { print l }' "$1" 2>/dev/null || true; }
 
-persisted_ok() {   # what the next boot loads: complete user rules files and ENABLED=yes
+persisted_ok() {   # what the next boot loads: complete user rules files, a whole default/ufw, ENABLED=yes
   [ "$(last_line "$ETC/ufw/user.rules")" = COMMIT ] && [ "$(last_line "$ETC/ufw/user6.rules")" = COMMIT ] &&
-    grep -qx 'ENABLED=yes' "$CONF"
+    grep -qx 'ENABLED=yes' "$CONF" || return 1
+  for k in IPV6 MANAGE_BUILTINS; do grep -q "^$k=" "$ETC/default/ufw" || return 1; done   # ufw-init aborts on an empty file
+  for p in INPUT OUTPUT FORWARD; do grep -Eq "^DEFAULT_${p}_POLICY=\"(ACCEPT|DROP|REJECT)\"\$" "$ETC/default/ufw" || return 1; done
 }
 
 set_conf_disabled() { sed -i 's/^ENABLED=.*/ENABLED=no/' "$CONF" && sync; }   # so a reboot never reloads a bad set
@@ -748,16 +796,26 @@ conn_id() {   # pid:starttime of the nearest sshd/sshd-session ancestor = this S
   echo none
 }
 
+boot_id() { cat "$PROC/sys/kernel/random/boot_id" 2>/dev/null || echo unknown; }
+conn_epoch() {   # $1 = pid:starttime -> when that sshd process started, in seconds since the epoch
+  bt=$(awk '$1 == "btime" { print $2 }' "$PROC/stat" 2>/dev/null) && [ -n "$bt" ] || return 1
+  hz=$(getconf CLK_TCK 2>/dev/null || echo 100); echo $((bt + ${1#*:} / hz))
+}
+newest_change() {   # newest mtime among the files a firewall change writes, and the marker
+  stat -c %Y "$CONF" "$ETC/default/ufw" "$ETC/ufw/user.rules" "$ETC/ufw/user6.rules" \
+    "$ETC/ufw/before.rules" "$ETC/ufw/before6.rules" "$DIR/armed" 2>/dev/null | sort -n | tail -n 1
+}
+now_ticks() { awk -v t="$(getconf CLK_TCK 2>/dev/null || echo 100)" '{ printf "%d\n", $1 * t }' "$PROC/uptime"; }   # same clock as /proc/PID/stat field 22
+
 write_marker() {   # $1 = connection id. Durable: temp file, sync, rename, sync, read back
-  { printf 'conn=%s\narmed-at=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/.armed.tmp" &&
+  { printf 'conn=%s\nboot-id=%s\narmed-ticks=%s\narmed-at=%s\n' "$1" "$(boot_id)" "$(now_ticks)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/.armed.tmp" &&
       sync && mv -f "$DIR/.armed.tmp" "$DIR/armed" && sync && grep -qx "conn=$1" "$DIR/armed"; } ||
     { rm -f "$DIR/.armed.tmp"; disk; return 1; }
 }
 
-arm() {   # $1 = connection id. --no-block: never waits on boot ordering; RemainAfterElapse=no: a fired timer is not "active"
+start_timer() {   # --no-block: never waits on boot ordering; RemainAfterElapse=no: a fired timer is not "active"
   systemctl stop "$U.timer" "$U.service" 2>/dev/null || true
   systemctl reset-failed "$U.timer" "$U.service" 2>/dev/null || true
-  write_marker "$1" || return 1
   systemd-run --no-block --unit="$U" --on-active="$REVERT_SECONDS" \
     --timer-property=DefaultDependencies=no --timer-property=RemainAfterElapse=no \
     /bin/sh "$SELF" revert || return 1
@@ -765,15 +823,25 @@ arm() {   # $1 = connection id. --no-block: never waits on boot ordering; Remain
   systemctl is-active --quiet "$U.timer"
 }
 
+arm() {   # $1 = connection id. The marker is on disk BEFORE the timer and the change (D8)
+  write_marker "$1" || return 1
+  start_timer || return 1
+}
+
+open_input() {   # legacy INPUT/OUTPUT to ACCEPT, without ufw: SSH must not wait on a ufw that may hang in disk I/O
+  for f in iptables-legacy ip6tables-legacy; do
+    $f -P INPUT ACCEPT || ok=no; $f -P OUTPUT ACCEPT || ok=no
+  done
+}
+
 revert() {
   ok=yes
-  if ! timeout 120 "$UFW" disable; then
+  open_input                                          # S3: first, so a `ufw disable` stuck in disk I/O cannot keep SSH closed
+  if ! timeout -k 5 120 "$UFW" disable; then
     ok=no; set_conf_disabled || true
     echo "ufw-guard: 'ufw disable' FAILED: set ENABLED=no by hand, forcing the policies" >&2
   fi
-  for f in iptables-legacy ip6tables-legacy; do       # belt and braces: open INPUT/OUTPUT whatever ufw did
-    $f -P INPUT ACCEPT || ok=no; $f -P OUTPUT ACCEPT || ok=no
-  done
+  open_input                                          # again, whatever ufw did
   p4=$(docker_fwd iptables-legacy-save); p6=$(docker_fwd ip6tables-legacy-save)   # D16: ufw disable leaves ACCEPT
   iptables-legacy -P FORWARD "$p4" || ok=no; ip6tables-legacy -P FORWARD "$p6" || ok=no
   if [ "$ok" = yes ] && rm -f "$DIR/armed" && sync; then
@@ -800,9 +868,11 @@ case "${1:-}" in
   enable)
     if ufw_active; then echo "ufw-guard: ufw is already active: use 'arm' before a risky edit" >&2; exit 1; fi
     record || { disk; exit 1; }
+    ssh_allow_one before.rules ufw > /dev/null && ssh_allow_one before6.rules ufw6 > /dev/null ||
+      { echo "ufw-guard: the SSH allow could not be written into before*.rules: NOT enabling" >&2; exit 1; }   # S4, D2
     set_conf_disabled || { disk; exit 1; }   # ENABLED=no first, so ufw reports a failed start instead of hiding it
     if ! arm "$(conn_id)"; then rm -f "$DIR/armed"; echo "ufw-guard: revert timer did not start: NOT enabling" >&2; exit 1; fi
-    if timeout 120 "$UFW" --force enable && loaded_ok; then
+    if timeout -k 5 120 "$UFW" --force enable && loaded_ok; then
       echo "ENABLED. ufw is disabled again in ${REVERT_SECONDS}s unless confirmed from a NEW ssh session: sudo sh $DIR/ufw-guard.sh confirm"
     else
       echo "ufw-guard: 'ufw enable' FAILED or its base rules did not load: reverting now" >&2
@@ -824,10 +894,19 @@ case "${1:-}" in
     fi
     ufw_active || { echo "ufw-guard: ufw is not active: not confirming; let the timer revert" >&2; exit 1; }
     loaded_ok || { echo "ufw-guard: ufw's base rules (ESTABLISHED) are missing: not confirming; let the timer revert" >&2; exit 1; }
-    me=$(conn_id); was=$(sed -n 's/^conn=//p' "$DIR/armed" 2>/dev/null || true)
-    if [ "$me" = none ] || [ "$me" = "$was" ]; then
-      if [ "$me" = none ]; then echo "ufw-guard: not from an SSH connection: confirm from a NEW ssh connection" >&2
-      else echo "ufw-guard: same SSH connection as the one that armed: open a NEW one (ssh -o ControlMaster=no -o ControlPath=none)" >&2; fi
+    me=$(conn_id)
+    if [ "$me" = none ]; then echo "ufw-guard: not from an SSH connection: confirm from a NEW ssh connection" >&2; exit 1; fi
+    m_boot=$(sed -n 's/^boot-id=//p' "$DIR/armed" 2>/dev/null || true)
+    m_ticks=$(sed -n 's/^armed-ticks=//p' "$DIR/armed" 2>/dev/null || true)
+    case "$m_ticks" in ''|*[!0-9]*)
+      echo "ufw-guard: the marker does not say when the change was made: not confirming; let the timer revert" >&2; exit 1 ;; esac
+    if [ -z "$m_boot" ]; then echo "ufw-guard: the marker has no boot id: not confirming; let the timer revert" >&2; exit 1; fi
+    if [ "$m_boot" = "$(boot_id)" ] && [ "${me#*:}" -le "$m_ticks" ]; then   # same boot: the connection must be younger than the change
+      echo "ufw-guard: this SSH connection was opened before the change (the arming one, or a channel of it): open a NEW one (ssh -o ControlMaster=no -o ControlPath=none)" >&2
+      exit 1
+    fi
+    if ce=$(conn_epoch "$me") && nc=$(newest_change) && [ -n "$nc" ] && [ "$ce" -gt "$nc" ]; then :; else   # and after the last edit
+      echo "ufw-guard: this SSH connection is older than the last firewall change: open a NEW one (ssh -o ControlMaster=no -o ControlPath=none)" >&2
       exit 1
     fi
     sync
@@ -840,19 +919,31 @@ case "${1:-}" in
       echo "ufw-guard: the revert fired while confirming: ufw is DISABLED. Check: status" >&2; exit 1
     fi ;;
   revert) revert ;;
-  boot)
-    if [ -e "$DIR/armed" ]; then arm boot || { echo "ufw-guard: arming FAILED at boot" >&2; exit 1; }; fi ;;
+  boot)   # S1: the timer first; the marker rewrite is best effort (a disk that takes no writes must not stop the revert)
+    if [ -e "$DIR/armed" ]; then
+      start_timer || { echo "ufw-guard: arming FAILED at boot" >&2; exit 1; }
+      write_marker boot 2> /dev/null ||
+        echo "ufw-guard: revert timer armed, but the marker could not be rewritten (disk not taking writes?); confirm still works: the boot id changed" >&2
+    fi ;;
   bootcheck)   # D18: runs after ufw.srv at every boot
     if ! grep -q '^ENABLED=' "$CONF" 2>/dev/null; then
       echo "ufw-guard: bootcheck: ufw.conf has no ENABLED line (ufw absent or file damaged): lifting the shield" >&2
-      sh "$SHIELD" lift; exit 0
+      sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }; exit 0
     fi
-    if ! grep -qx 'ENABLED=yes' "$CONF"; then echo "bootcheck: ufw off: lifting the shield"; sh "$SHIELD" lift; exit 0; fi
+    if ! grep -qx 'ENABLED=yes' "$CONF"; then echo "bootcheck: ufw off: lifting the shield"
+      sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }; exit 0; fi
+    if ! loaded_ok || ! ssh_live; then   # S6: one retry first (ufw's bin/srv skips the start on its first run after a refresh)
+      echo "ufw-guard: bootcheck: ufw is on but its base rules or its SSH allow did not load: retrying the load once" >&2
+      timeout -k 5 120 "$UFW" --force enable > /dev/null 2>&1 || true   # already ENABLED: ufw writes no conf; loads only if nothing is loaded
+    fi
     if ! loaded_ok || ! ssh_live; then
-      echo "ufw-guard: bootcheck: ufw is on but its base rules or its SSH allow did not load: reverting ufw, SHIELD KEPT: SSH only" >&2
-      revert || true; exit 1
+      echo "ufw-guard: bootcheck: still not loaded: taking ufw down for this boot, SHIELD KEPT: SSH only" >&2
+      revert || true
+      sed -i 's/^ENABLED=.*/ENABLED=yes/' "$CONF" && sync ||   # S6: not persisted: the next boot tries again, behind the shield
+        echo "ufw-guard: bootcheck: could not restore ENABLED=yes: the next boot comes up with ufw off" >&2
+      exit 1
     fi
-    sh "$SHIELD" lift
+    sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }
     if user_short; then
       echo "ufw-guard: bootcheck: user rules NOT loaded: LAN holes closed, SSH open (repair: arm, sudo ufw reload, confirm)" >&2; exit 1
     fi
@@ -862,7 +953,7 @@ case "${1:-}" in
     ssh_allow_one before6.rules ufw6 || exit 1
     echo "ssh-allow: takes effect at the next ufw start (sudo ufw reload under arm, or boot)" ;;
   status)
-    timeout 60 "$UFW" status verbose || true
+    timeout -k 5 60 "$UFW" status verbose || true
     echo "== legacy policies"; iptables-legacy -S | grep '^-P' || true; ip6tables-legacy -S | grep '^-P' || true
     if loaded_ok; then echo "base rules: loaded"; else echo "base rules: NOT loaded"; fi
     if ssh_live; then echo "ssh allow: loaded"; else echo "ssh allow: NOT loaded"; fi
@@ -883,6 +974,8 @@ esac
 - `arm` on a directory that takes no writes refuses before any `systemd-run`.
 
 The full stub suites and the mutants are the plan's Tasks 1 and 2.]
+
+*(fix wave 1)* [VERIFIED in the plan session, not on the hub: the plan's own Task 1 and Task 2 suites, with the plan's stubs, against exactly this code: **153 checks ok**. Every fix-wave check (S1–S7) was first run red against the Amendment 1 code (29 red), then green. **25 of 25 mutants killed** (`tests/hub/lockdown-guard.mutate.sh`), each after a passing baseline.]
 
 *(Revision 2 note, kept for its mutants:)* [VERIFIED in this session, against stubbed `ufw`, `systemctl`, `systemd-run` and `iptables*`, not on the hub. `sh -n` and `shellcheck` are clean. After the builder check, the script does the following:
 - enable then confirm works, and the marker and the timer are gone afterwards;
@@ -928,6 +1021,7 @@ It has default dependencies, so it runs after `basic.target`. `systemd-run --no-
 # ONE chain per family (HUB-BOOT) and ONE jump at the top of INPUT, in the base's front end (nf_tables).
 # Allows only: loopback, ESTABLISHED/RELATED, ICMPv6 (v6), DHCP/DHCPv6 replies, TCP 22 from any source.
 # Never flushes INPUT, never changes a policy, never touches DOCKER*, FORWARD, nat, raw or ufw's legacy chains.
+# Fix wave 1: lift fails (rc 1) while a jump is left (S2); an existing jump counts only with a whole chain (N6).
 set -eu
 C=HUB-BOOT
 v4() { iptables -w "$@"; }
@@ -935,7 +1029,8 @@ v6() { ip6tables -w "$@"; }
 
 build() {   # $1 = v4 | v6. The jump goes in only after the chain is complete and verified.
   f=$1
-  if $f -C INPUT -j "$C" 2>/dev/null; then return 0; fi
+  if $f -C INPUT -j "$C" 2>/dev/null && $f -S "$C" | grep -q -- '--dport 22 -j ACCEPT$' &&
+    [ "$($f -S "$C" | tail -n 1)" = "-A $C -j DROP" ]; then return 0; fi   # N6: an existing jump counts only with a whole chain
   $f -N "$C" 2>/dev/null || true
   $f -F "$C"
   $f -A "$C" -i lo -j ACCEPT
@@ -950,16 +1045,21 @@ build() {   # $1 = v4 | v6. The jump goes in only after the chain is complete an
   $f -A "$C" -j DROP
   $f -S "$C" | grep -q -- '--dport 22 -j ACCEPT$'
   [ "$($f -S "$C" | tail -n 1)" = "-A $C -j DROP" ]
-  $f -I INPUT 1 -j "$C"
+  $f -C INPUT -j "$C" 2>/dev/null || $f -I INPUT 1 -j "$C"
 }
 
 lift() {
+  rc=0
   for f in v4 v6; do
     while $f -D INPUT -j "$C" 2>/dev/null; do :; done
+    if $f -C INPUT -j "$C" 2>/dev/null; then
+      echo "hub-fw-shield: $f jump could NOT be removed: shield still up" >&2; rc=1; continue
+    fi
     $f -F "$C" 2>/dev/null || true
     $f -X "$C" 2>/dev/null || true
   done
-  echo "shield lifted"
+  if [ "$rc" = 0 ]; then echo "shield lifted"; fi
+  return "$rc"
 }
 
 case "${1:-}" in
@@ -970,6 +1070,7 @@ case "${1:-}" in
 esac
 ```
 [VERIFIED in the plan session, not on the hub. `sh -n` and shellcheck are clean. Against an iptables emulator with a write failure injected after each of its 17 writes, no run ever left a jump to a chain that drops before it accepts SSH. A complete run builds the chains shown in D18, a second run adds no second jump, and `lift` removes only `HUB-BOOT` and its jump, keeping other `INPUT` rules.]
+*(fix wave 1)* [VERIFIED in the plan session: the plan's Task 3 suite against exactly this code, **65 checks ok**: S2's failed lift (red on the Amendment 1 code first), N6's rebuild behind a live jump, and the failure invariant at all 18 points. **6 of 6 mutants killed.** Not run on the hub.]
 
 `/etc/systemd/system/hub-fw-shield.service`:
 ```ini
@@ -1001,17 +1102,19 @@ ConditionPathExists=/root/hub-fw/ufw-guard.sh
 
 [Service]
 Type=oneshot
-TimeoutStartSec=180s
+TimeoutStartSec=300s
 ExecStart=/bin/sh /root/hub-fw/ufw-guard.sh bootcheck
 
 [Install]
 WantedBy=multi-user.target
 ```
-`After=snap.ufw.srv.service` waits for ufw's oneshot to finish when both are in the boot transaction. If ufw's unit is absent, the check runs at once and sees `ENABLED` as it is on disk. `TimeoutStartSec=180s` bounds it; a timeout leaves the shield up (SSH only, D18) [UNVERIFIED on the hub: U6 rehearses it].
+`After=snap.ufw.srv.service` waits for ufw's oneshot to finish when both are in the boot transaction. If ufw's unit is absent, the check runs at once and sees `ENABLED` as it is on disk. `TimeoutStartSec=300s` bounds it (fix wave 1: the S6 retry plus a revert can exceed 180 s); a timeout leaves the shield up (SSH only, D18) [UNVERIFIED on the hub: U6 rehearses it].
 
 ---
 
 ## 8. Operator runbook
+
+*(fix wave 1, S11)* **A maintainer-only step never runs from a Chim card or a `!` command.** Both print into an agent's transcript. That covers P0 (recovery keys), B1 (the password generator), every step that types a password (B2, B6) and the editor steps. These run only in the maintainer's own terminal, `ssh -t -o ControlMaster=no -o ControlPath=none <HUB_SSH>`, and never through the orchestrator's master.
 
 Who runs what: **P** steps are read-only, and the orchestrator may run them over its SSH master, **except P0, which is the maintainer's alone** (the `sudo` reads change nothing). **B**, **U** (and fallback **F**) steps change the hub and need **the maintainer's direct go** at the hub. *Revision 2:* U0 is the exception only in urgency, not in authority: it still needs the maintainer's go. Every command is in a code block, so copy it from there (*builder check*: commands inside table cells carried markdown escapes).
 
@@ -1071,6 +1174,7 @@ sudo ufw status verbose
 sudo ufw status numbered
 sudo iptables-legacy -S | grep '^-P'; sudo ip6tables-legacy -S | grep '^-P'
 sudo iptables-legacy-save | grep -c '^:DOCKER'; sudo iptables-save | grep -c '^:DOCKER'
+sudo grep -cE '^(IPV6|MANAGE_BUILTINS|DEFAULT_(INPUT|OUTPUT|FORWARD)_POLICY)=' /var/snap/ufw/current/etc/default/ufw   # fix wave 1, S7: expected 5
 ```
 Record:
 - **SSH.** If no rule allows `22/tcp` from anywhere, only SSH sessions that are already open survive, and every new SSH connection, from any network, is dropped. U0 fixes it at once.
@@ -1121,7 +1225,7 @@ cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.c
 cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.conf; do sudo cp -p "$f.pre-w18" "$f"; done && sudo snap restart nanomq
 ```
 
-**B1. Generate one password per account at the hub**: Frigate, HA, the probe, and node-red/zwave only if P2 said so. Run the line once per account and keep the results in the maintainer's password manager:
+**B1. Generate one password per account at the hub** (*the maintainer only, at their own terminal, never from a card*, S11): Frigate, HA, the probe, and node-red/zwave only if P2 said so. Run the line once per account and keep the results in the maintainer's password manager:
 ```sh
 head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'; echo
 ```
@@ -1192,7 +1296,7 @@ sh -n ufw-guard.sh && sh -n hub-fw-shield.sh && for f in ufw-guard.sh hub-fw-shi
 sudo install -d -m 0700 /root/hub-fw && for f in ufw-guard.sh hub-fw-shield.sh; do sudo install -m 0700 ~/$f /root/hub-fw/$f && rm ~/$f; done
 for u in hub-ufw-guard hub-fw-shield hub-fw-lift; do sudo install -m 0644 ~/$u.service /etc/systemd/system/$u.service && rm ~/$u.service; done
 sudo systemctl daemon-reload && sudo systemctl enable hub-ufw-guard.service hub-fw-shield.service hub-fw-lift.service
-sudo cp -a /var/snap/ufw/current/etc /root/hub-fw/ufw-etc.pre-w18
+sudo cp -a /var/snap/ufw/current/etc /root/hub-fw/ufw-etc.pre-w18 && sync     # fix wave 1, N8: on disk before anything depends on it
 sudo sh /root/hub-fw/ufw-guard.sh status          # expected: ufw status, legacy policies, "shield v4: down", "shield v6: down", "armed marker: absent"
 ```
 *(Amendment 1)* Enabling the shield and lift units changes nothing until the next boot. U6 is their first real run.
@@ -1225,18 +1329,22 @@ sudo iptables-legacy -S ufw-before-input | grep -- '--dport 22'; sudo ip6tables-
 ```
 If `ssh-allow` refuses (no anchor line, or the disk is not taking writes), stop and let the timer revert.
 
-*If `sudo ufw status` says `inactive`* (for example after a revert): run §7.5 B, A, C, D and E first (they only write files). Check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`, then:
+*If `sudo ufw status` says `inactive`* (for example after a revert): run §7.5 B, A, C, D and E first (they only write files). Check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`, then *(fix wave 1, S4)*:
 ```sh
+sudo sh /root/hub-fw/ufw-guard.sh ssh-allow
 sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
+A refusal from `ssh-allow` stops the step. `enable` writes the same lines again if they are missing.
 Expected: `ENABLED. …`. If `ufw enable` fails, or its base rules did not load, the guard reverts on the spot. Then use the fallback (§8.4).
 
 Rollback, either case: **automatic after 600 s** (ufw disabled, policies per D16). By hand: `sudo sh /root/hub-fw/ufw-guard.sh revert`. **After a revert, the hub is unfiltered.** That is not the state before W-18, when the maintainer's own partial ufw was active. To go back to **the maintainer's** config as it was before U3, and re-enable it under the guard *(builder check)*:
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh revert
 sudo cp -a /root/hub-fw/ufw-etc.pre-w18 /var/snap/ufw/current/etc.new && sudo mv /var/snap/ufw/current/etc /var/snap/ufw/current/etc.w18 && sudo mv /var/snap/ufw/current/etc.new /var/snap/ufw/current/etc
+sudo sh /root/hub-fw/ufw-guard.sh ssh-allow
 sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
+*(fix wave 1, S4)* The restored pre-W-18 `before*.rules` lack the D2 line, so `ssh-allow` runs again before re-enabling.
 `enable` sets `ENABLED=no` before it starts, so the restored `ENABLED=yes` cannot hide a failed start. Then confirm as in U4. `etc.w18` keeps the W-18 config for comparison.
 
 **U4. Check, then confirm. All of this must fit inside the 10 minutes.**
@@ -1297,6 +1405,7 @@ The `before*.rules` SSH lines (D2) stay in ufw's config. They are harmless with 
 **Changing a hole later:**
 - **To add one:** `sudo ufw allow …` (live and safe), then V4 for that port from each network.
 - **To delete a rule or change a default:** `arm`, then the edit, then `confirm` from S2.
+- *(fix wave 1, N9)* **SSH (22) cannot be closed or limited with `ufw` alone:** the D2 lines in `before*.rules` accept it first, and `ufw status` does not show them. Remove those lines under `arm` first.
 
 ### 8.4 Fallback (option a): firewall with the own script
 
@@ -1536,7 +1645,7 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
   - A failed write of our own refuses the change before anything is armed or edited (D8).
   - A power cut inside a change window comes back with the marker on disk, so the boot guard re-arms the revert.
   - Residual risks:
-    - after a boot whose check took ufw down, the **next** boot comes up with ufw off (unfiltered, as before W-18) until someone repairs and re-enables it under the guard, and the failed `hub-fw-lift` unit is the signal;
+    - *(fix wave 1, S6)* after a boot whose check took ufw down, the next boot tries again behind the shield, so a permanent fault keeps every boot SSH-only (the tunnel still works; the LAN holes do not) until it is repaired. The failed `hub-fw-lift` unit and H0's `bootcheck-failed`/`shield` lines are the signal;
     - a power cut **during** `ufw reload`/`enable` itself is covered only by the timer and the boot check, not prevented;
     - NanoMQ's own files are covered by atomic writes in the plan, not by this design.
   - Doing hub changes while the power is unstable is the maintainer's call. The plan's runbook adds a read-only health gate as its stop rule.
@@ -1583,6 +1692,11 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
   - The exact `iptables-legacy -S` shape of the hub's 22/tcp rule (P1i checks it before U3).
   - That `sudo ufw reload` re-reads `before*.rules` on rev 658 (read in ufw 0.36.2 source as stop plus start of all rules files; U3's check after the reload is the proof).
   - H16 itself: relayed by the orchestrator; I did not read the hub's log.
+- *Fix wave 1:*
+  - `getconf CLK_TCK` on the hub (the tick test assumes the same clock as `/proc/PID/stat`), `/proc/stat` `btime` and `/proc/sys/kernel/random/boot_id` on Core 26: standard Linux, not read on the hub.
+  - That `ufw --force enable` on an already-enabled rev 658 loads the rules when nothing is loaded, and writes no config. The reviewer read this in public ufw 0.36.2 source; the plan's stubs model it.
+  - That `timeout -k` ends a `ufw` that is stuck on the disk. It cannot, while the I/O hangs (§3.7 (5)), which is why `revert` opens the policies first.
+  - That the hub's `default/ufw` has the five keys `persisted_ok` requires (P1g should show them).
 
 **Builder check** (a fresh subagent cold-read this spec, ran `sh -n`/shellcheck and exercised §7.2 against stubbed `iptables`/`systemctl`/`systemd-run`): it raised 23 points, and **all 23 were folded in**, each as my own call; none needed the maintainer. The safety-relevant ones:
 - an early-boot deadlock: `systemd-run` waiting on `sysinit.target` from a `Before=network-pre.target` unit, fixed with `--no-block`, `DefaultDependencies=no`, build-then-arm at boot and `TimeoutStartSec`;
