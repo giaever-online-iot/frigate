@@ -27,7 +27,13 @@ The runbook steps that use these (P1i, U1–U4, U6, V6, RB-U, F1) and the risks 
 - **N6:** an existing shield jump counts only with a whole chain.
 - **N7, N9:** two notes, in §3.7 (5) and D2.
 
-§7.2, §7.6 and §7.8 now carry the exact code the plan's offline suites run against: 153, 65 and 138 checks, and 25, 6 and 3 mutants, all killed.
+§7.6, §7.8 and §7.2 now carry the exact code the plan's offline suites run against: 153, 65 and 138 checks respectively, and 25, 6 and 3 mutants, all killed (fix wave 2 corrected this pairing).
+
+**Amendment 1, fix wave 2 (2026-11-19).** A scoped re-review of fix wave 1 approved it with one should-fix and three nits.
+- **R1:** `bootcheck`'s retry (`ufw --force enable`, S6) ran **before** the policies were opened. In D18 rows 3 and 4, ufw has committed legacy `INPUT DROP` without an SSH allow. The snap's ufw takes a lock file under `$SNAP_DATA`, so the retry touches the disk, and on a hung disk (H16) it could hang past `TimeoutStartSec=300s` with SSH still dropped for that boot. The check now opens legacy `INPUT`/`OUTPUT` first (`open_input`), then retries. A full load sets ufw's policies back last, so a successful retry still ends with the default drop.
+- **Nits:** `confirm`'s refusal text now names `default/ufw` (S7); the counts above are paired with the right sections; the plan's X1 test confirms from a connection opened after the simulated reboot.
+
+§7.6 now runs against 157 checks and 26 mutants.
 
 **Classification: bounded.** This is an operator change on one device: `ufw` rules and two `ufw` defaults in the already installed `ufw` snap, one small root-owned guard script with one boot-guard unit (the lock-out safety net), and edits to three NanoMQ config files. There is no snap code, no build and no new daemon in any of our snaps, and none of the other projects' snaps changes. It is not a spike, because every mechanism used is standard, documented ufw/iptables/systemd/NanoMQ behaviour, cited below, and the ufw snap's own code was read at the hub's revision. It is not architectural, because nothing in how the hub's services are put together changes. What stays open is policy (the holes list, §6) and the runtime checks (§8).
 
@@ -362,8 +368,8 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
     |---|---|---|---|---|
     | no `ENABLED` line | any | any | lift the shield, warn | 0 |
     | `ENABLED=no` | any | any | lift the shield (ufw is off on purpose) | 0 |
-    | `ENABLED=yes` | no | any | retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
-    | `ENABLED=yes` | yes | no | retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
+    | `ENABLED=yes` | no | any | open legacy `INPUT`/`OUTPUT` first (R1), then retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
+    | `ENABLED=yes` | yes | no | open legacy `INPUT`/`OUTPUT` first (R1), then retry the load once (S6); still no: `revert` ufw, put `ENABLED=yes` back, **keep the shield** (SSH only) | 1 |
     | `ENABLED=yes` | yes | yes, but a user rules file did not load | lift the shield, warn: LAN holes closed by ufw's DROP, SSH open | 1 |
     | `ENABLED=yes` | yes | yes | lift the shield | 0 |
     
@@ -719,6 +725,7 @@ If P1e found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CI
 # enable writes the SSH allow first (S4); confirm wants a connection opened after the change and after the last
 # edit of the firewall files (S5); bootcheck retries the load and never persists a disable (S6); persisted_ok
 # checks default/ufw too (S7); bootcheck reports a shield that did not lift (S2); `timeout -k` on every ufw call.
+# Fix wave 2: bootcheck opens legacy INPUT/OUTPUT before its retry's ufw call (R1).
 # Amendment 1: every state write is checked and made durable (sync). POSIX suspends `set -e` inside a
 # function called from `if`, `||` or `&&`, so each step that must not fail silently says `|| return 1`.
 set -eu
@@ -910,7 +917,7 @@ case "${1:-}" in
       exit 1
     fi
     sync
-    persisted_ok || { echo "ufw-guard: persisted rules incomplete (user*.rules without COMMIT, or ENABLED not yes on disk): not confirming; let the timer revert" >&2; exit 1; }
+    persisted_ok || { echo "ufw-guard: persisted rules incomplete (user*.rules without COMMIT, ENABLED not yes, or default/ufw cut short): not confirming; let the timer revert" >&2; exit 1; }
     systemctl stop "$U.timer"
     if [ -e "$DIR/armed" ] && ufw_active; then   # the timer did not fire between the checks and the stop
       if rm -f "$DIR/armed" && sync; then echo "confirmed: revert timer stopped, ufw stays as it is"
@@ -934,6 +941,7 @@ case "${1:-}" in
       sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }; exit 0; fi
     if ! loaded_ok || ! ssh_live; then   # S6: one retry first (ufw's bin/srv skips the start on its first run after a refresh)
       echo "ufw-guard: bootcheck: ufw is on but its base rules or its SSH allow did not load: retrying the load once" >&2
+      ok=yes; open_input   # R1: SSH first: the retry's ufw call takes a lock file on the disk and may hang (H16); a full load sets the policies back
       timeout -k 5 120 "$UFW" --force enable > /dev/null 2>&1 || true   # already ENABLED: ufw writes no conf; loads only if nothing is loaded
     fi
     if ! loaded_ok || ! ssh_live; then
@@ -976,6 +984,7 @@ esac
 The full stub suites and the mutants are the plan's Tasks 1 and 2.]
 
 *(fix wave 1)* [VERIFIED in the plan session, not on the hub: the plan's own Task 1 and Task 2 suites, with the plan's stubs, against exactly this code: **153 checks ok**. Every fix-wave check (S1–S7) was first run red against the Amendment 1 code (29 red), then green. **25 of 25 mutants killed** (`tests/hub/lockdown-guard.mutate.sh`), each after a passing baseline.]
+*(fix wave 2)* [VERIFIED in the plan session: R1's two order checks (B2, B3) were red on the fix-wave-1 code, then green. Now **157 checks ok** (with X6's check that a successful retry ends with `INPUT DROP`) and **26 of 26 mutants killed** (new M56 restores the old order).]
 
 *(Revision 2 note, kept for its mutants:)* [VERIFIED in this session, against stubbed `ufw`, `systemctl`, `systemd-run` and `iptables*`, not on the hub. `sh -n` and `shellcheck` are clean. After the builder check, the script does the following:
 - enable then confirm works, and the marker and the timer are gone afterwards;

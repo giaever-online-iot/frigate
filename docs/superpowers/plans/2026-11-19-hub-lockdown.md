@@ -8,7 +8,7 @@
 
 **Tech Stack:** POSIX sh (dash, as on Ubuntu Core), systemd units, the ufw snap rev 658 (legacy iptables 1.6.0), the base's `iptables` (nf_tables front end), NanoMQ 0.23.1 (`nanomq.cli`), bash for the test suites, shellcheck 0.9, util-linux `script`/`setsid` for the terminal tests.
 
-**Spec:** `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md`. That is revision 2 (approved by the maintainer on 2026-11-19, commit `81e4203`) **plus Amendment 1** (2026-11-19) **and its fix wave 1** (S1–S7, N6, N7, N9 of the independent review; same commit as this plan revision): D2 amended, D8 amended, new D18, §3.7 (5), §7.6 corrected, new §7.8, H16, R19, and P1i/U1–U4/U6/V6/RB-U. Read §3.5, §3.7, D2, D8, D9–D12, D16–D18, §7 and §8 before any task. Section numbers below refer to it. §7.6 and §7.8 are the code: tasks copy them verbatim and test them.
+**Spec:** `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md`. That is revision 2 (approved by the maintainer on 2026-11-19, commit `81e4203`) **plus Amendment 1** (2026-11-19), **its fix wave 1** (S1–S7, N6, N7, N9 of the independent review) **and fix wave 2** (R1: `bootcheck` opens SSH before its retry; same commit as this plan revision): D2 amended, D8 amended, new D18, §3.7 (5), §7.6 corrected, new §7.8, H16, R19, and P1i/U1–U4/U6/V6/RB-U. Read §3.5, §3.7, D2, D8, D9–D12, D16–D18, §7 and §8 before any task. Section numbers below refer to it. §7.6 and §7.8 are the code: tasks copy them verbatim and test them.
 
 ## Global Constraints
 
@@ -509,9 +509,11 @@ new_hub B1 yes; g B1 bootcheck; check "B1 sane ufw: rc 0" 0 "$(rc B1)"; has "B1 
 new_hub B2; touch "$(S B2)/ufw.no-base"; ST=$(S B2) HUBFW_UFW_ETC=$T/B2/etc "$STUBS/ufw" --force enable > /dev/null; : > "$(S B2)/calls"; g B2 bootcheck
 check "B2 base not loaded: rc 1" 1 "$(rc B2)"; hasnt "B2 shield kept" '^hub-fw-shield\.sh lift' "$(S B2)/calls"
 check "B2 ufw reverted" inactive "$(uactive B2)"; check "B2 INPUT v4 ACCEPT" ACCEPT "$(pol B2 4 INPUT)"; has "B2 says SHIELD KEPT" 'SHIELD KEPT' "$T/B2.err"
-has "B2 retried once first (S6)" '^ufw --force enable' "$(S B2)/calls"; has "B2 ENABLED=yes kept on disk: the next boot tries again (S6)" '^ENABLED=yes$' "$T/B2/etc/ufw/ufw.conf"
+has "B2 retried once first (S6)" '^ufw --force enable' "$(S B2)/calls";
+before "B2 SSH opened before the retry's ufw call (R1)" "$(S B2)/calls" '^iptables-legacy -P INPUT ACCEPT' '^ufw --force enable'; has "B2 ENABLED=yes kept on disk: the next boot tries again (S6)" '^ENABLED=yes$' "$T/B2/etc/ufw/ufw.conf"
 new_hub B3; touch "$(S B3)/ufw.no-ssh"; ST=$(S B3) HUBFW_UFW_ETC=$T/B3/etc "$STUBS/ufw" --force enable > /dev/null; : > "$(S B3)/calls"; g B3 bootcheck
 check "B3 no SSH allow: rc 1" 1 "$(rc B3)"; hasnt "B3 shield kept" '^hub-fw-shield\.sh lift' "$(S B3)/calls"; check "B3 ufw reverted" inactive "$(uactive B3)"
+before "B3 SSH opened before the retry's ufw call (R1)" "$(S B3)/calls" '^iptables-legacy -P INPUT ACCEPT' '^ufw --force enable'
 new_hub B4; g B4 bootcheck; check "B4 ufw off: rc 0" 0 "$(rc B4)"; has "B4 lifted" '^hub-fw-shield\.sh lift' "$(S B4)/calls"
 new_hub B5; printf 'LOGLEVEL=low\n' > "$T/B5/etc/ufw/ufw.conf"; g B5 bootcheck; check "B5 no ENABLED line: rc 0" 0 "$(rc B5)"; has "B5 warns" 'no ENABLED line' "$T/B5.err"
 new_hub B6 yes; sed -i '/ufw-user-input -p tcp -m tcp --dport 22/d' "$(S B6)/xt.legacy.4"; echo '-A ufw-before-input -p tcp -m tcp --dport 22 -j ACCEPT' >> "$(S B6)/xt.legacy.4"
@@ -519,15 +521,20 @@ g B6 bootcheck; check "B6 user rules not loaded, SSH via before.rules: rc 1" 1 "
 has "B6 warns user rules" 'user rules NOT loaded' "$T/B6.err"; check "B6 ufw stays" active "$(uactive B6)"
 # S1 (fix wave 1) power cut before confirm, and at boot the disk takes no writes: the revert timer must still be armed
 if [ "$(id -u)" != 0 ]; then
-  new_hub X1; g X1 enable; rm -f "$(S X1)/timer.active"; : > "$(S X1)/calls"; chmod 500 "$T/X1/fw"; g X1 boot; chmod 700 "$T/X1/fw"
+  new_hub X1; g X1 enable; rm -f "$(S X1)/timer.active"; : > "$(S X1)/calls"
+  echo boot-2 > "$T/X1/proc/sys/kernel/random/boot_id"; echo "30.00 10.00" > "$T/X1/proc/uptime"   # the reboot: new boot id, booted just now
+  printf 'cpu 0\nbtime %s\n' "$(date +%s)" > "$T/X1/proc/stat"
+  chmod 500 "$T/X1/fw"; g X1 boot; chmod 700 "$T/X1/fw"
   check "X1 boot with a read-only disk: timer armed anyway" yes "$(timer X1)"; check "X1 rc 0" 0 "$(rc X1)"
-  has "X1 warns the marker could not be rewritten" 'marker' "$T/X1.err"
-  echo boot-2 > "$T/X1/proc/sys/kernel/random/boot_id"; printf 'cpu 0\nbtime %s\n' "$(date +%s)" > "$T/X1/proc/stat"; PID=990 g X1 confirm
-  check "X1 after that reboot, confirm still works (the old marker names the old boot)" 0 "$(rc X1)"
+  has "X1 warns the marker could not be rewritten" 'marker' "$T/X1.err"; has "X1 the marker still names the old boot" '^boot-id=boot-1$' "$T/X1/fw/armed"
+  proc "$T/X1/proc" 640 1 sshd-session 2500; proc "$T/X1/proc" 690 640 sudo 2501   # a connection opened 25 s after the reboot
+  PID=690 g X1 confirm
+  check "X1 a post-reboot connection confirms (the old marker names the old boot)" 0 "$(rc X1)"
 fi
 # S6 bootcheck retries the load once (ufw's bin/srv skips the start on its first run after a refresh)
 new_hub X6; sed -i 's/^ENABLED=.*/ENABLED=yes/' "$T/X6/etc/ufw/ufw.conf"; touch "$(S X6)/ufw.enabled"; g X6 bootcheck
 check "X6 not loaded, retry loads it: rc 0" 0 "$(rc X6)"; has "X6 retried" '^ufw --force enable' "$(S X6)/calls"; hasnt "X6 the retry wrote no ufw.conf (no reload)" '^ufw (reload|disable)' "$(S X6)/calls"; has "X6 lifted" '^hub-fw-shield\.sh lift' "$(S X6)/calls"
+check "X6 the successful retry put the default drop back (ufw sets policies last)" DROP "$(pol X6 4 INPUT)"
 # S2 (bootcheck side): a shield that does not lift is reported, whatever the branch
 new_hub B8 yes; touch "$(S B8)/shield.lift-fails"; g B8 bootcheck; check "B8 lift fails: rc 1" 1 "$(rc B8)"; has "B8 says NOT lifted" 'shield NOT lifted' "$T/B8.err"
 new_hub B8b; touch "$(S B8b)/shield.lift-fails"; g B8b bootcheck; check "B8b ufw off, lift fails: rc 1" 1 "$(rc B8b)"
@@ -543,13 +550,13 @@ Expected: the Task 2 checks FAIL, because the guard answers `usage` (exit 2) to 
 - [ ] **Step 4: Run it and see it pass, and check the guard is byte-identical to the spec**
 
 Run: `bash tests/hub/lockdown-guard.test.sh`
-Expected: 153 `ok`, no `FAIL`, exit 0. Then:
+Expected: 157 `ok`, no `FAIL`, exit 0. Then:
 ```bash
 python3 -I -c 'import re,sys; s=open(sys.argv[1]).read(); print(re.search(r"\x60{3}sh\n(#!/bin/sh\n# ufw-guard\.sh:.*?)\x60{3}", s, re.S).group(1), end="")' docs/superpowers/specs/2026-11-13-hub-lockdown-design.md | diff - tests/hub/lockdown/ufw-guard.sh
 ```
 Expected: no output.
 
-- [ ] **Step 5: Append the Task 2 mutants (before `exit "$bad"`) and see all 25 killed**
+- [ ] **Step 5: Append the Task 2 mutants (before `exit "$bad"`) and see all 26 killed**
 
 ```bash
 mutate "M10 boot does not re-arm"            's/      start_timer \|\| \{ echo "ufw-guard: arming FAILED at boot"/      true || { echo "ufw-guard: arming FAILED at boot"/'
@@ -562,10 +569,11 @@ mutate "M35 bootcheck persists the disable (S6)" 's/sed -i \x27s\/\^ENABLED=\.\*
 mutate "M36 bootcheck never retries (S6)"    's/      timeout -k 5 120 "\$UFW" --force enable > \/dev\/null 2>&1 \|\| true[^\n]*\n/      true\n/'
 mutate "M40 bootcheck ignores a failed lift (S2)" 's/sh "\$SHIELD" lift \|\| \{ echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; \}/sh "\$SHIELD" lift || true/g'
 mutate "M41 bootcheck ignores ssh_live (S9)"  's/if ! loaded_ok \|\| ! ssh_live; then/if ! loaded_ok; then/g'
+mutate "M56 bootcheck retries before opening SSH (R1)" 's/      ok=yes; open_input   # R1:[^\n]*\n//'
 ```
 
 Run: `bash tests/hub/lockdown-guard.mutate.sh`
-Expected: 25 `killed`, exit 0.
+Expected: 26 `killed`, exit 0.
 
 - [ ] **Step 6: Commit**
 
@@ -1810,7 +1818,7 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock bash -c '
   for m in tests/hub/lockdown-*.mutate.sh; do echo "== $m"; bash "$m" || exit 1; done
   for t in tests/*.test.sh tests/*/*.test.sh; do bash "$t" > /dev/null || { echo "RED $t"; exit 1; }; done'
 ```
-Expected: no `FAIL`, no `BASELINE RED`, and every mutant `killed`: 55 across the eight mutation scripts (guard 25, shield 6, fallback 3, mqtt-auth 5, conf-check 4, anon-check 5, inventory 3, health 4; numbers M1–M55, some retired), and no `RED`.
+Expected: no `FAIL`, no `BASELINE RED`, and every mutant `killed`: 56 across the eight mutation scripts (guard 26, shield 6, fallback 3, mqtt-auth 5, conf-check 4, anon-check 5, inventory 3, health 4; numbers M1–M56, some retired), and no `RED`.
 
 - [ ] **Step 2: Hygiene, without writing any name into the repo**
 
