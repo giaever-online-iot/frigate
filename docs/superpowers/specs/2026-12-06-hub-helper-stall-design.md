@@ -10,7 +10,7 @@ locks (D18), ledger and the end-record table T-END (§4.3) stay as they are, exc
 ## 1. Why
 
 In the W-23 24-hour soak (2026-11-23) cam1 delivered nothing from 13:11Z to at least 20:08Z, about 7 hours, and
-nothing anywhere said so. Its recordings covered 69.89 % of the day (cam2: 99.45 %). Joachim picked this first
+nothing anywhere said so. Its recordings covered 69.89 % of the day (cam2: 99.45 %). The maintainer picked this first
 (2026-12-06): fix the stall and three tool bugs as one wish, laptop-only, so they are ready when the hub is
 back. The hub proof of the stall fix rides on W-23 S8 (the 24-hour soak) later; no hub step is in this spec.
 
@@ -244,7 +244,7 @@ with the local amd64 snap file present: 0 errors (today 16).
 - **S9 Agent:** the branch's CI run is green, and the whole laptop suite (`tests/ezviz`, `tests/hub/*.test.sh`,
   `serve-ezviz.test.sh`) passes on the branch head.
 
-No step needs Joachim's eyes or hands. The hub proof of F5 is W-23 S8 (a 24-hour soak with 0 silent stalls; any
+No step needs the maintainer's eyes or hands. The hub proof of F5 is W-23 S8 (a 24-hour soak with 0 silent stalls; any
 stall shows as `output_end+stall` or `session_end+no_video` followed by a `published`).
 
 ## 7. Out of scope
