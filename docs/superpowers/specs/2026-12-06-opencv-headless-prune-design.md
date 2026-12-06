@@ -4,6 +4,9 @@
 **Origin:** W-10 Q1, the maintainer's answer (2026-12-06): «1. Do nothing for now, keep the kit
 (recommended). But can we ensure it doesn't ship with the snap by using a fileset rule?»
 **Base:** origin/main d495a0c.
+**Revision 2** (2026-12-06): folds in the independent spec review (card A1, approve_with_changes,
+no blockers): F4 and F6 corrected; plan requirements P1-P3 added (§4a); nits taken or rejected with
+reasons (§4a). Each change is marked "(rev 2, ...)".
 
 ## 1. What is shipped today (measured, read-only)
 
@@ -44,7 +47,9 @@ Findings:
   first, `opencv-contrib-python` last, as W-10 reported), and no `cv2/` file belongs to headless
   alone.
 - **F4 — the shipped `cv2/cv2.abi3.so` has `RPATH $ORIGIN/../opencv_contrib_python.libs`** (both
-  arches) and 9 hash-suffixed NEEDED libs, all from that directory. `cv2/*.py` names no `.libs`
+  arches) and 10 hash-suffixed NEEDED libs, all from that directory *(rev 2, review A1 §1: was "9";
+  my count pattern missed `libopenblas-r0-<hash>.3.3.so`, where the hash is not followed by `.so`;
+  re-checked with `readelf -d`: 10 on both arches, each present in `opencv_contrib_python.libs/`)*. `cv2/*.py` names no `.libs`
   dir. Nothing loads `opencv_python_headless.libs` (matches W-10's runtime map: 0 headless libs
   mapped in the upstream image).
 - **F5 — nothing requires the headless distribution.** No dist-info in the snap has a
@@ -55,7 +60,10 @@ Findings:
   (`transformers/utils/import_utils.py:111-112`), openvino's benchmark tool only names it in an
   error message.
 - **F6 — Frigate needs the contrib build.** 43 modules under `opt/frigate/frigate/` import cv2,
-  and two call `cv2.face` (a contrib-only module). If headless ever won `cv2/`, face recognition
+  and one uses `cv2.face` (a contrib-only module): `frigate/data_processing/common/face/model.py:24,46`
+  (`cv2.face.createFacemarkLBF()`, face landmarks) *(rev 2, review A1 §4: was "two";
+  `real_time/face.py` uses `cv2.FaceDetectorYN`, which is core objdetect and exists in headless
+  builds too)*. If headless ever won `cv2/`, face landmark alignment
   would break regardless of this change.
 
 ## 2. Intent, goals, non-goals
@@ -163,10 +171,53 @@ a fileset rule. He confirmed it after learning the saving is about 12 KiB (D11).
   package: today an `opencv_python_headless-4.11.0.86.dist-info` claims files that are contrib's
   (F3), and a scanner or SBOM run over the snap reports opencv-python-headless as installed,
   together with its own bundled copy of OpenSSL 1.1 (`libssl`/`libcrypto` 1.1 in
-  `opencv_python_headless.libs/`), so the same end-of-life OpenSSL shows up twice. (b) The new
+  `opencv_python_headless.libs/`), so the same end-of-life OpenSSL shows up twice. *(rev 2,
+  review A1 §4 nit, taken: the rule removes the second **listing** of OpenSSL 1.1, not OpenSSL 1.1
+  itself; contrib bundles byte-identical `libssl`/`libcrypto` 1.1, which stay. The plan and the PR
+  text must not claim more.)* (b) The new
   artifact check (D6, D7.2) guards that the contrib build, which face recognition needs (F6),
   stays the one loaded. The change may go out with the next snap change; it needs no release of
   its own.
+
+## 4a. Plan requirements from the review (rev 2)
+
+Binding on the plan; each comes from review A1 and carries its reason.
+
+- **P1 (rev 2, A1 §3) — exact-line matches in the static test.** The "no `stage:` key" assertion
+  matches the line `^    stage:$` exactly inside spike-wheels' block, never a substring.
+  *Reason:* spike-wheels already has `stage-packages:` (snapcraft.yaml:246); a looser match (such
+  as `stage`) hits that line and is red on main and on the branch alike, so it could not tell the
+  `prime:`→`stage:` mutant apart. Likewise
+  the uninstall assertion matches `pip uninstall` followed by an **opencv** name only. *Reason:*
+  ezviz-py legitimately runs `pip uninstall -y pip` (snapcraft.yaml:364); a generic match would be
+  red on main and on the branch alike.
+- **P2 (rev 2, A1 §3) — snap-census proof that the rule removed only the headless files.** Run
+  `tests/snap-census.sh <baseline.snap> <branch.snap>` per arch, where the baseline is a build of
+  the branch's merge-base made **the same way** as the branch build (same builder, same
+  arch). Its REMOVED set must be exactly the headless files (20 on amd64: 12 libs + 8 dist-info
+  files; 19 on arm64: 11 + 8; snap-census lists files and symlinks, not dirs), and its ADDED set
+  must be empty. CHANGED lines outside snap-census' guarded prefixes are reported, not judged.
+  *Reason:* D7.2 proves the headless paths are gone, not that **only** they are gone; snap-census
+  is the existing fail-closed tool for that. The rev-8 snaps are not a valid baseline: they predate
+  the W-23 parts. (snap-census exits 1 on any REMOVED, so the proof compares its output with the
+  expected list rather than reading its exit code.)
+- **P3 (rev 2, A1 §3 nit, taken) — positive mapping in the import proof.** D7.3 also asserts that
+  `/proc/self/maps` maps **at least one** file under `opencv_contrib_python.libs/` after
+  `import cv2`. *Reason:* without it the "no headless mapping" check would pass vacuously if cv2
+  ever resolved its libs elsewhere (system libs).
+
+Nits not taken (rev 2):
+
+- **Transitive NEEDED check in D7.2 (A1 §3): rejected.** *Reason:* the contrib libs' own NEEDED
+  lists include base-snap libraries (libc, libstdc++, libz…) that an unpacked artifact root does
+  not hold, so a static transitive resolver would need the core26 root as well and would mostly
+  test the base. The transitive libs that matter (avformat → libssl/libcrypto 1.1, etc.) live in
+  the untouched contrib dir and resolve through their own `$ORIGIN` RPATH; the runtime proof (D7.3
+  with P3) loads them for real on both arches (S5, S6).
+- **Final-component glob (A1 §2, "not proven"): no spec change, recorded.** `…/opencv_python_headless-*.dist-info`
+  is the first exclusion in this file whose glob is the last path component. S3 (the artifact
+  check on the real build) and P2 catch it if craft-parts does not expand it; the plan names this
+  as the specific risk S3 retires.
 
 ## 5. Acceptance steps
 
@@ -180,13 +231,19 @@ a fileset rule. He confirmed it after learning the saving is about 12 KiB (D11).
 - S4. Agent: per arch, the apparent-size delta and the `.snap` sizes are reported (D8), and the
   size-floor check passes.
 - S5. Agent: amd64 installed snap: the D7.3 import proof passes (cv2 from the snap, contrib True,
-  `cv2.face` present, no headless mapping), the differential import of Frigate's cv2 modules
+  `cv2.face` present, no headless mapping, at least one `opencv_contrib_python.libs/` file mapped
+  *(rev 2, P3)*), the differential import of Frigate's cv2 modules
   equals the pre-change set, and the spike-smoke run has no new FAIL compared with the last
   gated run.
-- S6. Agent: arm64 VM installed snap: the D7.3 import proof passes (import-only step).
+- S6. Agent: arm64 VM installed snap: the D7.3 import proof passes (import-only step), P3's
+  positive mapping included *(rev 2)*.
+- S7. Agent *(rev 2, P2)*: per arch, `tests/snap-census.sh` between a merge-base build and the
+  branch build made the same way lists REMOVED = exactly the 20 (amd64) / 19 (arm64) headless
+  files and ADDED = none.
 
 ## 6. Left to the plan
 
 - How the two artifacts are built (CI remote-build for both arches vs a local amd64 build) and
-  which run is "the last gated run" for S5's comparison.
+  which run is "the last gated run" for S5's comparison, and which merge-base build is P2's
+  baseline *(rev 2)*.
 - The exact comment text in snapcraft.yaml and the fixture layout for opencv-artifact.test.sh.
