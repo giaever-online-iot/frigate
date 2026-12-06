@@ -151,8 +151,8 @@ times that. stdin has no such cap and keeps the script a single command. A temp 
 cleanup path.
 
 **D10. F7: `power-check.sh` counts boots by boot ID, not by "Linux version" lines.** The hub has no RTC, so a boot's
-early kernel lines carry the stale clock it started with; the 2026-11-23 21:17:48Z reboot's "Linux version" line was
-dated before the window and not counted. New rule, all on the hub in one command, journalctl and sh only (the hub has
+early kernel lines carry the stale clock it started with; the 2026-11-23 21:17:48Z reboot (a kernel refresh) dated its early lines
+2026-11-19 12:02:30Z, before the window, so its "Linux version" line was not counted. New rule, all on the hub in one command, journalctl and sh only (the hub has
 no python3):
 - the boot running at the window start is the `_BOOT_ID` of the newest kernel entry at or before `--since` (the
   entry the reach-back proof already reads; read with `-o export`);
