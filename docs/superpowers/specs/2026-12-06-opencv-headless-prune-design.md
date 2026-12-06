@@ -1,0 +1,182 @@
+# W-28: keep the inert opencv-python-headless copy out of the snap (design)
+
+**Classification:** bounded. One part's `prime:` filter, one static test, one artifact check.
+**Origin:** W-10 Q1, the maintainer's answer (2026-12-06): «1. Do nothing for now, keep the kit
+(recommended). But can we ensure it doesn't ship with the snap by using a fileset rule?»
+**Base:** origin/main d495a0c.
+
+## 1. What is shipped today (measured, read-only)
+
+Artifacts measured: `frigate_0.18.2_amd64.snap` (1,109,827,584 B; Store rev 8, built from the PR #9
+head 9a2e833) and `frigate_0.18.2_arm64.snap` (916,746,240 B; same Launchpad recipe). They are
+older than main, but nothing that decides this has changed since: `git log 9a2e833..origin/main --
+spike/wheels-src/requirements-core.txt` is empty, and main's snapcraft.yaml changes since then are
+the W-23 parts (ezviz-py, disk-guard) only.
+
+Commands: `unsquashfs -lls <snap>`, then `unsquashfs -d` of the two opencv dist-infos, both
+`.libs` dirs and `cv2/`; RECORD comparison in Python; `readelf -d` on `cv2/cv2.abi3.so`.
+
+| path under `usr/lib/python3.11/site-packages/` | amd64 | arm64 |
+|---|---|---|
+| `opencv_python_headless.libs/` | 12 files, 65,300,756 B | 11 files, 34,786,739 B |
+| `opencv_python_headless-4.11.0.86.dist-info/` | 8 files, 183,483 B | 8 files, 183,367 B |
+| apparent size of both (`du --apparent-size`) | **65,484,239 B** | **34,970,106 B** |
+| headless files in `cv2/` that contrib does not also own | 0 | 0 |
+
+(arm64 has no `libquadmath`, hence 11 libs.)
+
+Findings:
+
+- **F1 — every headless lib is byte-identical to its namesake in `opencv_contrib_python.libs/`**
+  (`cmp`: 12/12 amd64, 11/11 arm64; same auditwheel hash suffixes). Both snaps' superblocks say
+  "Duplicates are removed" (`unsquashfs -s`), so mksquashfs already stores each lib once.
+- **F2 — so the real saving is about 12 KiB per arch, not 65 MB.** A/B with mksquashfs on the
+  extracted `site-packages` subset, same settings as the artifact (`-comp xz`, 128 KiB blocks,
+  `-no-fragments -all-root -no-xattrs`, dedup on): amd64 57,778,176 → 57,765,888 B, arm64
+  38,031,360 → 38,019,072 B; **delta 12,288 B on both**. The download and the installed disk use
+  of the snap shrink by about 12 KiB. Only the *apparent* size inside the mounted snap
+  (`du /snap/frigate/current`) drops by 65.5 MB (amd64) / 35.0 MB (arm64).
+- **F3 — the headless RECORD lists 112 (amd64) / 111 (arm64) paths: its `.libs`, its dist-info,
+  and 92 `cv2/` paths, all 92 also listed by contrib's RECORD.** Seven of them differ in content
+  (`cv2/cv2.abi3.so`, `cv2/version.py`, `cv2/typing/__init__.py`, four `*.pyi`); the shipped copy
+  of each matches **contrib's** hash, and `cv2/version.py` reads `contrib = True`,
+  `headless = False`. So contrib won the shared `cv2/` (pip installs `opencv-python-headless`
+  first, `opencv-contrib-python` last, as W-10 reported), and no `cv2/` file belongs to headless
+  alone.
+- **F4 — the shipped `cv2/cv2.abi3.so` has `RPATH $ORIGIN/../opencv_contrib_python.libs`** (both
+  arches) and 9 hash-suffixed NEEDED libs, all from that directory. `cv2/*.py` names no `.libs`
+  dir. Nothing loads `opencv_python_headless.libs` (matches W-10's runtime map: 0 headless libs
+  mapped in the upstream image).
+- **F5 — nothing requires the headless distribution.** No dist-info in the snap has a
+  `Requires-Dist` on `opencv-python-headless`; the only opencv requirements are
+  `opencv-python` behind extras that are not installed (norfair `video`, transformers `agents`).
+  No `.py` file in the snap (17,395 scanned, amd64) looks the distribution up by name;
+  transformers uses `importlib.util.find_spec("cv2")`
+  (`transformers/utils/import_utils.py:111-112`), openvino's benchmark tool only names it in an
+  error message.
+- **F6 — Frigate needs the contrib build.** 43 modules under `opt/frigate/frigate/` import cv2,
+  and two call `cv2.face` (a contrib-only module). If headless ever won `cv2/`, face recognition
+  would break regardless of this change.
+
+## 2. Intent, goals, non-goals
+
+**Intent:** the snap should not ship a dead second OpenCV distribution. His ask names the means:
+a fileset rule.
+
+**Goals**
+- G1. No `opencv_python_headless*` path in the artifact, on amd64 and arm64.
+- G2. `import cv2` still loads the contrib build from `opencv_contrib_python.libs`, and Frigate's
+  cv2 users behave as before.
+- G3. A test that fails if the headless files come back, or if the change is made the dangerous
+  way (D4).
+
+**Non-goals**
+- Download or disk savings: F2 shows there are almost none (about 12 KiB). The item's title says
+  "about 65 MB"; that figure is the apparent size only.
+- Fixing the double install upstream or filing it (W-10, his option 1).
+- Changing which opencv Frigate uses.
+
+**Anti-goals** (a failure even if the files are gone)
+- `import cv2` breaks, or loads anything from a headless path.
+- The build environment of later parts changes (validate-deps' pip sees a different stage).
+
+## 3. Approaches
+
+| | Approach | Trade-off | Verdict |
+|---|---|---|---|
+| A | `prime:` exclusions on the `spike-wheels` part | His words; same pattern as python311's pruning (snapcraft.yaml:230-240); stage and every later part's build unchanged; the pin list stays an upstream mirror | **chosen** |
+| B | Drop `opencv-python-headless` from requirements-core.txt:38 | Also safe by F5 (pip would not pull it back), removes it at the source; but breaks the line-for-line mirror of upstream's requirements-wheels.txt:41-42, changes pip's install set, and rebuilds the 500 MB part | rejected (D3) |
+| C | `pip uninstall -y opencv-python-headless` in spike-wheels' override-build | Removes every path in its RECORD, which includes the 92 `cv2/` paths contrib also owns (F3): `import cv2` breaks | rejected, and guarded against (D4) |
+| D | `stage:` exclusions instead of `prime:` | Changes what validate-deps (`after: [python311, spike-wheels]`, snapcraft.yaml:654-656) sees in stage | rejected (D2) |
+
+## 4. Decisions record
+
+- **D1 — A prime fileset rule on the `spike-wheels` part.** Add to `spike-wheels`
+  (snapcraft.yaml:241, which installs requirements-core.txt at :250-252):
+
+  ```yaml
+      prime:
+        - -usr/lib/python3.11/site-packages/opencv_python_headless.libs
+        - -usr/lib/python3.11/site-packages/opencv_python_headless-*.dist-info
+  ```
+
+  with a comment block in the style of python311's (each line with its measured bytes per arch,
+  F1-F4 in one line each, "W-28"). *Reason:* it is what he asked for; the files come from that
+  part's pip install, so the part that stages them filters them; an exclusion-only `prime:` list
+  already works in this file (python311 drops `site-packages/pip` and rev 8 has no
+  `site-packages/pip/` path).
+- **D2 — `prime:`, not `stage:`.** *Reason:* validate-deps runs pip against the stage after
+  spike-wheels; a stage filter would change its build environment (anti-goal). Prime affects only
+  the artifact.
+- **D3 — Keep requirements-core.txt:38-39 unchanged.** *Reason:* the file mirrors upstream's
+  requirements-wheels.txt:41-42; a future Frigate bump diffs it against upstream, and an unexplained
+  missing line costs more there than the fileset rule costs here. Approach B is recorded as safe
+  (F5) in case the mirror is ever dropped.
+- **D4 — Never remove headless with `pip uninstall`.** *Reason:* F3: its RECORD claims 92 `cv2/`
+  paths that contrib owns; uninstall deletes them. The static test fails if
+  `snapcraft.yaml` uninstalls an opencv distribution.
+- **D5 — Two explicit entries, version globbed.** *Reason:* the pin is `4.11.0.*`, so the
+  dist-info version can move (`4.11.0.86` today); a broader `opencv_python_headless*` would also
+  work but hides what is removed. The `.libs` dir name carries no version.
+- **D6 — The rule is safe only while contrib wins `cv2/`; the artifact check proves that on every
+  build.** *Reason:* F4: the contrib `cv2.abi3.so` loads only from `opencv_contrib_python.libs`. If
+  pip's install order ever flipped, headless's `cv2.abi3.so` would need the libs this rule removes
+  and `import cv2` would fail; it would also already lose `cv2.face` (F6). The check asserts
+  `cv2/version.py` says contrib, the RPATH names the contrib libs and every NEEDED lib resolves
+  there, so a flip is caught at the artifact, not at a camera.
+- **D7 — Three layers of proof.** *Reason:* a static test alone proves the YAML, not the artifact;
+  an artifact listing alone does not prove imports.
+  1. `tests/w28-opencv.test.sh` (hermetic, reads snap/snapcraft.yaml and requirements-core.txt;
+     the `blk`/`part` helper of tests/w23-packaging.test.sh): spike-wheels' block has a `prime:`
+     list with exactly the two D1 entries; it has no `stage:` key; no line of snapcraft.yaml runs
+     `pip uninstall` on an opencv name; requirements-core.txt still pins both packages. Fails on
+     main first. Mutations that must each FAIL it: drop either entry; rename `prime:` to `stage:`;
+     add `pip uninstall -y opencv-python-headless` to spike-wheels.
+  2. `tests/opencv-artifact.sh <snap-or-root>` plus `tests/opencv-artifact.test.sh` on fixture
+     roots: exit 1 if any `site-packages/opencv_python_headless*` path exists, if
+     `opencv_contrib_python-*.dist-info` or `opencv_contrib_python.libs/` is missing, if
+     `cv2/version.py` lacks `contrib = True` / `headless = False`, if `cv2/cv2.abi3.so`'s RPATH is
+     not `$ORIGIN/../opencv_contrib_python.libs`, or if a NEEDED hash-suffixed lib is not in that
+     dir; exit 2 on unreadable input (fails closed, as tests/snap-census.sh). Run on the two
+     rev-8 artifacts it must FAIL (headless present); on the new ones it must PASS.
+  3. Runtime import proof in the installed snap (python3.11 via `snap run --shell`): `import cv2`;
+     `cv2.__file__` under `$SNAP/usr/lib/python3.11/site-packages/cv2/`; `cv2.version.contrib` is
+     True; `cv2.face` exists; `cv2.getBuildInformation()` prints; no mapped file in
+     `/proc/self/maps` contains `opencv_python_headless`. Then a differential import of Frigate's
+     43 cv2-importing modules, each in its own subprocess: the set that imports must equal the set
+     on the pre-change artifact (some plugin modules need SDKs the snap lacks; the comparison, not
+     a fixed list, decides). The existing imports probe (spike/probes/probe_runtime.py:22,
+     tests/spike-smoke.sh:581) and the size floor (tests/spike-smoke.sh:250-258,
+     tests/lib/harness-arch.sh:11-12) still pass unchanged.
+- **D8 — Report the size honestly.** *Reason:* F2. The report gives, per arch, the apparent
+  unpacked delta (expected −65,484,239 B amd64, −34,970,106 B arm64) and the `.snap` file sizes,
+  and says the file-size change is about 12 KiB plus build-to-build noise. The size floors do not
+  move.
+- **D9 — Where each proof runs.** amd64: the laptop gate VM (existing procedure), import proof and
+  the usual spike-smoke. arm64: the static and artifact checks need no arm64 host (readelf and
+  file layout are arch-neutral); the runtime import proof runs as an import-only step in the arm64
+  VM under the suites lock (minutes, not the battery). No hub step (brief).
+- **D10 — No upstream filing.** *Reason:* his W-10 answer, option 1.
+
+## 5. Acceptance steps
+
+- S1. Agent: `bash tests/w28-opencv.test.sh` FAILS on origin/main and PASSES on the branch; each of
+  the D7.1 mutations makes it FAIL (output shown per mutation).
+- S2. Agent: `bash tests/opencv-artifact.test.sh` passes, and each fixture fault (headless libs,
+  headless dist-info, headless `version.py`, wrong RPATH, missing contrib lib, unreadable root)
+  gives its exit code.
+- S3. Agent: `tests/opencv-artifact.sh` FAILS on the rev-8 amd64 and arm64 snaps and PASSES on
+  the new amd64 and arm64 builds of the branch.
+- S4. Agent: per arch, the apparent-size delta and the `.snap` sizes are reported (D8), and the
+  size-floor check passes.
+- S5. Agent: amd64 installed snap: the D7.3 import proof passes (cv2 from the snap, contrib True,
+  `cv2.face` present, no headless mapping), the differential import of Frigate's cv2 modules
+  equals the pre-change set, and the spike-smoke run has no new FAIL compared with the last
+  gated run.
+- S6. Agent: arm64 VM installed snap: the D7.3 import proof passes (import-only step).
+
+## 6. Left to the plan
+
+- How the two artifacts are built (CI remote-build for both arches vs a local amd64 build) and
+  which run is "the last gated run" for S5's comparison.
+- The exact comment text in snapcraft.yaml and the fixture layout for opencv-artifact.test.sh.
