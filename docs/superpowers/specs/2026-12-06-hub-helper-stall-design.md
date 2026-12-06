@@ -11,7 +11,7 @@ locks (D18), ledger and the end-record table T-END (§4.3) stay as they are, exc
 
 In the W-23 24-hour soak (2026-11-23) cam1 delivered nothing from 13:11Z to at least 20:08Z, about 7 hours, and
 nothing anywhere said so. Its recordings covered 69.89 % of the day (cam2: 99.45 %). Joachim picked this first
-(his «1», 2026-12-06): fix the stall and three tool bugs as one wish, laptop-only, so they are ready when the hub is
+(2026-12-06): fix the stall and three tool bugs as one wish, laptop-only, so they are ready when the hub is
 back. The hub proof of the stall fix rides on W-23 S8 (the 24-hour soak) later; no hub step is in this spec.
 
 **Success:** a stalled camera stream recovers by itself within minutes, with at most one extra login per stall and
@@ -135,8 +135,8 @@ sees stalls apart from ffmpeg crashes, through `why`.
 
 **D7. Logging stays as quiet as it is.** The helper's end line gains the reason: `ezviz-source <name>: output_end
 stall` / `session_end no_video` (fixed form, W-23 spec §4.5). go2rtc logs the helper's stderr at debug only, so at
-the default level a stall costs the journal go2rtc's one existing warn line, nothing new. *Reason:* go-core named a
-journal flood in the hub stall diagnosis. The fix also cuts the largest flood we have: Frigate's ~2670 restart lines
+the default level a stall costs the journal go2rtc's one existing warn line, nothing new. *Reason:* the hub stall diagnosis named a
+journal flood. The fix also cuts the largest flood we have: Frigate's ~2670 restart lines
 an hour for a dead camera now last minutes instead of hours.
 
 **D8. `tests/hub/ezviz-ledger.sh` counts stalls.** Its `ends=` field counts a record with a `why` as `<ev>+<why>`
