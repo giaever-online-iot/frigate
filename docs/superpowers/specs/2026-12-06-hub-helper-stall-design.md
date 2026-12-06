@@ -3,6 +3,9 @@
 **Classification: bounded.** Four separate defects, each with a laptop test. No new component, no change to go2rtc,
 Frigate or the snap's layout. One helper change (F5) and three test-tool fixes (F6, F7, F12).
 
+**Revision 2** (2026-12-06): the independent review's SF1-SF5 and N1-N7 folded in, each marked "(rev 2, SFn/Nn)";
+none rejected.
+
 **Status:** draft for spec review, 2026-12-06. Builds on the W-23 design
 (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, called "W-23 spec" below): its login budget (D4),
 locks (D18), ledger and the end-record table T-END (§4.3) stay as they are, except where a decision here says otherwise.
@@ -83,6 +86,11 @@ below does not depend on which (D3).
 B is a reasonable second layer but adds nothing A does not cover, and its behaviour is a claim about ffmpeg
 internals we would have to prove; it is left out (D2). C is out of our hands and out of scope (D1).
 
+**D. Exec pipe mode (rejected; rev 2, N5).** The helper could write MPEG-TS to its stdout and let go2rtc read the
+pipe (`exec:` without `{output}`, `internal/exec/exec.go` L131-168), dropping ffmpeg. It is a change of the W-23
+design, it keeps go2rtc's reconnect order (`internal/streams/producer.go` L187, L237-238), and the helper would still
+need the same write deadline on its stdout. It fixes nothing A does not, at a much larger cost.
+
 ## 4. Decisions
 
 **D1. No go2rtc change; the fix lives in the helper.** *Reason:* no go2rtc setting breaks the deadlock (§2, step 3),
@@ -98,7 +106,10 @@ wedge happened, so a deadline there is the narrowest fix; `poll()` keeps SIGTERM
 `Terminating` still interrupts the wait, W-23 D17); 20 s is above go2rtc's own 15 s tolerance for a silent push
 (a pause go2rtc survives must not end our session) and far below the hours lost. O_NONBLOCK is set on the helper's
 pipe end only, a separate open file description from ffmpeg's stdin, so ffmpeg is unaffected. ffmpeg's own
-`-timeout` (approach B) is not added.
+`-timeout` (approach B) is not added. *Implementation note (rev 2, N2):* `stdin` is a raw `FileIO` (`bufsize=0`);
+with O_NONBLOCK its `write` returns `None` when it would block, which today's `if not n: raise FfmpegExited(...)`
+(`output.py` L78-80) would class as an ffmpeg exit at once. The write uses `os.write` on the fd (it raises
+`BlockingIOError`) or handles `None` explicitly; test 2 catches the trap.
 
 **D3. Input watchdog: an access-unit deadline in P3.** In the session loop (`main.py`), once published (P3), if no
 access unit has been handed to `write_au` for `NO_VIDEO_S = 20` s while packets still arrive, the session ends as
@@ -107,6 +118,11 @@ with non-video packets would otherwise hold the session and the lock without del
 cam1 (go2rtc gives up after 15 s, the helper never leaves). P2 needs no such check: go2rtc's `starttimeout` (30 s)
 already SIGTERMs a helper that never publishes (T-END E7). 20 s matches D2 and stays above the 10 s socket timeout,
 so total silence is still classed by the existing path first.
+*Accepted consequence (rev 2, SF5):* a camera that legitimately keeps the socket busy without video (for example a
+privacy or lens-cover mode, if the firmware has one) today holds one session forever, with 0 logins and a dead stream.
+With D3 it cycles instead: a P3 `session_end` `no_video`, then the ladder (60 s, 300 s, 900 s), then at most 3
+logins an hour, all successful, and never a latch (P3 ends leave the latch row alone). That is inside the W-23 budget
+and is the intended behaviour: a stream that delivers nothing must be visible in the ledger rather than silent.
 
 **D4. Recovery is the normal end of a session: one end record, then exit.** On either watchdog the helper writes its
 end record, closes the camera session and ffmpeg, and exits 75, exactly as for any other `output_end` or
@@ -131,7 +147,9 @@ sees stalls apart from ffmpeg crashes, through `why`.
 
 **D6. Constants live with the others.** `OUTPUT_STALL_S = 20` and `NO_VIDEO_S = 20` go into
 `ezviz_source/constants.py`, not into the environment. *Reason:* the W-23 rule that shipped code has no test switches
-(C15); the tests run the real 20 s deadlines (each such test costs about 25 s).
+(C15); the tests run the real 20 s deadlines (each such test costs about 25 s). Tests 1-3 add about 2 minutes to
+the ezviz CI step, whose limit is `timeout-minutes: 30` (`.github/workflows/lint-test.yml` L112); the plan measures
+the step's current run time and keeps the headroom (rev 2, N6).
 
 **D7. Logging stays as quiet as it is.** The helper's end line gains the reason: `ezviz-source <name>: output_end
 stall` / `session_end no_video` (fixed form, W-23 spec §4.5). go2rtc logs the helper's stderr at debug only, so at
@@ -158,7 +176,9 @@ no python3):
   entry the reach-back proof already reads; read with `-o export`);
 - the boots in the window are the boots listed by `journalctl --list-boots` whose **last** entry
   (`journalctl -b <id> -r -n 1 -o short-unix`) is at or after `--since`; a boot that synced its clock has a correct
-  last entry even when its first lines are stale;
+  last entry even when its first lines are stale. (`--list-boots` prints each boot's last entry too; the per-boot
+  query is used anyway because its `short-unix` epoch does not depend on the list's column format across systemd
+  versions; rev 2, N4);
 - `boots` = that count, minus one when the start boot is among them;
 - undervoltage lines: the start boot's kernel lines since `--since`, plus **all** kernel lines of every other boot in
   the window (so a stale-dated undervoltage line in a new boot is counted too).
@@ -174,7 +194,8 @@ moves from `test_probe.py` to `fixtures.py`; it unsquashes into a directory that
 (re-extracting if not). `test_probe.py` and `test_mpegts.py` import it from `fixtures`. *Reason:* `addModuleCleanup`
 registers on whichever test module runs first; `test_mpegts` runs before `test_probe` in discovery order, removes the
 directory when it finishes, and `test_probe` then uses a deleted path (16 errors on the laptop whenever the local amd64
-snap file exists; CI has no snap file and skips, which hid it).
+snap file exists). CI never unsquashes: with no snap file, `real_ffmpeg()` falls back to the PATH ffmpeg
+(`test_probe.py` L63-64), so no temp dir is made and the bug is hidden there (rev 2, N1).
 
 **D12. Every new assertion is mutation-tested, and the mutant that kills it is named in the plan.** *Reason:* the
 maintainer's standing rule; a passing test is not evidence until it fails against the broken code.
@@ -183,21 +204,31 @@ maintainer's standing rule; a passing test is not evidence until it fails agains
 
 **F5, unit level (`tests/ezviz`, CI):**
 1. *Output stall.* A helper against the fake camera, with a fake ffmpeg that stops reading its stdin after it has
-   seen the first IDR plus a few seconds, and stays alive (a new `fakeffmpeg.py` knob). Expect: the ledger ends
+   seen the first IDR plus a few seconds, and stays alive (a new `fakeffmpeg.py` knob). The fake ffmpeg shrinks its
+   stdin pipe to one page with `F_SETPIPE_SZ` first, so the pipe is full within a frame of the last read and the
+   stall clock starts there (rev 2, N3). Expect: the ledger ends
    `{"ev": "output_end", "why": "stall"}` 20-25 s after the last read; exit 75; the fake ffmpeg reaped; the session
    lock free (a second helper is admitted or refused only by the budget, never `busy`). **Mutant:** the poll deadline
    removed (a plain blocking write again): the helper is still alive at the test's 40 s limit and the test fails.
-2. *A slow consumer is not a stall.* The fake ffmpeg reads one 4 KiB chunk every 2 s for 45 s. Expect: no end
-   record. **Mutant:** the deadline counted per access unit instead of per byte of progress: the test fails.
+2. *A slow consumer is not a stall.* The fake ffmpeg reads one 4 KiB chunk every 2 s for 45 s. The fake camera
+   serves a clip whose IDR access units are at least 128 KiB each, and the test asserts that size before it starts
+   (rev 2, SF3), so one IDR needs well over 20 s at 2 KiB/s even after the pipe has absorbed its share. Expect: no end
+   record. **Mutant:** the deadline counted per access unit instead of per byte of progress: the first IDR exceeds
+   20 s and the test fails.
 3. *Video starvation.* A new fake-camera knob sends, after N s, only non-video packets (the real-shape audio-like
    PT-104 frames) at 25 per second. Expect: `{"ev": "session_end", "why": "no_video"}` about 20 s later; exit 75.
    **Mutant:** the access-unit check removed: the helper is still alive at the limit.
 4. *Budget.* `policy.decide` on ledgers holding `why` records: a P3 `output_end+stall` is one rung and leaves the
    latch row alone; a P2 one adds one; three stall sessions in an hour leave the cap where it was.
    **Mutant:** `why` read as a separate class in `_effect`: the test fails.
-5. *Rollback safety (D5).* The policy module from `origin/main` (loaded from `git show`, not from the tree) decides on
-   a ledger that contains `why` records, including one in a middle session, without raising.
-   **Mutant:** write the stall as a new class `output_stall` instead: the old policy raises and the test fails.
+5. *Rollback safety (D5).* A frozen copy of the pre-change `policy.py` and its `constants.py`, taken from commit
+   d495a0c (the base of this branch: origin/main with W-23 merged, the helper code the hub candidates are built
+   from; the plan swaps in the last released snap's commit if that differs) and vendored as a test fixture with its source commit and sha256 in a header
+   line (rev 2, SF2a: CI checks out at depth 1, a skip is red there, and after the merge `origin/main` is the new
+   code). The ledger it decides on comes from the **real end path**: the ledger test 1 produced (the helper's own
+   `end()` record), followed by a later finished session, so the stall is a middle session. Expect: the frozen policy
+   returns a decision without raising. **Mutant:** the helper writes the stall as a new class `output_stall`: the
+   ledger test 1 produced now holds it, the frozen policy raises `TypeError`, and the test fails (rev 2, SF2b).
 6. *Logging.* The canary test of W-23 spec §4.5 runs the two new ends too: only fixed-form lines, no markers.
 
 **F5, end to end with the snap's own go2rtc 1.9.14 and ffmpeg (`tests/ezviz/serve-ezviz.test.sh`, laptop):**
@@ -205,8 +236,9 @@ maintainer's standing rule; a passing test is not evidence until it fails agains
    with SIGSTOP for 16 s (longer than go2rtc's 15 s passive read deadline), then SIGCONT. Preconditions asserted:
    go2rtc logs the producer `i/o timeout` for cam1. Then expect: `output_end` `why: stall` in the ledger; then
    `attempt`, `login_ok`, `published` once the ladder allows (60 s after the end); cam1's `bytes_recv` grows again;
-   exactly one more login at the fake camera; no ledger record between the stall and the new attempt; at most one
-   new line in go2rtc's log at its default level. The clip's bit rate must fill the loopback socket buffers within
+   exactly one more login at the fake camera; no `output_end` while ffmpeg is stopped (no premature stall; rev 2,
+   N7); no ledger record between the stall and the new attempt; at most one new line in go2rtc's log at its default
+   level. The clip's bit rate must fill the loopback socket buffers within
    about a minute; the plan measures it and picks a noisier clip if `testsrc2` is too compressible.
    **Mutant 7m** (the private `$SNAP` copy with D2's deadline removed, as checks 6m/9m/11m do): the wedge of §2
    appears on the laptop — the helper in `anon_pipe_write` (from `/proc/<pid>/wchan`), go2rtc's cam1 `bytes_recv`
@@ -219,14 +251,21 @@ maintainer's standing rule; a passing test is not evidence until it fails agains
 gives `coverage cam1: 100.00 %`, exit 0. **Mutant:** the old `OUT=$out` hand-over: "Argument list too long", the test
 fails.
 
-**F7:** 10. `tests/hub/power-check.test.sh` with the fake journalctl extended to answer `--list-boots`, `-b <id>` and
-the `-o export` reach-back: (a) a new boot whose "Linux version" line is dated before `--since` and whose last entry
+**F7:** 10. `tests/hub/power-check.test.sh` with a fake journalctl that models **one journal** (rev 2, SF4): a single
+entry list per test case (realtime stamp, boot ID, transport, message), from which it answers every form the tool
+sends, old and new (`--since`/`--until` filtered on the stamp, `--list-boots`, `-b <id> -r -n 1`, `-o export`).
+Origin/main then fails case (a) for the real reason: its `--since` filter drops the stale-dated "Linux version" line
+and it prints `boots 0`, PASS. Cases: (a) a new boot whose "Linux version" line is dated before `--since` and whose last entry
 is after it counts as 1 boot (exit 1, or 0 with `--allow-boots 1`); (b) a stale-dated undervoltage line in that boot
 is counted; (c) the existing cases keep their results. **Mutant:** count "Linux version" lines again: (a) fails.
 
-**F12:** 11. A test runs, in a child Python, `fixtures.real_ffmpeg()` against a stub `unsquashfs` and a stand-in snap
-file, then `unittest.case.doModuleCleanups()` (another module finishing), then `real_ffmpeg()` again, and expects an
-executable path. **Mutant:** `addModuleCleanup` back: the test fails. And `tests/ezviz` as a whole, on the laptop
+**F12:** 11. A test runs, in a child Python, `fixtures.real_ffmpeg()` against a stub `unsquashfs` that counts its
+calls and a stand-in snap file, then `unittest.case.doModuleCleanups()` (another module finishing), then
+`real_ffmpeg()` again. Expect: an executable path, the **same** path both times, and **exactly one** extraction
+(rev 2, SF1: without the count, D11's re-check would re-extract and hide the mutant). **Mutants:** `addModuleCleanup`
+back (the second call re-extracts: 2 calls, the test fails); the re-check removed together with it (a deleted path
+is returned: the test fails). On origin/main the test fails with `ImportError` (`real_ffmpeg` is not in `fixtures`);
+the plan records that as its expected first failure. And `tests/ezviz` as a whole, on the laptop
 with the local amd64 snap file present: 0 errors (today 16).
 
 ## 6. Acceptance steps
@@ -239,7 +278,7 @@ with the local amd64 snap file present: 0 errors (today 16).
 - **S5 Agent:** `ezviz-ledger.sh` counts stall ends (§5 test 8); its mutant fails it.
 - **S6 Agent:** `coverage.sh` on a 24-hour list (§5 test 9); its mutant fails it.
 - **S7 Agent:** `power-check.sh` counts a stale-dated boot and its undervoltage lines (§5 test 10); its mutant fails it.
-- **S8 Agent:** `real_ffmpeg` survives another module's cleanup (§5 test 11); `tests/ezviz` with the snap file
+- **S8 Agent:** `real_ffmpeg` survives another module's cleanup with exactly one extraction (§5 test 11); `tests/ezviz` with the snap file
   present has 0 errors.
 - **S9 Agent:** the branch's CI run is green, and the whole laptop suite (`tests/ezviz`, `tests/hub/*.test.sh`,
   `serve-ezviz.test.sh`) passes on the branch head.
