@@ -61,7 +61,7 @@ Findings:
 ## 2. Intent, goals, non-goals
 
 **Intent:** the snap should not ship a dead second OpenCV distribution. His ask names the means:
-a fileset rule.
+a fileset rule. He confirmed it after learning the saving is about 12 KiB (D11).
 
 **Goals**
 - G1. No `opencv_python_headless*` path in the artifact, on amd64 and arm64.
@@ -157,6 +157,16 @@ a fileset rule.
   file layout are arch-neutral); the runtime import proof runs as an import-only step in the arm64
   VM under the suites lock (minutes, not the battery). No hub step (brief).
 - **D10 — No upstream filing.** *Reason:* his W-10 answer, option 1.
+- **D11 — Do it although the size saving is about 12 KiB (the maintainer's answer to W-28 Q1,
+  2026-12-06: «1. Yes, do it anyway (recommended)»).** Asked after F1/F2 showed the 65 MB was
+  apparent size only. *Reason:* the value is not size. (a) The artifact stops listing a dead
+  package: today an `opencv_python_headless-4.11.0.86.dist-info` claims files that are contrib's
+  (F3), and a scanner or SBOM run over the snap reports opencv-python-headless as installed,
+  together with its own bundled copy of OpenSSL 1.1 (`libssl`/`libcrypto` 1.1 in
+  `opencv_python_headless.libs/`), so the same end-of-life OpenSSL shows up twice. (b) The new
+  artifact check (D6, D7.2) guards that the contrib build, which face recognition needs (F6),
+  stays the one loaded. The change may go out with the next snap change; it needs no release of
+  its own.
 
 ## 5. Acceptance steps
 
