@@ -5,6 +5,8 @@ Frigate or the snap's layout. One helper change (F5) and three test-tool fixes (
 
 **Revision 2** (2026-12-06): the independent review's SF1-SF5 and N1-N7 folded in, each marked "(rev 2, SFn/Nn)";
 none rejected.
+**Revision 3** (2026-12-06): the re-check's R1 folded in (D3's accepted consequence and D4: only the first, P3, end
+has no latch effect; later P2 ends latch after three), marked "(rev 3, R1)".
 
 **Status:** draft for spec review, 2026-12-06. Builds on the W-23 design
 (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, called "W-23 spec" below): its login budget (D4),
@@ -120,8 +122,13 @@ already SIGTERMs a helper that never publishes (T-END E7). 20 s matches D2 and s
 so total silence is still classed by the existing path first.
 *Accepted consequence (rev 2, SF5):* a camera that legitimately keeps the socket busy without video (for example a
 privacy or lens-cover mode, if the firmware has one) today holds one session forever, with 0 logins and a dead stream.
-With D3 it cycles instead: a P3 `session_end` `no_video`, then the ladder (60 s, 300 s, 900 s), then at most 3
-logins an hour, all successful, and never a latch (P3 ends leave the latch row alone). That is inside the W-23 budget
+With D3 it ends instead: the **first** end is a P3 `session_end` `no_video`, which has no latch effect. *(rev 3, R1)*
+If the camera still sends no video at the next logins, the helper never writes a first IDR and never publishes, so
+go2rtc's `starttimeout` SIGTERMs it and those sessions end in P2 (`start_timeout`, T-END E7, latch row +1, ladder
+300 s then 900 s). Three in a row latch the camera, about 20-25 minutes after the first end, as W-23 already does for
+a camera that logs in without delivering video (K3); the latch is visible in the ledger and needs `unlatch`
+(checked: `policy.decide` on [a P3 `session_end`+`why`, then 3 × `attempt`, `login_ok`, `start_timeout`] gives
+`latched`). That is inside the W-23 budget
 and is the intended behaviour: a stream that delivers nothing must be visible in the ledger rather than silent.
 
 **D4. Recovery is the normal end of a session: one end record, then exit.** On either watchdog the helper writes its
@@ -129,7 +136,8 @@ end record, closes the camera session and ffmpeg, and exits 75, exactly as for a
 `session_end` (`main.py` L78-82, L108-134). It never logs in again itself. *Reason:* the next login then goes
 through the gate like every other one, so the stall recovery inherits the whole W-23 budget unchanged: the 60 s
 spacing, at most 3 attempts in any 3600 s, and the ladder 60 s → 300 s → 900 s. A P3 end does not add to the latch
-row (T-END E14/E15), so a stall can never latch a camera; a stall in P2 adds one, like any other P2 end (E9), which
+row (T-END E14/E15), so a stall end in P3 can never latch a camera (a camera that keeps failing to deliver after
+the re-login can, through its P2 ends: D3's accepted consequence, rev 3, R1); a stall in P2 adds one, like any other P2 end (E9), which
 is the conservative side W-23 chose (K3). A camera that stalls in every session is held to at most 3 logins an hour.
 Once the helper is gone, go2rtc's next re-dial (at most 60 s later, §2 step 4) gets a helper that is admitted when
 the ladder allows, publishes, and only then does go2rtc stop the old connection.
