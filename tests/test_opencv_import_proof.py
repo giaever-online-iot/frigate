@@ -97,7 +97,7 @@ class ImportProof(unittest.TestCase):
                      "cv2_facemark Facemark", "maps_contrib 1", "maps_headless 0",
                      "maps_opencv_outside 0", "build_info_contrib True",
                      "module OK frigate.good", "module FAIL frigate.bad ModuleNotFoundError",
-                     "modules_total 2"):
+                     "modules_total 2", "modules_ok 1"):
             self.assertIn(want, lines)
         self.assertFalse([l for l in lines if "frigate.plain" in l])
         self.assertEqual(self.last(out), "PROOF PASS")
@@ -105,6 +105,7 @@ class ImportProof(unittest.TestCase):
         self.assertEqual(keys[:9], ["cv2_file", "cv2_contrib", "cv2_headless", "cv2_face",
                                     "cv2_facemark", "maps_headless", "maps_contrib",
                                     "maps_opencv_outside", "build_info_contrib"])
+        self.assertEqual(lines.index("modules_ok 1"), lines.index("modules_total 2") + 1)
         self.assertLess(lines.index("module FAIL frigate.bad ModuleNotFoundError"),
                         lines.index("module OK frigate.good"))
 
@@ -126,6 +127,14 @@ class ImportProof(unittest.TestCase):
         rc, out, err = self.run_proof(["--cv2-only"])
         self.assertEqual(rc, 1, out + err)
         self.assertTrue(self.last(out).startswith("PROOF FAIL:"))
+        self.assertIn("cv2_face", self.last(out))
+
+    def test_headless_only(self):
+        self.write(os.path.join(self.site, "cv2", "version.py"), "contrib = True\nheadless = True\n")
+        rc, out, err = self.run_proof(["--cv2-only"])
+        self.assertEqual(rc, 1, out + err)
+        self.assertTrue(self.last(out).startswith("PROOF FAIL:"))
+        self.assertIn("headless", self.last(out))
 
     def test_facemark_raises(self):
         self.build(CV2_INIT_RAISES)
@@ -139,6 +148,8 @@ class ImportProof(unittest.TestCase):
         rc, out, err = self.run_proof(["--cv2-only"])
         self.assertEqual(rc, 1, out + err)
         self.assertIn("maps_headless", self.last(out))
+        self.assertIn("maps_headless_path /snap/x/usr/lib/python3.11/site-packages/"
+                      "opencv_python_headless.libs/libavcodec-aaaa.so.59", out.splitlines())
 
     def test_no_contrib_mapped(self):
         self.build(CV2_INIT, maps="")
@@ -162,12 +173,74 @@ class ImportProof(unittest.TestCase):
         rc, out, err = self.run_proof(["--cv2-only"])
         self.assertEqual(rc, 1, out + err)
         self.assertIn("maps_opencv_outside", self.last(out))
+        self.assertIn("maps_outside_path /usr/lib/x86_64-linux-gnu/libopencv_core.so.406",
+                      out.splitlines())
 
     def test_no_contrib_build_info(self):
         self.build(CV2_INIT, bi="General configuration for OpenCV")
         rc, out, err = self.run_proof(["--cv2-only"])
         self.assertEqual(rc, 1, out + err)
         self.assertIn("build_info_contrib", self.last(out))
+
+    def test_opencv_in_root_dir_name(self):
+        tmp2 = os.path.realpath(tempfile.mkdtemp(prefix="w28-opencv-"))
+        self.addCleanup(shutil.rmtree, tmp2, ignore_errors=True)
+        self.snap = os.path.join(tmp2, "snap")
+        self.site = os.path.join(self.snap, "usr", "lib", "python3.11", "site-packages")
+        self.root = os.path.join(tmp2, "frigate")
+        self.maps = os.path.join(tmp2, "maps")
+        lines = (CONTRIB_LINE + "7f0000600000-7f0000700000 r-xp 00000000 08:01 1237 %s/usr/bin/python3.11\n"
+                 % self.snap)
+        self.build(CV2_INIT, maps=lines)
+        rc, out, err = self.run_proof(["--cv2-only"])
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("maps_opencv_outside 0", out.splitlines())
+        self.assertEqual(self.last(out), "PROOF PASS")
+
+    def test_opencv_in_tree_relative_outside(self):
+        tmp2 = os.path.realpath(tempfile.mkdtemp(prefix="w28-opencv-"))
+        self.addCleanup(shutil.rmtree, tmp2, ignore_errors=True)
+        self.snap = os.path.join(tmp2, "snap")
+        self.site = os.path.join(self.snap, "usr", "lib", "python3.11", "site-packages")
+        self.root = os.path.join(tmp2, "frigate")
+        self.maps = os.path.join(tmp2, "maps")
+        bad = "%s/usr/lib/libopencv_core.so.406" % self.snap
+        self.build(CV2_INIT, maps=CONTRIB_LINE
+                   + "7f0000600000-7f0000700000 r-xp 00000000 08:01 1237 %s\n" % bad)
+        rc, out, err = self.run_proof(["--cv2-only"])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("maps_outside_path " + bad, out.splitlines())
+
+    def test_maps_path_with_spaces(self):
+        p = "/usr/lib/my opencv dir/libx.so"
+        self.build(CV2_INIT, maps=CONTRIB_LINE + "7f0000600000-7f0000700000 r-xp 00000000 08:01 1237 " + p + "\n")
+        rc, out, err = self.run_proof(["--cv2-only"])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("maps_outside_path " + p, out.splitlines())
+
+    def test_modules_ok_zero_with_broken_py(self):
+        rc, out, err = self.run_proof(env_extra={"W28_PY": "/bin/false"})
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        self.assertIn("modules_total 2", lines)
+        self.assertIn("modules_ok 0", lines)
+        self.assertEqual(self.last(out), "PROOF PASS")
+
+    def test_module_err_line(self):
+        rc, out, err = self.run_proof()
+        errs = [l for l in out.splitlines() if l.startswith("module_err frigate.bad ")]
+        self.assertEqual(len(errs), 1, out)
+        self.assertIn("not_a_module_w28", errs[0])
+        self.assertFalse([l for l in out.splitlines()
+                          if l.startswith("module ") and "not_a_module_w28" in l])
+        self.assertFalse([l for l in out.splitlines() if l.startswith("module_err frigate.good")])
+
+    def test_cv2_import_error(self):
+        self.build('raise ImportError("libGL.so.1: cannot open")\n')
+        rc, out, err = self.run_proof(["--cv2-only"])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("libGL.so.1: cannot open", out)
+        self.assertTrue(self.last(out).startswith("PROOF FAIL: cv2_import"))
 
     def test_w28_py_prefix(self):
         marker = os.path.join(self.tmp, "marker")
