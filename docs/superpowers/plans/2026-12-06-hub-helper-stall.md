@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md` (approved at ff019e1). Section and decision numbers (§5 test N, D1-D12) below are the spec's.
 
+**Revision 2** (after the plan review A3 of 842eabf): B1 the fake's pipe shrink is done before any write and fails loudly; B2 no mutant passes a huge timeout to `poll()` (the "no deadline" mutants disable the deadline check instead); B3 every `sed` mutant is in address form on a marker comment; S1 a SIGTERM after the stall is classified; S2 Task 9 measures the fill and derives its waits; S3 every mutant proves it applied; nits N1-N5. Each change is marked "(plan rev 2, Bn/Sn/Nn)".
+
 ## Global Constraints
 
 - `OUTPUT_STALL_S = 20` and `NO_VIDEO_S = 20` in `spike/ezviz/ezviz_source/constants.py`; no environment switch (D6).
@@ -18,12 +20,15 @@
 - No go2rtc change, no ffmpeg argv change (D1, D2).
 - No secrets, camera addresses, camera codes, names or hostnames in the repo (public). Fixture markers only (`fixtures.CANARIES`, `QZFAKECODEA`, `TESTCAM-0001`).
 - Every new assertion has a named mutant and a command that shows it red (D12). A mutant is applied to the working tree, run, observed red, and reverted with `git checkout -- <file>` before the next step; mutants are never committed.
+- (plan rev 2, S3) **Stage before mutating.** Mutant steps come before their task's commit, so first `git add` the task's files (the commit step's list): then `git diff -- <file>` shows the mutant alone, and `git checkout -- <file>` restores the staged implementation, not the last commit (in rev 1 it would have erased the uncommitted implementation).
+- (plan rev 2, S3) **A mutant must prove it applied before its result is read.** Apply every mutant as `<command> && ! git diff --quiet -- <file> || { echo "MUTANT NOT APPLIED"; exit 1; }` and report `git diff -U0 -- <file>` (exactly the named line(s) changed) beside the red output. A mutant that changes nothing is a STOP, never a "survivor". The `sed` mutants below are in address form, anchored on a marker comment the implementation step writes (`# D2 deadline`, `(N2)`, `# W-27 D2 stall`, `# W-27 D3`, `# W-27 D10: a new boot, whole`), so they do not depend on indentation; keep those markers verbatim.
+- (plan rev 2, B2) No mutant puts a huge number into a timeout: `select.poll().poll(ms)` raises `OverflowError` above INT_MAX ms (about 24.8 days; measured: 10**12 ms raises, 3.6e6 ms and a negative timeout block). The "no deadline" mutants disable the deadline check, so `poll()` gets a negative timeout and blocks forever, as the pre-W-27 blocking write did.
 - Work only in `<repo>/.worktrees/w27-build` (Task 0). Never in the spec worktree or the main checkout.
 - Environment for every command below (Task 0 Step 3 defines it): `W23_VENV=$HOME/.cache/frigate-w23/venv-w27-build`, `PATH=/snap/bin:$PATH` (yq lives only there), `PY=$(bash tests/ezviz/venv.sh)`. Heavy suites (anything over ~60 s, anything that unsquashes the snap file or starts go2rtc) run under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`.
 
 ## Review Focus
 
-1. **SIGTERM while the helper waits in `poll()` for a full pipe** (go2rtc stops the stream during a stall): the end must be the phase's SIGTERM record (`stop` in P3) with no `why`, within the 5 s kill budget. Test: Task 5 `test_sigterm_during_a_stall_is_stop_without_why`.
+1. **SIGTERM while the helper waits in `poll()` for a full pipe** (go2rtc stops the stream during a stall), **or after the stall was classified but before its record** (plan rev 2, S1): the end must be the phase's SIGTERM record (`stop` in P3) with no `why`, within the 5 s kill budget. Tests: Task 5 `test_sigterm_during_a_stall_is_stop_without_why` and `test_sigterm_after_the_stall_is_classified_is_stop_without_why`.
 2. **ffmpeg dies while the helper waits in `poll()`**: that is `output_end` without `why` (an exit, not a stall), seen at once, not after 20 s. Test: Task 4 `test_reader_exit_during_wait_is_ffmpeg_exited_not_stall`.
 3. **The no-video watchdog must not fire early**: the end comes no sooner than 19 s after the last video. Test: Task 6 asserts the lower bound.
 4. **`journalctl --list-boots` fails on the hub** (an older systemd, a permission): INCONCLUSIVE exit 4, never a PASS with 0 boots. Test: Task 3 case `pl`.
@@ -39,7 +44,7 @@
 | `tests/hub/coverage.sh`, `tests/hub/coverage.test.sh` | stdin hand-over; 24 h case | 2 |
 | `tests/hub/power-check.sh`, `tests/hub/power-check.test.sh`, `tests/hub/fixtures/power-stub/journalctl`, `tests/hub/fixtures/power-responder.sh` | boot-ID rule; one-journal fake | 3 |
 | `spike/ezviz/ezviz_source/constants.py`, `spike/ezviz/ezviz_source/output.py` | constants; `OutputStalled`, non-blocking write with deadline | 4 |
-| `tests/ezviz/fakeffmpeg.py`, `tests/ezviz/test_output.py` | knobs `pipe_sz`, `stop_read_after_s`, `stopped`, `read_chunk`, `read_every_s`; unit tests | 4 |
+| `tests/ezviz/fakeffmpeg.py`, `tests/ezviz/test_output.py` | knobs `pipe_sz`, `ready`, `stop_read_after_s`, `stopped`, `read_chunk`, `read_every_s`; unit tests | 4 |
 | `spike/ezviz/ezviz_source/main.py` | `why`, the stall end, the no-video end | 5, 6 |
 | `tests/ezviz/frozen_d495a0c/{__init__,policy,constants}.py` | new: frozen pre-change policy (SF2) | 5 |
 | `tests/ezviz/test_helper_w27.py` | new: spec §5 tests 1, 2, 3, 5 | 5, 6 |
@@ -71,7 +76,7 @@
 - [ ] **Step 1: Make the build worktree from origin/main with the spec branch merged in**
 
 ```bash
-cd /home/joachimmgg/Development/giaever-online-iot/frigate
+cd "$(git rev-parse --path-format=absolute --git-common-dir)/.."     # the main checkout's root (plan rev 2, N5)
 git fetch origin
 git worktree add -b feat/w27-helper-stall .worktrees/w27-build origin/main
 cd .worktrees/w27-build
@@ -100,7 +105,7 @@ Expected: a python path under `venv-w27-build`; `/snap/bin/yq`.
 ```bash
 time flock -w 3600 /tmp/claude-1000/chim-suites.lock "$PY" -m unittest discover -s tests/ezviz -p 'test_*.py' 2>&1 | tail -n 4
 ```
-Expected: `FAILED (errors=16)` or close to it (the F12 bug, spec §5 test 11), and the real time. Record both in the task report; the time is the N6 baseline (CI step limit `timeout-minutes: 30`, `.github/workflows/lint-test.yml` L112). If the laptop baseline is above 22 minutes, STOP and report: the ~3 minutes this plan adds would leave under 5 minutes of headroom.
+Expected: `FAILED (errors=16)` or close to it (the F12 bug, spec §5 test 11), and the real time. Record both in the task report; the time is the N6 baseline (CI step limit `timeout-minutes: 30`, `.github/workflows/lint-test.yml` L112). If the laptop baseline is above 20 minutes, STOP and report: the about 4-4.5 minutes this plan adds (Task 4 ~55 s, `test_helper_w27` ~150 s, Task 7's two canary runs ~65 s) would leave under 5 minutes of headroom (plan rev 2, N1).
 
 ---
 
@@ -188,8 +193,8 @@ Expected: no errors from `test_probe` (the 16 of Task 0 Step 4 are gone); `OK`.
 
 - [ ] **Step 5: Mutants (each red, then `git checkout -- tests/ezviz/fixtures.py`)**
 
-1. *`addModuleCleanup` back:* in `real_ffmpeg`, replace `atexit.register(shutil.rmtree, d, True)` with `unittest.addModuleCleanup(shutil.rmtree, d, True)`. Run Step 4's first command. Expected FAIL: `AssertionError: 2 != 1` (the re-check re-extracts).
-2. *…and the re-check removed:* additionally delete the re-check (the cached path is returned as is). Expected FAIL: `got["x"]` false (a deleted path).
+1. *`addModuleCleanup` back:* `sed -i 's/atexit.register(shutil.rmtree, d, True)/unittest.addModuleCleanup(shutil.rmtree, d, True)/' tests/ezviz/fixtures.py` (the implementation writes that call on one line). Run Step 4's first command. Expected FAIL: `AssertionError: 2 != 1` (the re-check re-extracts).
+2. *…and the re-check removed:* additionally `sed -i '/# D11 re-check$/d' tests/ezviz/fixtures.py` (the implementation writes the re-check as ONE line ending in `# D11 re-check`, first in `real_ffmpeg`: `if "ffmpeg" in _TOOLS and not os.access(_TOOLS["ffmpeg"], os.X_OK): del _TOOLS["ffmpeg"]   # D11 re-check`). Expected FAIL: `got["x"]` false (a deleted path).
 
 - [ ] **Step 6: Commit**
 
@@ -214,6 +219,7 @@ big() { python3 -I -c 'import sys; e = int(sys.argv[1]); print(",".join("[%d,%d]
 # the answer goes to the fixture file through PRE: an ANS this big would itself overflow the env of run's `env` exec
 PRE='ans "$(big)" "$(big)" > "$T/$n/st/answer"' run h -- --since $E
 check "24 h of 10 s segments (answer $(wc -c < "$T/h/st/answer") bytes > 131072): exit 0" 0 "$(rc h)"
+check "24 h list is above MAX_ARG_STRLEN (131072 bytes), so the case cannot quietly shrink (plan rev 2, N2)" 1 "$([ "$(wc -c < "$T/h/st/answer")" -gt 131072 ] && echo 1 || echo 0)"
 check "24 h list: cam1 100.00 %" "coverage cam1: 100.00 %" "$(O h | head -n 1)"
 check "24 h list: no argv/env overflow" 0 "$(O h | grep -c 'Argument list too long')"
 ```
@@ -232,7 +238,7 @@ In the laptop-side Python (`PY`), read `sys.stdin.read().splitlines()` instead o
 Run: `bash tests/hub/coverage.test.sh | tail -n 2`
 Expected: `coverage.test: all ok` (or the file's own all-ok line) and exit 0.
 
-- [ ] **Step 5: Mutant** — the old hand-over: `git show origin/main:tests/hub/coverage.sh > tests/hub/coverage.sh`; run Step 4. Expected: the three new checks FAIL (`Argument list too long`). `git checkout -- tests/hub/coverage.sh`.
+- [ ] **Step 5: Mutant** — the old hand-over: `git show origin/main:tests/hub/coverage.sh > tests/hub/coverage.sh`; run Step 4. Expected: the three hand-over checks FAIL (`Argument list too long`); the size check stays ok (it checks the fixture, not the tool). `git checkout -- tests/hub/coverage.sh`.
 
 - [ ] **Step 6: Commit**
 
@@ -369,7 +375,7 @@ Expected: `power-check.test: all ok`; shellcheck clean (SC2016 is already disabl
 - [ ] **Step 6: Mutants (red, then `git checkout -- tests/hub/power-check.sh`)**
 
 1. *Count "Linux version" lines again* (the old tool): `git show origin/main:tests/hub/power-check.sh > tests/hub/power-check.sh`. Expected: `(a)` and `(b)` FAIL.
-2. *New boots read with `--since` too:* `sed -i 's|-b "$id" --no-pager -q -o cat 2>/dev/null) || krc=1  # W-27 D10|-b "$id" --since @$S --no-pager -q -o cat 2>/dev/null) || krc=1  # W-27 D10|' tests/hub/power-check.sh`. Expected: `(b)` FAIL (undervoltage lines 0).
+2. *New boots read with `--since` too:* `sed -i '/# W-27 D10: a new boot, whole$/s/-b "$id" --no-pager/-b "$id" --since @$S --no-pager/' tests/hub/power-check.sh` (plan rev 2, B3: rev 1's `s|…|` form failed, `|` is in the pattern; this form was run on Step 4's REMOTE text and changes exactly that line). Expected: `(b)` FAIL (undervoltage lines 0).
 3. *No "minus the start boot":* `sed -i 's/^  if \[ "$id" = "$b0" \]; then/  if false; then/' tests/hub/power-check.sh`. Expected: `p0` FAIL (boots 1).
 
 - [ ] **Step 7: Commit**
@@ -391,15 +397,27 @@ git commit -m "fix(hub): power-check counts boots by boot ID and last entry, rea
 
 **Interfaces:**
 - Produces: `constants.OUTPUT_STALL_S = 20`, `constants.NO_VIDEO_S = 20`; `output.OutputStalled(FfmpegExited)`; `Output.write_au` raises `OutputStalled` when no byte has entered the pipe for `OUTPUT_STALL_S` s, `FfmpegExited` (not `OutputStalled`) when ffmpeg exits.
-- fakeffmpeg knobs (env `FAKEFF_*`, via `fixtures.fake_ffmpeg(tmp, **knobs)`): `pipe_sz` (bytes; `fcntl(0, F_SETPIPE_SZ=1031, n)` at start), `stop_read_after_s` (seconds after the first byte read; then it stops reading and stays alive), `stopped` (a file it writes `time.time()` into when it stops reading), `read_chunk` + `read_every_s` (a slow reader: one `os.read(0, read_chunk)` every `read_every_s`).
+- fakeffmpeg knobs (env `FAKEFF_*`, via `fixtures.fake_ffmpeg(tmp, **knobs)`): `pipe_sz` (bytes; `fcntl(0, F_SETPIPE_SZ=1031, n)` at start; **on failure one stderr line `fakeffmpeg: F_SETPIPE_SZ failed: <error>` and exit 70, never silent**; every read is then at most `pipe_sz` bytes), `ready` (a file it creates once its start-up, the pipe size included, is done), `stop_read_after_s` (seconds after the first byte read; then it stops reading and stays alive), `stopped` (a file it writes `time.time()` into when it stops reading), `read_chunk` + `read_every_s` (a slow reader: one `os.read(0, read_chunk)` every `read_every_s`). (plan rev 2, B1)
+- Why the ready file (plan rev 2, B1, reproduced by the reviewer): `F_SETPIPE_SZ` to 4096 fails with `EBUSY` while the pipe holds more than one page. A test that writes before the fake has started fills the default 64 KiB pipe first, the shrink fails, the fake's first read drains everything, and nothing stalls. So a test that uses `pipe_sz` waits for `ready` before its first write. The helper-level tests (Tasks 5-7) do not shrink the pipe at all: the default 64 KiB pipe fills in about 1.5 s at the fake camera's rate (`SYNTH_ES` at 25 fps, an IDR of about 3.1 KB and a P-frame of 0.6 KB in turn: about 46 KB/s), well inside their 5 s margins.
 
-- [ ] **Step 1: Add the fake ffmpeg knobs** (test tooling; no product code yet). In `fakeffmpeg.py`, before the loop: apply `pipe_sz`; in the loop: once `stop_read_after_s` has passed since the first byte, write `stopped` once and `time.sleep(0.1)` forever (the exit-after and SIGTERM knobs still act); with `read_chunk`, read at most that many bytes per `read_every_s`.
+- [ ] **Step 1: Add the fake ffmpeg knobs** (test tooling; no product code yet). In `fakeffmpeg.py`, before the loop: apply `pipe_sz` (the loud failure above), then create `ready`; in the loop, after the existing exit-after and EOF checks (so those still act): once `stop_read_after_s` has passed since the first byte, write `stopped` once and `time.sleep(0.1)` from then on; with `read_every_s`, skip reading until that long after the last read; `os.read(0, chunk)` with `chunk` = `read_chunk`, else `pipe_sz`, else 65536. The header docstring lists the new knobs.
 
 - [ ] **Step 2: Write the failing tests** (in `test_output.py`, class `OutputTest`)
 
 ```python
+    def _slow_fake(self, **knobs):                                           # plan rev 2, B1
+        ready = Path(self.tmp) / "ff.ready"
+        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, ready=ready, **knobs), mode="wallclock")
+        end = time.monotonic() + 10
+        while not ready.exists():                                            # no write before the pipe is 4 KiB
+            self.assertIsNone(o._proc.poll(), "the fake ffmpeg exited before ready (F_SETPIPE_SZ failed?)")
+            self.assertLess(time.monotonic(), end, "the fake ffmpeg never became ready")
+            time.sleep(0.02)
+        return o
+
     def _write_in_thread(self, o, data):
         res = {}
+
         def run():
             t0 = time.monotonic()
             try:
@@ -413,7 +431,7 @@ git commit -m "fix(hub): power-check counts boots by boot ID and last entry, rea
 
     def test_stalled_reader_raises_output_stalled_after_20s(self):          # W-27 D2
         self.assertEqual(C.OUTPUT_STALL_S, 20)
-        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, stop_read_after_s=0), mode="wallclock")
+        o = self._slow_fake(stop_read_after_s=0)
         th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * 65536)
         th.join(40)
         self.assertIn("exc", res, "write_au still blocked after 40 s")
@@ -423,14 +441,15 @@ git commit -m "fix(hub): power-check counts boots by boot ID and last entry, rea
         self.assertLessEqual(res["t"], 23.0)
 
     def test_slow_reader_is_not_a_stall(self):                                # W-27 D2: progress restarts the clock
-        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, read_chunk=4096, read_every_s=2), mode="wallclock")
+        o = self._slow_fake(read_chunk=4096, read_every_s=2)
         th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * (64 * 1024))   # ~32 s at 2 KiB/s
         th.join(60)
         self.assertNotIn("exc", res, res.get("exc"))
+        self.assertIn("ok", res, "write_au still blocked after 60 s")
         self.assertGreater(res["ok"], 25.0)
 
     def test_reader_exit_during_wait_is_ffmpeg_exited_not_stall(self):       # Review Focus 2
-        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, stop_read_after_s=0, exit_after_s=3), mode="wallclock")
+        o = self._slow_fake(stop_read_after_s=0, exit_after_s=3)
         th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * 65536)
         th.join(15)
         self.assertIn("exc", res)
@@ -441,8 +460,8 @@ git commit -m "fix(hub): power-check counts boots by boot ID and last entry, rea
 
 - [ ] **Step 3: Run them and see them fail**
 
-Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_output.py' -v 2>&1 | tail -n 8`
-Expected: the stalled test FAILs with `AttributeError ... OUTPUT_STALL_S` (then, once constants exist, "still blocked after 40 s"); the other two pass or fail on the missing `OutputStalled` name.
+Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_output.py' -v 2>&1 | grep -E '\.\.\. |Error:|^(OK|FAILED)'`
+Expected (plan rev 2, N4; the evidence run is in this revision's report): `test_stalled_reader_raises_output_stalled_after_20s ... ERROR` with `AttributeError: module 'ezviz_source.constants' has no attribute 'OUTPUT_STALL_S'`. The other two PASS before the implementation, by design: the old blocking write also finishes for a slow reader (about 32 s) and also raises `FfmpegExited` when the reader exits. They guard the implementation against two wrong designs, and their red runs are Step 6's mutants 2 and 4. All the older `test_output` tests pass.
 
 - [ ] **Step 4: Implement**
 
@@ -460,16 +479,16 @@ Expected: the stalled test FAILs with `AttributeError ... OUTPUT_STALL_S` (then,
                 raise FfmpegExited("ffmpeg stdin closed") from e
             if n is None:                                      # O_NONBLOCK: the pipe is full (N2)
                 left = deadline - time.monotonic()
-                if left <= 0:
+                if left <= 0:                                  # D2 deadline
                     raise OutputStalled("no byte accepted for %d s" % OUTPUT_STALL_S)
-                self._poll.poll(left * 1000)                   # SIGTERM's Terminating still interrupts this (D17)
+                self._poll.poll(left * 1000)                   # a SIGTERM's Terminating still interrupts this (D17)
                 continue
             if not n:
                 raise FfmpegExited("ffmpeg stdin accepted no bytes")
             view = view[n:]
             deadline = time.monotonic() + OUTPUT_STALL_S       # progress restarts the clock (D2)
 ```
-The deadline uses `time.monotonic` directly, not the injected `now` (the publish clock), so the existing fake-clock tests are unaffected.
+The deadline uses `time.monotonic` directly, not the injected `now` (the publish clock), so the existing fake-clock tests are unaffected. The trailing comments `# D2 deadline`, `(N2)` and `progress restarts the clock (D2)` are the mutants' anchors (Global Constraints, S3): keep them on those lines.
 
 - [ ] **Step 5: Run them and see them pass**
 
@@ -478,9 +497,12 @@ Expected: `OK` (about 75 s).
 
 - [ ] **Step 6: Mutants (red, then `git checkout -- spike/ezviz/ezviz_source/`)**
 
-1. *No deadline:* `sed -i 's/^OUTPUT_STALL_S = 20 /OUTPUT_STALL_S = 10**9 /' spike/ezviz/ezviz_source/constants.py`. Expected: `test_stalled_reader...` FAIL ("still blocked after 40 s"; it also fails the `== 20` pin).
-2. *Per access unit, not per byte:* `sed -i '/progress restarts the clock (D2)/d' spike/ezviz/ezviz_source/output.py`. Expected: `test_slow_reader_is_not_a_stall` FAIL (`OutputStalled` at 20 s).
-3. *N2 trap:* `sed -i 's/            if n is None:  /            if n is None and False:  /' spike/ezviz/ezviz_source/output.py`. Expected: `test_stalled_reader...` FAIL (`FfmpegExited` "accepted no bytes" at once, `t` < 19.5).
+Each is applied in the S3 form (`<sed> && ! git diff --quiet -- spike/ezviz/ezviz_source/output.py || { echo "MUTANT NOT APPLIED"; exit 1; }`); each changes exactly one line. The expected reds below are the ones measured in this revision's evidence run.
+
+1. *No deadline* (plan rev 2, B2: the check disabled, so `poll()` gets a negative timeout and blocks, never a huge `OUTPUT_STALL_S` that `poll()` rejects with `OverflowError`): `sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' spike/ezviz/ezviz_source/output.py`. Expected: `test_stalled_reader...` FAIL `write_au still blocked after 40 s`; `test_reader_exit...` still ok (an exit still wakes `poll()`).
+2. *Per access unit, not per byte:* `sed -i '/progress restarts the clock (D2)/d' spike/ezviz/ezviz_source/output.py`. Expected: `test_slow_reader_is_not_a_stall` FAIL (`OutputStalled` after about 20 s, not `ok` after more than 25 s).
+3. *N2 trap:* `sed -i '/(N2)$/s/if n is None:/if n is None and False:/' spike/ezviz/ezviz_source/output.py`. Expected: `test_stalled_reader...` FAIL (`FfmpegExited('ffmpeg stdin accepted no bytes') is not an instance of OutputStalled`) and `test_slow_reader...` FAIL (the same exception after 0.00006 s).
+4. *An exit read as a stall* (Review Focus 2; plan rev 2, N4): `sed -i 's/raise FfmpegExited("ffmpeg stdin closed") from e/raise OutputStalled("ffmpeg stdin closed") from e/' spike/ezviz/ezviz_source/output.py`. Expected: `test_reader_exit_during_wait_is_ffmpeg_exited_not_stall` FAIL (`OutputStalled is not FfmpegExited`).
 
 - [ ] **Step 7: Commit**
 
@@ -499,8 +521,8 @@ git commit -m "feat(ezviz): a 20 s no-progress deadline on the write into ffmpeg
 - Create: `tests/ezviz/test_helper_w27.py`
 
 **Interfaces:**
-- Consumes: `output.OutputStalled` (Task 4); fakeffmpeg knobs `pipe_sz`, `stop_read_after_s`, `stopped` (Task 4).
-- Produces: `Helper.why: tuple | None` — `(ev, why)` set by a watchdog; `end()` adds `"why": why` to the end record and prints `ezviz-source <name>: <ev> <why>` **only when the final `ev` equals the watchdog's `ev`** (a SIGTERM that turns the end into `stop` drops it). Task 6 sets `("session_end", "no_video")` the same way.
+- Consumes: `output.OutputStalled` (Task 4); fakeffmpeg knobs `stop_read_after_s`, `stopped` (Task 4; no `pipe_sz` at helper level, plan rev 2 B1); the existing test hook `stall_close` (`signals.hook`, `main.py` `_close()`: a 60 s sleep before the camera close).
+- Produces: `Helper.why: tuple | None` — `(ev, why)` set by a watchdog; `Helper._why(ev) -> str | None` — the watchdog's `why` only when `ev` is the watchdog's `ev`; `end()` adds `"why": why` to the end record and prints `ezviz-source <name>: <ev> <why>` **only when the final `ev` equals the watchdog's `ev`** (a SIGTERM that turns the end into `stop` drops it). Task 6 sets `("session_end", "no_video")` the same way.
 
 - [ ] **Step 1: The frozen pre-change policy (SF2a)**
 
@@ -533,6 +555,13 @@ def later_session(t):
     return [rec(t, "attempt"), rec(t + 2, "login_ok"), rec(t + 9, "published"), rec(t + 100, "stop", 91.0)]
 
 
+def wchan(pid):
+    try:
+        return Path(f"/proc/{pid}/wchan").read_text()
+    except OSError:
+        return ""
+
+
 class FrozenFixture(unittest.TestCase):
     def test_frozen_copy_is_d495a0c(self):
         self.assertEqual(hashlib.sha256((FROZEN / "policy.py").read_bytes()).hexdigest(),
@@ -544,7 +573,7 @@ class FrozenFixture(unittest.TestCase):
 class HelperW27(HelperCase):
     def test_output_stall_ends_the_session(self):                             # §5 tests 1 and 5
         stopped = self.tmp / "ff.stopped"
-        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"pipe_sz": 4096, "stop_read_after_s": 3, "stopped": stopped})
+        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"stop_read_after_s": 3, "stopped": stopped})   # rev 2, B1
         h.wait_ev("login_ok", 30)
         ff = h.ffmpeg_pid()
         h.wait_exit(45)
@@ -568,23 +597,47 @@ class HelperW27(HelperCase):
         nxt.wait_ev("attempt", 15)                                            # admitted: the session lock was free
         self.assertNotIn("busy", nxt.stderr)
 
-    def test_sigterm_during_a_stall_is_stop_without_why(self):               # Review Focus 1
-        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"pipe_sz": 4096, "stop_read_after_s": 7})
+    def test_sigterm_during_a_stall_is_stop_without_why(self):               # Review Focus 1: SIGTERM in poll()
+        stopped = self.tmp / "ff.stopped"
+        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"stop_read_after_s": 7, "stopped": stopped})
         h.wait_ev("published", 30)
-        time.sleep(8)                                                         # now blocked in poll(), < 20 s
+        h._until(stopped.exists, 30, "the fake ffmpeg stopped reading")
+        time.sleep(5)                                    # the 64 KiB pipe is full after ~1.5 s; the stall is ~20 s away
         h.term()
         h.wait_exit(10)
         self.assertLess(h.elapsed, 5.0)
         end = h.new()[-1]
         self.assertEqual(end["ev"], "stop", h.new())
         self.assertNotIn("why", end)
+        self.assertIn("ezviz-source cam1: stop\n", h.stderr)
+
+    def test_sigterm_after_the_stall_is_classified_is_stop_without_why(self):   # plan rev 2, S1
+        # The SIGTERM lands AFTER run() classified the stall (self.why is set) and before the record: in finish()'s
+        # _close(), held there by the stall_close hook (a 60 s sleep; wchan hrtimer_nanosleep, measured on this laptop).
+        stopped = self.tmp / "ff.stopped"
+        h = Helper(self.tmp, "cam1", [], hooks="stall_close", ffmpeg_knobs={"stop_read_after_s": 7, "stopped": stopped})
+        h.wait_ev("published", 30)
+        h._until(stopped.exists, 30, "the fake ffmpeg stopped reading")
+        t_stop = float(stopped.read_text())
+        time.sleep(max(0.0, t_stop + 19 - time.time()))                      # until then the helper is in poll()
+        h._until(lambda: wchan(h.proc.pid) == "hrtimer_nanosleep", 15, "the helper in the stall_close sleep")
+        self.assertEqual([r["ev"] for r in h.new()][-1], "published")         # no end record yet
+        h.term()
+        h.wait_exit(10)
+        self.assertLess(h.elapsed, 5.0)
+        self.assertEqual(h.rc, 0, h.stderr)
+        end = h.new()[-1]
+        self.assertEqual(end["ev"], "stop", h.new())
+        self.assertNotIn("why", end)
+        self.assertIn("ezviz-source cam1: stop\n", h.stderr)
+        self.assertNotIn("stall", h.stderr)
 ```
-`fixtures.alive(pid) -> bool` is `test_output.alive` (`test_output.py:16-22`, a zombie counts as gone) moved into `fixtures.py`; `test_output.py` imports it from there. `stop_read_after_s: 7` in the SIGTERM test puts the block after `published` (first IDR + 5 s), so the end is P3's `stop`.
+`fixtures.alive(pid) -> bool` is `test_output.alive` (`test_output.py:16-22`, a zombie counts as gone) moved into `fixtures.py`; `test_output.py` imports it from there. `stop_read_after_s: 7` in the SIGTERM tests puts the block after `published` (first IDR + 5 s), so the end is P3's `stop`. `h._until(pred, timeout, what)` is the existing `Helper` wait (`fixtures.py`); `h.proc` is the helper's `Popen`. The stall in `test_output_stall_ends_the_session` (stop after 3 s) lands in P2, which is fine: D4 counts it as one row step and the next helper is still admitted after `shift_ledger`.
 
 - [ ] **Step 3: Run and see them fail**
 
 Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock "$PY" -m unittest discover -s tests/ezviz -p 'test_helper_w27.py' -v 2>&1 | tail -n 15`
-Expected: `test_frozen_copy_is_d495a0c` ok; `test_output_stall_ends_the_session` FAIL: `("output_end", None) != ("output_end", "stall")` (Task 4's `OutputStalled` reaches the old `FfmpegExited` branch: `output_end` after the 1 s grace, no `why`); the SIGTERM test passes already or fails on `why` — either is fine, it pins behaviour.
+Expected: `test_frozen_copy_is_d495a0c` ok; `test_output_stall_ends_the_session` FAIL: `("output_end", None) != ("output_end", "stall")` (Task 4's `OutputStalled` reaches the old `FfmpegExited` branch: `output_end` after the 1 s grace, no `why`). Both SIGTERM tests pass already (nothing writes a `why` yet); their red runs are mutant 3.
 
 - [ ] **Step 4: Implement in `main.py`**
 
@@ -595,7 +648,13 @@ Expected: `test_frozen_copy_is_d495a0c` ok; `test_output_stall_ends_the_session`
             self.why = ("output_end", "stall")
             return "output_end", C.EXIT_TEMP                 # W-27 D2 stall
 ```
-- `end()`: inside the critical section the record is built as `r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}`, plus `r["why"] = self.why[1]` when `self.why is not None and self.why[0] == ev`; after the section, `gate.say(self.name, f"{ev} {self.why[1]}" if <same condition> else ev)`.
+- A method (its one condition is mutant 3's anchor):
+```python
+    def _why(self, ev: str):
+        """W-27 D5: the watchdog's why, only on the end it chose (a SIGTERM's stop carries none)."""
+        return self.why[1] if self.why is not None and self.why[0] == ev else None
+```
+- `end()`: inside the critical section the record is built as `r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}`, plus `r["why"] = self._why(ev)` when that is not `None`; after the section, `gate.say(self.name, f"{ev} {self._why(ev)}" if self._why(ev) else ev)` (that exact line is Task 7's mutant anchor).
 
 - [ ] **Step 5: Run and see them pass; the older helper tests still pass**
 
@@ -604,10 +663,12 @@ Expected: `OK`.
 
 - [ ] **Step 6: Mutants (red, then `git checkout -- spike/ezviz/ezviz_source/`)**
 
-1. *A new class instead of `why` (spec §5 test 5's mutant):* `sed -i 's/return "output_end", C.EXIT_TEMP                 # W-27 D2 stall/return "output_stall", C.EXIT_TEMP                 # W-27 D2 stall/' spike/ezviz/ezviz_source/main.py`. Expected: `test_output_stall_ends_the_session` FAIL at its FIRST assertion: "the d495a0c policy cannot read this ledger: TypeError".
-2. *No `why`:* `sed -i 's/            self.why = ("output_end", "stall")/            pass/' spike/ezviz/ezviz_source/main.py`. Expected: FAIL `("output_end", None) != ("output_end", "stall")`.
-3. *`why` kept on a SIGTERM end:* drop the `self.why[0] == ev` condition in `end()` (both places). Expected: `test_sigterm_during_a_stall_is_stop_without_why` FAIL (`why` in the `stop` record).
-4. *Deadline gone* (Task 4 mutant 1) also turns `test_output_stall_ends_the_session` red: "helper still running after 45s".
+Each in the S3 form on `spike/ezviz/ezviz_source/main.py` (or `output.py` for 4); each `sed` was run on this plan's implementation text and changes exactly one line, which still parses (plan rev 2, B3/S3).
+
+1. *A new class instead of `why` (spec §5 test 5's mutant):* `sed -i '/# W-27 D2 stall$/s/"output_end"/"output_stall"/' spike/ezviz/ezviz_source/main.py`. Expected: `test_output_stall_ends_the_session` FAIL at its FIRST assertion: "the d495a0c policy cannot read this ledger: TypeError".
+2. *No `why`:* `sed -i 's/self.why = ("output_end", "stall")/pass/' spike/ezviz/ezviz_source/main.py`. Expected: FAIL `("output_end", None) != ("output_end", "stall")`.
+3. *`why` kept on a SIGTERM end:* `sed -i 's/ and self.why\[0\] == ev else None/ else None/' spike/ezviz/ezviz_source/main.py`. Expected: `test_sigterm_after_the_stall_is_classified_is_stop_without_why` FAIL (`why` in the `stop` record) (plan rev 2, S1: in rev 1 only the poll-time SIGTERM test existed, and there `self.why` is still `None`, so this mutant survived). `test_sigterm_during_a_stall...` stays ok, as it should.
+4. *Deadline gone* (Task 4 mutant 1, `sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' spike/ezviz/ezviz_source/output.py`) also turns `test_output_stall_ends_the_session` red: `helper still running after 45s`, not an `OverflowError` end (plan rev 2, B2). `test_sigterm_after_the_stall_is_classified...` fails too (`no the helper in the stall_close sleep within 15s`), since no stall is ever classified.
 
 - [ ] **Step 7: Commit**
 
@@ -679,9 +740,11 @@ Run: the Step 3 command. Expected: both ok.
 
 - [ ] **Step 6: Mutants (red, then `git checkout -- spike/ezviz/ezviz_source/`)**
 
-1. *No input watchdog:* `sed -i 's/^NO_VIDEO_S = 20 /NO_VIDEO_S = 10**9 /' spike/ezviz/ezviz_source/constants.py`. Expected: `test_no_video...` FAIL (no `session_end` within 40 s).
+Each in the S3 form; each `sed` changes exactly one line (run on this plan's implementation text, plan rev 2).
+
+1. *No input watchdog:* `sed -i '/# W-27 D3$/s/if self.phase == "P3" and/if False and/' spike/ezviz/ezviz_source/main.py` (the logic, not the constant: rev 1's `NO_VIDEO_S = 10**9` also worked, since that value is only compared, but the address form matches the other mutants). Expected: `test_no_video...` FAIL (no `session_end` within 40 s).
 2. *Per-AU output deadline* (Task 4 mutant 2, `sed -i '/progress restarts the clock (D2)/d' spike/ezviz/ezviz_source/output.py`). Expected: `test_slow_consumer...` FAIL (`output_end` after ~20 s).
-3. *Watchdog without its `why`:* `sed -i 's/            self.why = ("session_end", "no_video")/            pass/' spike/ezviz/ezviz_source/main.py`. Expected: `test_no_video...` FAIL (`None != "no_video"`).
+3. *Watchdog without its `why`:* `sed -i 's/self.why = ("session_end", "no_video")/pass/' spike/ezviz/ezviz_source/main.py`. Expected: `test_no_video...` FAIL (`None != "no_video"`).
 
 - [ ] **Step 7: Commit**
 
@@ -737,7 +800,7 @@ Expected: all three red. Measured on ff019e1 with these exact records: unmutated
 - [ ] **Step 3: Extend the canary test** (`test_no_marker_leaks_anywhere`): two more runs before the loop, keyed by `(ev, why)`; the loop compares `(ends[-1], last.get("why"))` and additionally asserts the run's stderr has exactly the fixed-form line:
 
 ```python
-        h = Helper(self.tmp / "stall", "cam1", [], ffmpeg_knobs={"pipe_sz": 4096, "stop_read_after_s": 3})
+        h = Helper(self.tmp / "stall", "cam1", [], ffmpeg_knobs={"stop_read_after_s": 3})    # rev 2, B1: default pipe
         h.wait_ev("login_ok", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(45)
@@ -755,7 +818,7 @@ The older runs' keys become `(class, None)`. Inside the loop: `self.assertEqual(
 Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock "$PY" -m unittest discover -s tests/ezviz -p 'test_helper_s1.py' -k marker -v 2>&1 | tail -n 3`
 Expected: `OK` (about 80 s).
 
-- [ ] **Step 5: Mutant** — *the host in the stall line:* in `main.py` `end()`, change the say text to `f"{ev} {self.why[1]} {self.cam.host}"`. Expected: FAIL `('output_end','stall'): 127.0.0.1 in stderr`. `git checkout -- spike/ezviz/ezviz_source/main.py`.
+- [ ] **Step 5: Mutant** — *the host in the stall line* (S3 form): `sed -i 's/f"{ev} {self._why(ev)}" if self._why(ev) else ev)/f"{ev} {self._why(ev)} {self.cam.host}" if self._why(ev) else ev)/' spike/ezviz/ezviz_source/main.py` (one line changed, still parses; run on Task 5's implementation text). Expected: FAIL `('output_end', 'stall'): 127.0.0.1 in stderr`. `git checkout -- spike/ezviz/ezviz_source/main.py`.
 
 - [ ] **Step 6: Commit**
 
@@ -788,7 +851,9 @@ check "a non-string why counts as the plain class, no crash (Review Focus 5)" "0
 
 - [ ] **Step 4: Run** — `bash tests/hub/ezviz-ledger.test.sh | tail -n 1`. Expected: all ok.
 
-- [ ] **Step 5: Mutant** — *`why` dropped:* `git show origin/main:tests/hub/ezviz-ledger.sh > tests/hub/ezviz-ledger.sh`; Expected: `w1` FAIL. `git checkout -- tests/hub/ezviz-ledger.sh`.
+- [ ] **Step 5: Mutants** (S3 form on `tests/hub/ezviz-ledger.sh`; `git checkout -- tests/hub/ezviz-ledger.sh` after each)
+1. *`why` dropped:* `git show origin/main:tests/hub/ezviz-ledger.sh > tests/hub/ezviz-ledger.sh`. Expected: `w1` FAIL.
+2. *Any truthy `why` taken as text* (plan rev 2, N3; Review Focus 5): `sed -i 's/if isinstance(r.get("why"), str) else/if r.get("why") else/' tests/hub/ezviz-ledger.sh`. Expected: `w2` FAIL (`str + int` raises `TypeError` in the laptop-side Python; exit not 0, no `ends=session_end:1`); `w1` ok.
 
 - [ ] **Step 6: Commit**
 
@@ -814,15 +879,19 @@ brecv() { curl -s --noproxy '*' -m 5 "http://127.0.0.1:$(cat "$1/pa")/api/stream
 iot() { logs "$1" | grep -c 'i/o timeout'; }
 iot_seen() { [ "$(iot "$1")" -ge 1 ]; }
 wchan() { cat "/proc/$1/wchan" 2>/dev/null; echo; }
+# plan rev 2, S2: a helper that waits on a full pipe shows poll_schedule_timeout* (the fix's poll(), and the 12m
+# mutant's poll() without a deadline) or anon_pipe_write/pipe_write (the pre-W-27 blocking write) -- measured on this
+# laptop (Linux 7.0, Python 3.12.3): poll() -> poll_schedule_timeout.constprop.0, write() -> anon_pipe_write.
+blocked() { case "$(wchan "$1")" in poll_schedule_timeout*|anon_pipe_write|pipe_write) return 0;; *) return 1;; esac; }
 ```
 
-- [ ] **Step 2: `mkenv` mutation `no_stall_deadline`** (12m only): a private package copy with one changed line, run by a private `opt/ezviz-py/bin/python3.12` instead of the venv symlink:
+- [ ] **Step 2: `mkenv` mutation `no_stall_deadline`** (12m only): a private package copy with one changed line (plan rev 2, B2: the deadline CHECK disabled, so the helper waits in `poll()` forever as the hub's helper waited in its write; rev 1's `OUTPUT_STALL_S = 10**9` made `poll()` raise `OverflowError`, the helper ended with an exception class and the wedge was never reproduced), run by a private `opt/ezviz-py/bin/python3.12` instead of the venv symlink:
 
 ```bash
   if [ "$mut" = no_stall_deadline ]; then
     rm -f "$s/opt/ezviz-py"; mkdir -p "$s/opt/ezviz-py/bin" "$E/pkg"
     cp -r spike/ezviz/ezviz_source "$E/pkg/"
-    sed -i 's/^OUTPUT_STALL_S = 20 /OUTPUT_STALL_S = 10**9 /' "$E/pkg/ezviz_source/constants.py"
+    sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' "$E/pkg/ezviz_source/output.py"
     cat > "$s/opt/ezviz-py/bin/python3.12" <<EOF
 #!/bin/sh
 # 12m only: the venv's python with the private (mutated) package first on sys.path; any other call is the venv's
@@ -831,8 +900,8 @@ shift 4
 exec "$VENV/bin/python3.12" -I -B -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("ezviz_source.main", run_name="__main__", alter_sys=True)' "$E/pkg" "\$@"
 EOF
     chmod 755 "$s/opt/ezviz-py/bin/python3.12"
-    check "$1: private helper package = the real one with only OUTPUT_STALL_S changed (12m)" "2 1" \
-      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> OUTPUT_STALL_S = 10\*\*9 ')"
+    check "$1: private helper package = the real one with only the D2 deadline check disabled (12m)" "2 1" \
+      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$')"
   fi
 ```
 (`-I` keeps the venv's `.pth`, so the real package is on `sys.path` too; the inserted path comes first and wins.)
@@ -841,8 +910,14 @@ EOF
 
 ```bash
 # ---------------------------------------------------------------- 12 / 12m: W-27 test 7 / mutant 7m, the hub wedge
+# Waits (plan rev 2, S2), derived: after SIGCONT, ffmpeg refills the TCP buffers go2rtc no longer reads (FILL, checked
+# <= FILL_MAX below), then the helper's pipe fills, then 20 s to the stall, then the ladder's 60 s rung, then go2rtc's
+# re-dial (every 10 s, every 60 s once its retry count is >= 20: <= 70 s), then login + first IDR + 5 s (~10 s):
+# 60 + 20 + 60 + 70 + 10 = 220 s, so RECOVER_S = 240. 12m watches the same 240 s, so "no recovery" is judged over a
+# window in which the fixed helper does recover.
+FILL_MAX=60; RECOVER_S=240
 scen_12() {
-  local id=$1 mut=$2 E=$T/$1 L pg hp fp ts tc n0 n1 l0 l1 nstop iotn why pub evs2 b1 b2 info pred wc fill
+  local id=$1 mut=$2 E=$T/$1 L pg hp fp ts tc tst n0 n1 l0 l1 nstop iotn why pub evs2 b1 b2 info pred wc fill
   mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1
   pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
   wait_until 60 has_ev "$E" cam1 published; wait_until 10 listed "$E" cam1; sleep 2
@@ -852,27 +927,28 @@ scen_12() {
   wait_until 20 iot_seen "$E"; iotn=$(iot "$E")
   check "$id: precondition: go2rtc logged the producer i/o timeout for cam1 (its 15 s passive read deadline) [lines=$iotn]" 1 "$([ "$iotn" -ge 1 ] && echo 1 || echo 0)"
   check "$id: no output_end while ffmpeg was stopped (no premature stall, N7) [output_end since SIGSTOP=$nstop]" 0 "$nstop"
-  wait_until 30 sh -c '[ "$(cat /proc/'"$hp"'/wchan 2>/dev/null)" = anon_pipe_write ] || [ "$(cat /proc/'"$hp"'/wchan 2>/dev/null)" = pipe_write ] || [ ! -d /proc/'"$hp"' ]'
-  fill=$(sub "$(now)" "$tc")
   if [ "$mut" = none ]; then
-    wait_until 240 has_ev "$E" cam1 published "$tc"
+    wait_until "$RECOVER_S" has_ev "$E" cam1 published "$tc"
     sleep 2; b1=$(brecv "$E" cam1); sleep 5; b2=$(brecv "$E" cam1)
     why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts"); l1=$(st "$E" cam1 logins_ok); n1=$(logs "$E" | wc -l)
-    pub=$(sub "$(lq first "$L" published "$tc")" "$ts")
-    info="why=$why ledger since SIGSTOP: $evs2; logins $l0 -> $l1; bytes_recv $b1 -> $b2; published +$pub s after SIGSTOP; helper blocked +$fill s after SIGCONT"
+    tst=$(lq first "$L" output_end "$ts"); pub=$(sub "$(lq first "$L" published "$tc")" "$ts")
+    fill=$(sub "$(sub "${tst:-0}" 20)" "$tc")      # the last byte into the pipe = the stall record - OUTPUT_STALL_S
+    info="why=$why ledger since SIGSTOP: $evs2; logins $l0 -> $l1; bytes_recv $b1 -> $b2; published +$pub s after SIGSTOP; buffers+pipe full +$fill s after SIGCONT"
+    check "12: the clip refills go2rtc's unread buffers within FILL_MAX=$FILL_MAX s of SIGCONT, as RECOVER_S assumes (S2) [fill=$fill s]" 1 "$([ -n "$tst" ] && le "$fill" "$FILL_MAX")"
     pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
     check "12 (W-27 test 7): the stall ends output_end why=stall, then exactly one more login and a new published, bytes flow again [$info]" 1 "$pred"
     check "12: at most one new go2rtc log line at its default level [$((n1 - n0)): $(logs "$E" | tail -n +$((n0 + 1)) | cut -c1-160 | tr '\n' '|')]" 1 "$([ $((n1 - n0)) -le 1 ] && echo 1 || echo 0)"
     echo "evidence - 12: $info"
   else
-    sleep 180
+    sleep "$RECOVER_S"
     b1=$(brecv "$E" cam1); sleep 10; b2=$(brecv "$E" cam1); wc=$(wchan "$hp")
     why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts"); l1=$(st "$E" cam1 logins_ok)
     info="why=$why ledger since SIGSTOP: '${evs2}'; logins $l0 -> $l1; bytes_recv $b1 -> $b2; helper wchan=$wc"
     pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
     check "12m (W-27 mutant 7m): check 12's verdict is FAIL without the D2 deadline [$info]" 0 "$pred"
-    check "12m: the hub wedge on the laptop: helper in a pipe write, bytes_recv frozen, ledger silent for 180 s" "1 1 1" \
-      "$(case "$wc" in anon_pipe_write|pipe_write) echo 1;; *) echo 0;; esac) $([ "$b1" = "$b2" ] && echo 1 || echo 0) $([ -z "$evs2" ] && echo 1 || echo 0)"
+    check "12m: the hub wedge on the laptop: helper blocked on its full pipe (poll or pipe write), bytes_recv frozen, ledger silent for $RECOVER_S s" "1 1 1" \
+      "$(blocked "$hp" && echo 1 || echo 0) $([ "$b1" = "$b2" ] && echo 1 || echo 0) $([ -z "$evs2" ] && echo 1 || echo 0)"
+    echo "evidence - 12m: $info"
   fi
   local left lf; left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
   check "$id: teardown, groups empty" "0 0" "$left $lf"
@@ -880,12 +956,13 @@ scen_12() {
 ```
 `has_ev` already takes a SINCE argument (`has_ev E CAM EV SINCE`).
 
-- [ ] **Step 4: Run section and count.** Start `scen_12 12 none > "$T/out.12" 2>&1 & P12=$!` and `scen_12 12m no_stall_deadline > "$T/out.12m" 2>&1 & P12M=$!` beside the others, add both to the `wait` and to the `for s in ...` output loop, and set `EXPECTED=67` with the comment extended: `12 7 (mkenv 2, precondition, no-early, recovery, log volume, teardown), 12m 8 (mkenv 2, package diff, precondition, no-early, verdict, wedge, teardown)`.
+- [ ] **Step 4: Run section and count.** Start `scen_12 12 none > "$T/out.12" 2>&1 & P12=$!` and `scen_12 12m no_stall_deadline > "$T/out.12m" 2>&1 & P12M=$!` beside the others, add both to the `wait` and to the `for s in ...` output loop, and set `EXPECTED=68` with the comment extended: `12 8 (mkenv 2, precondition, no-early, fill, recovery, log volume, teardown), 12m 8 (mkenv 2, package diff, precondition, no-early, verdict, wedge, teardown)` (plan rev 2, S2: rev 1 had 67, without the fill check).
 
-- [ ] **Step 5: Run it** (heavy: snap file, go2rtc, ~6 min)
+- [ ] **Step 5: Run it** (heavy: snap file, go2rtc, ~7 min: 12m alone is about 60 + 16 + 240 + 10 s, in parallel with the others)
 
 Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/serve-ezviz.test.sh 2>&1 | tee /tmp/claude-1000/w27-serve.log | grep -E '^(ok|FAIL) +- 12|evidence - 12|serve-ezviz.test:'`
-Expected: every `12` and `12m` check `ok`; `serve-ezviz.test: all ok`; the evidence line shows `published` within 240 s of SIGSTOP, `logins l0 -> l0+1`. **If the log-volume check fails** because go2rtc or the re-arm logs a line this plan did not foresee: STOP and report the lines; do not loosen the check.
+Expected: every `12` and `12m` check `ok`; `serve-ezviz.test: all ok`; the evidence line shows `published` within 240 s of SIGCONT, `logins l0 -> l0+1`, and the measured `fill`. **If the log-volume check fails** because go2rtc or the re-arm logs a line this plan did not foresee: STOP and report the lines; do not loosen the check.
+**The fill rule (plan rev 2, S2; spec §5 test 7: "the plan measures it and picks a noisier clip if `testsrc2` is too compressible").** The fill check is the measurement. Estimate before the run: `make_es`'s 1080p25 `testsrc2` clip measured 2,709,747 bytes per 4 s, about 5.4 Mbit/s (675 KB/s); go2rtc's receive buffer only grows while it reads (this laptop: `tcp_rmem` max 32 MB, `tcp_wmem` max 4 MB, but the buffer reached during a few seconds of streaming is far below that), so a fill of seconds to a few tens of seconds is expected. If the check fails (fill > 60 s): STOP, report the number, and switch the clip to a noisier one in `serve-ezviz.test.sh` only (`make_es` with `-vf noise=alls=40:allf=t` measured about 153 Mbit/s), then re-run; do not raise `FILL_MAX` or `RECOVER_S` without re-deriving them in the comment above `scen_12`.
 The 12m checks are this task's mutant run: they are the spec's mutant 7m, applied inside the test (the D2 deadline removed in a private copy), and their `ok` means check 12's verdict is FAIL under the mutant and the hub wedge was reproduced.
 
 - [ ] **Step 6: Commit**
@@ -922,3 +999,4 @@ Expected: every `*.test.sh` all ok (`serve-ezviz.test.sh` included, with the sna
 
 - Spec coverage: D1 (nothing to build), D2 Task 4, D3 Task 6, D4 Tasks 5-7, D5 Tasks 5, 7, D6 Task 4, D7 Tasks 5-7 (lines asserted), D8 Task 8, D9 Task 2, D10 Task 3, D11 Task 1, D12 every task's mutant step. §5 tests 1-11 → Tasks 5, 6, 6, 7, 5, 7, 9, 8, 2, 3, 1.
 - One spec wording point, not a design change: §5 test 4 names its mutant "`why` read as a separate class in `_effect`". In `_effect` that mutant would be equivalent (any non-stop P3 end is a rung, any P2 end a rung), so it would survive; the plan applies the same reading in `_split`, where a class is read and where the mutant bites (Task 7 Step 2).
+- Plan rev 2 (review A3 of 842eabf): every rev 2 change is marked "(plan rev 2, …)" in place. Measured for this revision: the `F_SETPIPE_SZ` race (B1) and its fix, `poll()`'s timeout limits (B2), every `sed` mutant's applied diff (B3/S3), the wchan names (S2), on the laptop; the measured runs are in the item's report for this revision.
