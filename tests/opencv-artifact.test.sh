@@ -34,6 +34,8 @@ fresh() { n=$((n+1)); R="$T/r$n"; mkroot "$R"; SP="$R/$SPREL"; stubdefault; }
 
 fresh; run "$R"; check "clean: exit" 0 $rc
 case $out in *'opencv-artifact: PASS'*) check "clean: PASS line" y y ;; *) check "clean: PASS line" y n; echo "$out" ;; esac
+case $out in *'ok   - needed in contrib libs (2)'*) check "clean: NEEDED count" y y ;; *) check "clean: NEEDED count" y n; echo "$out" ;; esac
+case $out in *$'\n       needed libavcodec-76c43bf0.so.59.37.100'*) check "clean: needed name listed" y y ;; *) check "clean: needed name listed" y n; echo "$out" ;; esac
 fresh; mkdir "$SP/opencv_python_headless.libs"; run "$R"; check "headless-libs: exit" 1 $rc
 case $out in *'FAIL - no headless path'*) check "headless-libs: FAIL line" y y ;; *) check "headless-libs: FAIL line" y n; echo "$out" ;; esac
 fresh; mkdir "$SP/opencv_python_headless-4.11.0.86.dist-info"; run "$R"; check "headless-dist-info: exit" 1 $rc
@@ -48,6 +50,8 @@ fresh; stubout "$GOOD_RPATH" "$NEEDED_C"; run "$R"; check "no-hashed-needed: exi
 fresh; STUB_RC=3; export STUB_RC; run "$R"; unset STUB_RC; check "readelf-fails: exit" 2 $rc
 mkdir "$T/empty"; run "$T/empty"; check "no-site-packages: exit" 2 $rc
 run; check "no-args: exit" 2 $rc
+fresh; printf 'garbage\n' > "$T/garbage.snap"; run "$T/garbage.snap"; check "bad-snap-file: exit" 2 $rc
+fresh; rm "$SP/cv2/cv2.abi3.so"; run "$R"; check "no-cv2-so: exit" 2 $rc
 if command -v mksquashfs >/dev/null 2>&1; then
   fresh; mksquashfs "$R" "$T/x.snap" -noappend -quiet >/dev/null 2>&1; run "$T/x.snap"; check "snap-file: exit" 0 $rc
 else echo "SKIP - snap-file: no mksquashfs"; fi

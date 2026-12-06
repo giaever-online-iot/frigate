@@ -66,7 +66,10 @@ else
   while IFS= read -r n; do
     [ -e "$SP/opencv_contrib_python.libs/$n" ] || missing="$missing $n"
   done <<< "$needed"
-  if [ -z "$missing" ]; then ok "needed in contrib libs"; else bad "needed in contrib libs" "not in opencv_contrib_python.libs:$missing"; fi
+  if [ -z "$missing" ]; then
+    ok "needed in contrib libs ($(printf '%s\n' "$needed" | wc -l))"
+    while IFS= read -r n; do echo "       needed $n"; done <<< "$needed"
+  else bad "needed in contrib libs" "not in opencv_contrib_python.libs:$missing"; fi
 fi
 
 if [ "$nfail" -eq 0 ]; then echo "opencv-artifact: PASS"; exit 0; fi
