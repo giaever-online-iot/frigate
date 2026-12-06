@@ -7,6 +7,9 @@
 **Revision 2** (2026-12-06): folds in the independent spec review (card A1, approve_with_changes,
 no blockers): F4 and F6 corrected; plan requirements P1-P3 added (§4a); nits taken or rejected with
 reasons (§4a). Each change is marked "(rev 2, ...)".
+**Revision 3** (2026-12-06): records the controller's rulings on where the proofs run (D12-D14,
+replacing D9) and the plan review's (card A2) effect on D7.3; S5 and S6 changed to match. Marked
+"(rev 3, ...)".
 
 ## 1. What is shipped today (measured, read-only)
 
@@ -147,23 +150,24 @@ a fileset rule. He confirmed it after learning the saving is about 12 KiB (D11).
      not `$ORIGIN/../opencv_contrib_python.libs`, or if a NEEDED hash-suffixed lib is not in that
      dir; exit 2 on unreadable input (fails closed, as tests/snap-census.sh). Run on the two
      rev-8 artifacts it must FAIL (headless present); on the new ones it must PASS.
-  3. Runtime import proof in the installed snap (python3.11 via `snap run --shell`): `import cv2`;
+  3. Runtime import proof *(rev 3: in an unsquashed copy of the built amd64 snap, run by the
+     snap's own python3.11 on the laptop, D12; it was "in the installed snap")*: `import cv2`;
      `cv2.__file__` under `$SNAP/usr/lib/python3.11/site-packages/cv2/`; `cv2.version.contrib` is
      True; `cv2.face` exists; `cv2.getBuildInformation()` prints; no mapped file in
      `/proc/self/maps` contains `opencv_python_headless`. Then a differential import of Frigate's
      43 cv2-importing modules, each in its own subprocess: the set that imports must equal the set
      on the pre-change artifact (some plugin modules need SDKs the snap lacks; the comparison, not
-     a fixed list, decides). The existing imports probe (spike/probes/probe_runtime.py:22,
-     tests/spike-smoke.sh:581) and the size floor (tests/spike-smoke.sh:250-258,
-     tests/lib/harness-arch.sh:11-12) still pass unchanged.
+     a fixed list, decides). *(rev 3, D12: also every mapped file whose path contains `opencv`
+     lies under `cv2/` or `opencv_contrib_python.libs/`, and `cv2.getBuildInformation()` shows the
+     contrib build.)* The size floor (tests/lib/harness-arch.sh:11-12) is checked by hand in S4;
+     the spike-smoke gate (imports probe at tests/spike-smoke.sh:581) is not part of W-28's proof
+     any more *(rev 3, D12)*: it covers confinement, which this change does not touch.
 - **D8 — Report the size honestly.** *Reason:* F2. The report gives, per arch, the apparent
   unpacked delta (expected −65,484,239 B amd64, −34,970,106 B arm64) and the `.snap` file sizes,
   and says the file-size change is about 12 KiB plus build-to-build noise. The size floors do not
   move.
-- **D9 — Where each proof runs.** amd64: the laptop gate VM (existing procedure), import proof and
-  the usual spike-smoke. arm64: the static and artifact checks need no arm64 host (readelf and
-  file layout are arch-neutral); the runtime import proof runs as an import-only step in the arm64
-  VM under the suites lock (minutes, not the battery). No hub step (brief).
+- **D9 — Where each proof runs.** *(rev 3: superseded by D12-D13; the original said amd64 in the
+  laptop gate VM with spike-smoke, arm64 import-only in the TCG VM.)* No hub step (brief).
 - **D10 — No upstream filing.** *Reason:* his W-10 answer, option 1.
 - **D11 — Do it although the size saving is about 12 KiB (the maintainer's answer to W-28 Q1,
   2026-12-06: «1. Yes, do it anyway (recommended)»).** Asked after F1/F2 showed the 65 MB was
@@ -178,6 +182,31 @@ a fileset rule. He confirmed it after learning the saving is about 12 KiB (D11).
   artifact check (D6, D7.2) guards that the contrib build, which face recognition needs (F6),
   stays the one loaded. The change may go out with the next snap change; it needs no release of
   its own.
+- **D12 — amd64 runtime proof on the laptop, from an unsquashed copy (controller ruling,
+  2026-12-06, rev 3).** The snap's own `usr/bin/python3.11` runs from an unsquashed copy of each
+  built amd64 snap (A = baseline, B = with the rule) in a scratch dir: no snapd, no sudo, no VM.
+  The environment is what the snap's command chain would set, as far as the proof needs it
+  (`SNAP`, the Python home, the library path with the snap's own `usr/lib`, mesa from the
+  `mesa-2604` content snap as frigate-run/validate-config do, and core26's libc, since the
+  laptop's glibc is older than core26's). The proof checks `cv2.__file__` under the tree, the
+  contrib build info, `cv2.face.createFacemarkLBF()` (Frigate's one contrib call, F6), every
+  mapped opencv `.so` under `opencv_contrib_python.libs/` (P3), none
+  headless, and that Frigate's cv2-importing modules import as on A. *Reason:* this laptop user
+  is not in the lxd group and the gate VM lives on another machine (docs/w23-findings.md:772).
+  Which `.so` files load is a fact about the files in the artifact, not about confinement, and
+  W-28 changes no confinement-relevant file; the existing gates cover confinement.
+- **D13 — arm64 proof is static (controller ruling, 2026-12-06, rev 3).** On the arm64 artifact B
+  only: the census (P2) plus `readelf -d` of `cv2/cv2.abi3.so`, its RPATH and every hash-suffixed
+  NEEDED resolved into `opencv_contrib_python.libs/` (the static form of P3, i.e. D7.2 on arm64).
+  No TCG VM. The arm64 runtime import proof rides on the next hub install of a snap that carries
+  this change, recorded as a follow-up on the card. *Reason:* the maintainer ruled on 2026-11-14
+  that the arm64 VM costs more laptop resources than he will spare; the loader graph is the same
+  file-level fact on both arches, and the amd64 runtime proof (D12) shows that graph loads.
+- **D14 — the maintainer's go to open the PR names the Store uploads (controller ruling, plan
+  review A2 SF4, rev 3).** Every PR build uploads both arches to the private channel
+  `latest/edge/PR<N>`; the plan expects two build pairs (four revisions), more if main must be
+  merged in or a fix is pushed. *Reason:* "the merge and any Store action are his" (card
+  constraints); the PR uploads are Store actions, so he approves them knowingly.
 
 ## 4a. Plan requirements from the review (rev 2)
 
@@ -213,7 +242,8 @@ Nits not taken (rev 2):
   not hold, so a static transitive resolver would need the core26 root as well and would mostly
   test the base. The transitive libs that matter (avformat → libssl/libcrypto 1.1, etc.) live in
   the untouched contrib dir and resolve through their own `$ORIGIN` RPATH; the runtime proof (D7.3
-  with P3) loads them for real on both arches (S5, S6).
+  with P3) loads them for real on amd64 (S5) *(rev 3: "on both arches (S5, S6)" before D13; on
+  arm64 only the direct NEEDED are checked statically, and the runtime load is the hub follow-up)*.
 - **Final-component glob (A1 §2, "not proven"): no spec change, recorded.** `…/opencv_python_headless-*.dist-info`
   is the first exclusion in this file whose glob is the last path component. S3 (the artifact
   check on the real build) and P2 catch it if craft-parts does not expand it; the plan names this
@@ -230,13 +260,14 @@ Nits not taken (rev 2):
   the new amd64 and arm64 builds of the branch.
 - S4. Agent: per arch, the apparent-size delta and the `.snap` sizes are reported (D8), and the
   size-floor check passes.
-- S5. Agent: amd64 installed snap: the D7.3 import proof passes (cv2 from the snap, contrib True,
-  `cv2.face` present, no headless mapping, at least one `opencv_contrib_python.libs/` file mapped
-  *(rev 2, P3)*), the differential import of Frigate's cv2 modules
-  equals the pre-change set, and the spike-smoke run has no new FAIL compared with the last
-  gated run.
-- S6. Agent: arm64 VM installed snap: the D7.3 import proof passes (import-only step), P3's
-  positive mapping included *(rev 2)*.
+- S5. Agent *(rev 3, D12)*: amd64, on the laptop, the snap's python3.11 from unsquashed copies of
+  A and B: on B the D7.3 proof passes (cv2.__file__ under B's tree, contrib True, contrib build
+  info, `cv2.face` present, every mapped opencv .so under `opencv_contrib_python.libs/` and at
+  least one, none headless) and the set of Frigate cv2 modules that import equals A's.
+- S6. Agent *(rev 3, D13)*: arm64 build B, static: `tests/opencv-artifact.sh` passes (RPATH and
+  every hash-suffixed NEEDED of cv2.abi3.so resolved in `opencv_contrib_python.libs/`), with the
+  readelf output and the resolution table recorded; the arm64 runtime import is a card follow-up
+  for the next hub install.
 - S7. Agent *(rev 2, P2)*: per arch, `tests/snap-census.sh` between a merge-base build and the
   branch build made the same way lists REMOVED = exactly the 20 (amd64) / 19 (arm64) headless
   files and ADDED = none.
@@ -244,6 +275,6 @@ Nits not taken (rev 2):
 ## 6. Left to the plan
 
 - How the two artifacts are built (CI remote-build for both arches vs a local amd64 build) and
-  which run is "the last gated run" for S5's comparison, and which merge-base build is P2's
-  baseline *(rev 2)*.
+  which merge-base build is P2's baseline *(rev 2)*. *(rev 3: S5 no longer compares with a gated
+  run, D12; the plan uses its baseline build A for both P2 and S5.)*
 - The exact comment text in snapcraft.yaml and the fixture layout for opencv-artifact.test.sh.
