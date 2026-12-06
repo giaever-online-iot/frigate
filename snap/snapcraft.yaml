@@ -1,6 +1,6 @@
 name: frigate
 title: Frigate NVR
-version: '0.17.2'
+version: '0.18.2'
 summary: Locally-processed AI NVR for IP cameras — no cloud, no subscription
 description: |
   Frigate is a complete, locally-processed network video recorder with
@@ -9,6 +9,9 @@ description: |
   AMD integrated GPU, and also supports the Coral USB Accelerator as an
   alternative detector, or plain CPU inference as a no-accelerator
   fallback.
+
+  On arm64 the snap is experimental: it runs with the CPU detector or a
+  Coral USB Accelerator, and OpenVINO is not available there.
 
   Under the hood the snap runs four cooperating services — go2rtc (camera
   stream restreaming), frigate (the NVR core and detection engine), nginx
@@ -68,14 +71,16 @@ plugs:
   # Task 5 finding: glibc sem_open(O_CREAT) mknods a RANDOM /dev/shm/sem.XXXXXX tempfile,
   # so the sem.snap.<name>.* AppArmor rule can never match (python multiprocessing SemLock
   # -> PermissionError). private:true gives the snap its own /dev/shm tmpfs — the canonical fix.
-  # SIZING NOTE: the private /dev/shm tmpfs uses the system default sizing (~50% RAM);
-  # flag for M3 frame-buffer capacity planning (see task-5-report.md Fix round 1).
+  # SIZING NOTE (F8): private:true bind-mounts the host's /dev/shm/snap.frigate/ directory, so
+  # its size is the host's /dev/shm tmpfs, not a per-snap allocation. Frigate caps its frame
+  # buffers explicitly via SHM_MAX_FRAMES (D13a).
   shm-private:
     interface: shared-memory
     private: true
 
 platforms:
   amd64:
+  arm64:
 
 apps:
   go2rtc:
@@ -101,7 +106,7 @@ apps:
     command: bin/mdns-probe
     plugs: [network, network-bind]
   ffprobe:
-    command: usr/lib/ffmpeg/7.0/bin/ffprobe
+    command: usr/lib/ffmpeg/8.0/bin/ffprobe
     plugs: [network]
   vaapi-probe:
     command: bin/vaapi-probe
@@ -110,6 +115,13 @@ apps:
   frigate:
     command: bin/frigate-run
     daemon: simple
+    # M9 D24: ExecStopPost= of THIS revision (stop/restart/refresh/revert/crash); leaves frigate.db
+    # without -wal/-shm so an older revision's restore cannot replay a stale WAL. No new plugs: it
+    # runs under this app's existing profile. Why: rehearsal 2026-11-13 phase C, a revert to 0.17.2
+    # (whose frozen frigate-run restore leaves -wal/-shm behind; 4,124,152 B -wal) gave "database disk
+    # image is malformed" 7 s after the restore. Bounded to 20 s + 3 s grace, inside snapd's 30 s
+    # default stop timeout (no stop-timeout set here); always exits 0.
+    post-stop-command: bin/frigate-db-quiesce
     # restart-condition: always (not on-failure) — the Web UI "Restart" button calls
     # frigate.util.services.restart_frigate(), which under upstream's s6 sigterms pid 1 (s6
     # restarts frigate on ANY exit). In the snap pid 1 is not s6-svscan, so it instead does
@@ -169,6 +181,17 @@ apps:
     timer: "00:00-24:00/6"
     plugs: [shm-private]
 
+  # --- ezviz-check, disk-guard (W-23) ----------------------------------------
+  # ezviz-check: on-demand CLI (hub tools); reads the helper's ledger/state only, so no plugs.
+  ezviz-check:
+    command: bin/ezviz-check
+  # disk-guard (D13): every 10 min ("00:00-24:00/144"); below the floor it runs
+  # `snapctl stop --disable frigate.frigate` and logs one line. No plugs needed.
+  disk-guard:
+    command: bin/disk-guard
+    daemon: oneshot
+    timer: "00:00-24:00/144"
+
 parts:
   python311:
     plugin: nil
@@ -206,7 +229,7 @@ parts:
     #   - distutils-precedence.pth .................. removes the shim activation (stdlib distutils stays)
     prime:
       - -usr/lib/python3.11/test
-      - -usr/lib/python3.11/config-3.11-x86_64-linux-gnu/libpython3.11.a
+      - -usr/lib/python3.11/config-3.11-*/libpython3.11.a
       - -usr/include
       - -usr/share/man                     # python3.11.1 man page (import-neutral)
       - -usr/lib/python3.11/site-packages/pip
@@ -239,9 +262,10 @@ parts:
         \) -exec rm -rf {} +
       fi
       # R4 (M8): Frigate loads the sqlite-vec extension from the HARDCODED path /usr/local/lib/vec0
-      # (frigate/db/sqlitevecq.py:11,26 — it does NOT import the pip package). The sqlite-vec==0.1.3
-      # wheel bundles the identical v0.1.3 vec0.so that upstream builds from source
-      # (docker/main/build_sqlite_vec.sh, SQLITE_VEC_VERSION=0.1.3). Copy it where Frigate expects it;
+      # (frigate/db/sqlitevecq.py:21,39 @ v0.18.2 — it does NOT import the pip package). The
+      # sqlite-vec==0.1.9 wheel bundles the vec0.so of the same sqlite-vec release, v0.1.9, that upstream
+      # builds from source (docker/main/build_sqlite_vec.sh:5 @ v0.18.2, SQLITE_VEC_VERSION="0.1.9";
+      # wheel vs source build, not byte-compared). Copy it where Frigate expects it;
       # the /usr/local/lib -> $SNAP/usr/local/lib layout makes that absolute path resolve under strict
       # confinement (Frigate is NOT patched — user ruling). Fail loud if the wheel layout changed.
       VEC0="$SP/sqlite_vec/vec0.so"
@@ -257,9 +281,21 @@ parts:
     build-packages: [wget]
     stage-packages: [libusb-1.0-0]
     override-build: |
-      wget -O "$CRAFT_PART_BUILD/libedgetpu.deb" "https://github.com/feranick/libedgetpu/releases/download/16.0TF2.17.1-1/libedgetpu1-max_16.0tf2.17.1-1.bookworm_amd64.deb"
-      echo "63fd00989d29160fa9894e115156a9abe456e88751fc9be89d26e4696200441b  $CRAFT_PART_BUILD/libedgetpu.deb" | sha256sum -c -
-      dpkg-deb -x "$CRAFT_PART_BUILD/libedgetpu.deb" "$CRAFT_PART_INSTALL"
+      # Per-arch (M7c D5): fail loud off amd64/arm64.
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64)
+          wget -O "$CRAFT_PART_BUILD/libedgetpu.deb" "https://github.com/feranick/libedgetpu/releases/download/16.0TF2.17.1-1/libedgetpu1-max_16.0tf2.17.1-1.bookworm_amd64.deb"
+          echo "63fd00989d29160fa9894e115156a9abe456e88751fc9be89d26e4696200441b  $CRAFT_PART_BUILD/libedgetpu.deb" | sha256sum -c -
+          dpkg-deb -x "$CRAFT_PART_BUILD/libedgetpu.deb" "$CRAFT_PART_INSTALL"
+          ;;
+        arm64)
+          wget -O "$CRAFT_PART_BUILD/libedgetpu.deb" "https://github.com/feranick/libedgetpu/releases/download/16.0TF2.17.1-1/libedgetpu1-max_16.0tf2.17.1-1.bookworm_arm64.deb"
+          echo "eab8aa4576b4dbf738135d8094f32270b24117f77147d25cbe0f49d0144d85f2  $CRAFT_PART_BUILD/libedgetpu.deb" | sha256sum -c -
+          dpkg-deb -x "$CRAFT_PART_BUILD/libedgetpu.deb" "$CRAFT_PART_INSTALL"
+          ;;
+        *)
+          echo "libedgetpu: unsupported arch $CRAFT_ARCH_BUILD_FOR" >&2; exit 1 ;;
+      esac
     # M8 Task 6: drop this part's stage-package docs (libusb-1.0-0 + libedgetpu1-max = 8,052 B) —
     # never needed at runtime. (doc/man are cross-part; excluded per owning part.)
     prime:
@@ -269,8 +305,19 @@ parts:
     stage-packages:
       - vainfo
       - ocl-icd-libopencl1   # ICD loader: provides libOpenCL.so.1 for OpenVINO GPU plugin
-      - intel-opencl-icd     # Intel compute runtime: provides libigdrcl.so + /etc/OpenCL/vendors/intel.icd
-      - libigdgmm12           # libigdrcl.so runtime dependency (Intel Graphics Memory Manager)
+      - on amd64:
+          - intel-opencl-icd     # Intel compute runtime: provides libigdrcl.so + /etc/OpenCL/vendors/intel.icd
+          - libigdgmm12           # libigdrcl.so runtime dependency (Intel Graphics Memory Manager)
+    # M7c D7: on arm64 the Intel stack is absent, but the snap layout bind-mounts need their source
+    # dirs to exist; stage empty .keep markers there.
+    override-build: |
+      craftctl default
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        arm64)
+          install -D -m 0644 /dev/null "$CRAFT_PART_INSTALL/etc/OpenCL/vendors/.keep"
+          install -D -m 0644 /dev/null "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/intel-opencl/.keep"
+          ;;
+      esac
     # M8 Task 6: drop this part's stage-package docs (Intel OpenCL stack + vainfo = 63,458 B) and
     # man pages (vainfo.1 + libOpenCL.7). None needed at runtime.
     prime:
@@ -292,33 +339,113 @@ parts:
     source: spike/bin
     organize:
       '*': bin/
+  # W-23 OD1/R1: a separate CPython 3.12 used ONLY by the ezviz helper (pyezvizapi needs >= 3.12;
+  # Frigate stays on 3.11). Not primed-filtered by any other part: it lives wholly under opt/ezviz-py.
+  ezviz-py:
+    plugin: nil
+    source: spike/ezviz
+    build-packages: [wget, binutils]
+    override-build: |
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64) A=x86_64;  S=6a9e62dad033790aef722dbd370e0ce76ce17b73627ba3ae679f537049350b39 ;;
+        arm64) A=aarch64; S=b6a41defec4975d94b4ff1950236e7383e5c02ba40ea48c9ec33c66087a35aab ;;
+        *) echo "ezviz-py: unsupported arch $CRAFT_ARCH_BUILD_FOR" >&2; exit 1 ;;
+      esac
+      wget -O "$CRAFT_PART_BUILD/py.tgz" "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-$A-unknown-linux-gnu-install_only_stripped.tar.gz"
+      echo "$S  $CRAFT_PART_BUILD/py.tgz" | sha256sum -c -
+      D="$CRAFT_PART_INSTALL/opt/ezviz-py"; mkdir -p "$D"
+      tar -xzf "$CRAFT_PART_BUILD/py.tgz" -C "$D" --strip-components=1
+      # SF7: NOT env -i here: pip must keep the Launchpad builder's http_proxy/https_proxy/no_proxy (as spike-wheels does).
+      env -u LD_LIBRARY_PATH -u PYTHONPATH -u PYTHONHOME "$D/bin/python3.12" -I -m pip install --no-cache-dir --no-compile \
+        --require-hashes --only-binary=:all: --no-deps -r "$CRAFT_PART_SRC/requirements.txt"
+      SP="$D/lib/python3.12/site-packages"
+      cp -r "$CRAFT_PART_SRC/ezviz_source" "$SP/"
+      find "$SP/ezviz_source" -name __pycache__ -type d -exec rm -rf {} +   # N4: never ship a dev checkout's bytecode; compileall below regenerates it
+      env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -m pip uninstall -y pip
+      # Prune (each verified by the import proof below): Tk/Tcl, idle, turtle, ensurepip, headers, docs, the shared libpython
+      # (bin/python3.12 links libpython statically; nothing embeds it).
+      rm -rf "$D"/include "$D"/share "$D"/lib/pkgconfig "$D"/lib/tcl9* "$D"/lib/tk9* "$D"/lib/itcl* "$D"/lib/thread* \
+             "$D"/lib/libtcl9* "$D"/lib/python3.12/config-3.12-* \
+             "$D"/lib/python3.12/idlelib "$D"/lib/python3.12/tkinter "$D"/lib/python3.12/turtledemo \
+             "$D"/lib/python3.12/ensurepip "$D"/lib/python3.12/lib-dynload/_tkinter*
+      # N11/R2-N8: drop the shared libpython only if readelf ran OK and bin/python3.12 does not need it. FAIL CLOSED:
+      # readelf missing or erroring exits 1 and never removes anything (the import proof below catches a wrong guess).
+      command -v readelf >/dev/null || { echo "ezviz-py: readelf missing" >&2; exit 1; }
+      NEEDED=$(readelf -d "$D/bin/python3.12") || { echo "ezviz-py: readelf -d failed" >&2; exit 1; }
+      if ! printf '%s\n' "$NEEDED" | grep -q 'NEEDED.*libpython'; then rm -f "$D"/lib/libpython3*; fi
+      env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -m compileall -q -j0 "$D/lib/python3.12"
+      # Import proof on the build arch (§10 rows 8 and 16): everything the helper, rearm, check and unlatch import.
+      env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -B -c 'import ezviz_source.main, ezviz_source.camera, ezviz_source.rearm, ezviz_source.check, ezviz_source.unlatch, pyezvizapi.streaming.local.session, Crypto.PublicKey.RSA, cryptography.hazmat.primitives.ciphers; print("ezviz-py import proof ok")'
   ffmpeg:
     plugin: nil
     build-packages: [wget, xz-utils, bzip2]
     override-build: |
-      # 8.0 tree DROPPED (M8 A2): upstream v0.17.2 amd64 ships exactly 7.0 (default) + 5.0
-      # (docker/main/install_deps.sh amd64 block; Dockerfile INCLUDED_FFMPEG_VERSIONS="7.0:5.0")
-      # — upstream-parity; the 8.0 tree was OUR M1 addition, −409MB uncompressed.
+      # upstream v0.18.2 amd64 ships 8.0 (default) + 7.0 + 5.0 (install_deps.sh:48-61, Dockerfile:268-269); Frigate hardcodes /usr/lib/ffmpeg/8.0 in record/export.py + util/classification.py (M9 D4)
       # Build temps live in $CRAFT_PART_BUILD (M1 review fix).
-      # --- 5.0 tree (tag-exact, v0.17.2 install_deps.sh) ---
-      wget -O "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2022-07-31-12-37/ffmpeg-n5.1-2-g915ef932a3-linux64-gpl-5.1.tar.xz"
-      echo "377abec133f9d9e8014dee1b91c9684ac8bb0b5b7d80100a57116ff837c4c0d4  $CRAFT_PART_BUILD/ffmpeg-5.tar.xz" | sha256sum -c -
-      mkdir -p "$CRAFT_PART_BUILD/f5" && tar -xJf "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" -C "$CRAFT_PART_BUILD/f5" --strip-components=1 amd64/bin/ffmpeg amd64/bin/ffprobe
-      install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffmpeg"
-      install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffprobe"
-      # --- 7.0 tree (tag-exact default; tarball is bzip2 despite .xz name — use tar -xf for auto-detect) ---
-      wget -O "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2024-09-19-12-51/ffmpeg-n7.0.2-18-g3e6cec1286-linux64-gpl-7.0.tar.xz"
-      echo "e13860eb90409c8218319c928067834ce450128e86f24cfed5cfe91ce6e31037  $CRAFT_PART_BUILD/ffmpeg-7.tar.xz" | sha256sum -c -
-      mkdir -p "$CRAFT_PART_BUILD/f7" && tar -xf "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" -C "$CRAFT_PART_BUILD/f7" --strip-components=1 amd64/bin/ffmpeg amd64/bin/ffprobe
-      install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffmpeg"
-      install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffprobe"
+      # Per-arch (M9 D17): fail loud off amd64 — W-7 adds arm64.
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64)
+          # --- 5.0 tree (tag-exact, v0.18.2 install_deps.sh) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2022-07-31-12-37/ffmpeg-n5.1-2-g915ef932a3-linux64-gpl-5.1.tar.xz"
+          echo "377abec133f9d9e8014dee1b91c9684ac8bb0b5b7d80100a57116ff837c4c0d4  $CRAFT_PART_BUILD/ffmpeg-5.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f5" && tar -xJf "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" -C "$CRAFT_PART_BUILD/f5" --strip-components=1 amd64/bin/ffmpeg amd64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffprobe"
+          # --- 7.0 tree (tag-exact; tarball is bzip2 despite .xz name — use tar -xf for auto-detect) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2024-09-19-12-51/ffmpeg-n7.0.2-18-g3e6cec1286-linux64-gpl-7.0.tar.xz"
+          echo "e13860eb90409c8218319c928067834ce450128e86f24cfed5cfe91ce6e31037  $CRAFT_PART_BUILD/ffmpeg-7.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f7" && tar -xf "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" -C "$CRAFT_PART_BUILD/f7" --strip-components=1 amd64/bin/ffmpeg amd64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffprobe"
+          # --- 8.0 tree (tag-exact default; real xz, verified) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-8.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2026-06-02-14-20/ffmpeg-n8.1.1-9-g58d4114d36-linux64-gpl-8.1.tar.xz"
+          echo "9bac85054d351cdc89c0a4f45c8ea5c44df94009aabd964b719bbadd56aedae9  $CRAFT_PART_BUILD/ffmpeg-8.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f8" && tar -xJf "$CRAFT_PART_BUILD/ffmpeg-8.tar.xz" -C "$CRAFT_PART_BUILD/f8" --strip-components=1 amd64/bin/ffmpeg amd64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f8/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/8.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f8/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/8.0/bin/ffprobe"
+          ;;
+        arm64)
+          # --- 5.0 tree (tag-exact, v0.18.2 install_deps.sh) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2022-07-31-12-37/ffmpeg-n5.1-2-g915ef932a3-linuxarm64-gpl-5.1.tar.xz"
+          echo "57ee475407bad49910ba9b946428396e30cf075ea28a7912fbe1aa2578085af0  $CRAFT_PART_BUILD/ffmpeg-5.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f5" && tar -xJf "$CRAFT_PART_BUILD/ffmpeg-5.tar.xz" -C "$CRAFT_PART_BUILD/f5" --strip-components=1 arm64/bin/ffmpeg arm64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f5/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/5.0/bin/ffprobe"
+          # --- 7.0 tree (tag-exact; tarball is bzip2 despite .xz name — use tar -xf for auto-detect) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2024-09-19-12-51/ffmpeg-n7.0.2-18-g3e6cec1286-linuxarm64-gpl-7.0.tar.xz"
+          echo "16c8b04e9d0ea9c769ad964c4c453fcf05121a1947237329d2e9d8a5e43e2a3c  $CRAFT_PART_BUILD/ffmpeg-7.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f7" && tar -xf "$CRAFT_PART_BUILD/ffmpeg-7.tar.xz" -C "$CRAFT_PART_BUILD/f7" --strip-components=1 arm64/bin/ffmpeg arm64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f7/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/7.0/bin/ffprobe"
+          # --- 8.0 tree (tag-exact default; real xz, verified) ---
+          wget -O "$CRAFT_PART_BUILD/ffmpeg-8.tar.xz" "https://github.com/NickM-27/FFmpeg-Builds/releases/download/autobuild-2026-06-02-14-20/ffmpeg-n8.1.1-9-g58d4114d36-linuxarm64-gpl-8.1.tar.xz"
+          echo "cd91948468d0f11ce795a2cdaa0c69911bd1db313b49bb19c22512beb88cde69  $CRAFT_PART_BUILD/ffmpeg-8.tar.xz" | sha256sum -c -
+          mkdir -p "$CRAFT_PART_BUILD/f8" && tar -xJf "$CRAFT_PART_BUILD/ffmpeg-8.tar.xz" -C "$CRAFT_PART_BUILD/f8" --strip-components=1 arm64/bin/ffmpeg arm64/bin/ffprobe
+          install -D -m 0755 "$CRAFT_PART_BUILD/f8/bin/ffmpeg"  "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/8.0/bin/ffmpeg"
+          install -D -m 0755 "$CRAFT_PART_BUILD/f8/bin/ffprobe" "$CRAFT_PART_INSTALL/usr/lib/ffmpeg/8.0/bin/ffprobe"
+          ;;
+        *)
+          echo "ffmpeg: unsupported arch $CRAFT_ARCH_BUILD_FOR (W-7 adds arm64)" >&2; exit 1 ;;
+      esac
   go2rtc:
     plugin: nil
     build-packages: [wget]
     override-build: |
-      wget -O "$CRAFT_PART_BUILD/go2rtc" "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.13/go2rtc_linux_amd64"
-      echo "dce491325c28890ad0b85e83090753dc111b903ef83f43b834798f9114520dba  $CRAFT_PART_BUILD/go2rtc" | sha256sum -c -
-      install -D -m 0755 "$CRAFT_PART_BUILD/go2rtc" "$CRAFT_PART_INSTALL/usr/local/go2rtc/bin/go2rtc"
+      # Per-arch (M9 D17): fail loud off amd64 — W-7 adds arm64.
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64)
+          wget -O "$CRAFT_PART_BUILD/go2rtc" "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.14/go2rtc_linux_amd64"
+          echo "32d616af226bd731678ffde328b94cfb94e30339bfefc469cfb76323144615a6  $CRAFT_PART_BUILD/go2rtc" | sha256sum -c -
+          install -D -m 0755 "$CRAFT_PART_BUILD/go2rtc" "$CRAFT_PART_INSTALL/usr/local/go2rtc/bin/go2rtc"
+          ;;
+        arm64)
+          wget -O "$CRAFT_PART_BUILD/go2rtc" "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.14/go2rtc_linux_arm64"
+          echo "359fabade8a7a51e81a55fe6df6b0ef81764a5e1d63179577534eaaa71904b50  $CRAFT_PART_BUILD/go2rtc" | sha256sum -c -
+          install -D -m 0755 "$CRAFT_PART_BUILD/go2rtc" "$CRAFT_PART_INSTALL/usr/local/go2rtc/bin/go2rtc"
+          ;;
+        *)
+          echo "go2rtc: unsupported arch $CRAFT_ARCH_BUILD_FOR (W-7 adds arm64)" >&2; exit 1 ;;
+      esac
   go2rtc-config:
     plugin: dump
     source: spike/config
@@ -331,9 +458,13 @@ parts:
     permissions:
       - path: config/logrotate.conf
         mode: "644"
-  # M4 Task 1: upstream's exact nginx recipe (docker/main/build_nginx.sh @ v0.17.2) as a part.
+  # M4 Task 1: upstream's exact nginx recipe (docker/main/build_nginx.sh @ v0.18.2) as a part.
   # nginx 1.27.4 + kaltura vod 1.31 (2 upstream patches, committed under patches/nginx/) +
-  # secure-token 1.5 + set-misc v0.33 + ngx_devel_kit v0.3.3; upstream configure flags verbatim.
+  # secure-token 1.5 + set-misc v0.33 + ngx_devel_kit v0.3.3 (build_nginx.sh:5-9 @ v0.18.2, the same
+  # versions as v0.17.2); upstream configure flags verbatim (build_nginx.sh:72-84 @ v0.18.2, which adds
+  # --with-http_v2_module over v0.17.2; the snap already had it) + one cc-opt addition (below).
+  # vod 1.31 and secure-token 1.5 are fetched from tree-identical forks since the kaltura repos
+  # went 404 (W-19; provenance in the comments above each download).
   # THIRD-PARTY build patches (nginx-vod-module, not Frigate source) — outside the
   # docs/patches.md Frigate register scope; provenance documented in the patch headers.
   # No ccache (one-shot part build). html/ + conf/*.default removed per upstream.
@@ -350,7 +481,7 @@ parts:
     # logrotate binary ("$SNAP/usr/sbin/logrotate"): the frigate.logrotate oneshot timer app
     # rotates nginx's access/error logs (M7 hardening — bin/logrotate-run + config/logrotate.conf).
     # cc-opt flags below are two different things. "-O3 -Wno-error=implicit-fallthrough" is
-    # upstream-verbatim, copied as-is from Frigate's own docker/main/build_nginx.sh @ v0.17.2 —
+    # upstream-verbatim, copied as-is from Frigate's own docker/main/build_nginx.sh:84 @ v0.18.2 —
     # not a downstream deviation. "-Wno-error=unterminated-string-initialization" IS our
     # downstream addition (M7 Task 4, root-build verification): nginx core's
     # src/http/v2/ngx_http_v2_filter_module.c hits GCC 15's new
@@ -372,11 +503,28 @@ parts:
       wget -nv -O nginx.tar.gz "https://nginx.org/download/nginx-1.27.4.tar.gz"
       echo "294816f879b300e621fa4edd5353dd1ec00badb056399eceb30de7db64b753b2  nginx.tar.gz" | sha256sum -c -
       mkdir -p nginx && tar -zxf nginx.tar.gz -C nginx --strip-components=1
-      wget -nv -O vod.tar.gz "https://github.com/kaltura/nginx-vod-module/archive/refs/tags/1.31.tar.gz"
-      echo "ace04201cf2d2b1a3e5e732a22b92225b8ce61a494df9cc7f79d97efface8952  vod.tar.gz" | sha256sum -c -
+      # W-19: kaltura/nginx-vod-module returns 404 on GitHub since ~Nov 2026 (repo removed). Original
+      # pin: tag 1.31 (sha256 ace04201cf2d2b1a3e5e732a22b92225b8ce61a494df9cc7f79d97efface8952).
+      # Software Heritage, origin kaltura/nginx-vod-module: refs/tags/1.31 -> release
+      # 4bce0c8afabc0a65e30ec8ff596956de5cecfcc8 -> revision 6c305a78b7ab6e4312279bea5c45741bb54a713b
+      # -> directory f2ba251df1ddf2b62bce55bea68e79e5974a032d. Fetched from the same revision in the
+      # dio-az/nginx-vod-module fork (AGPL-3.0, as the original; the fork upstream Frigate dev uses):
+      # its git tree hash equals that SWH directory, i.e. byte-identical files to kaltura 1.31. Only
+      # the archive's top dir name differs (stripped below). Still upstream parity: build_nginx.sh
+      # @ v0.17.2 and v0.18.2 both pin kaltura vod 1.31 and secure-token 1.5.
+      wget -nv -O vod.tar.gz "https://github.com/dio-az/nginx-vod-module/archive/6c305a78b7ab6e4312279bea5c45741bb54a713b.tar.gz"
+      echo "a57069a31fa6cb0b045746f53d0fcd48f1bb409727d4cfbe2197cd8bfaca06a2  vod.tar.gz" | sha256sum -c -
       mkdir -p nginx-vod-module && tar -zxf vod.tar.gz -C nginx-vod-module --strip-components=1
-      wget -nv -O secure-token.tar.gz "https://github.com/kaltura/nginx-secure-token-module/archive/refs/tags/1.5.tar.gz"
-      echo "9809b7797e049429627a2c9e78c78e4b27bf4a2d0c7274a126cb6bb16ddd4215  secure-token.tar.gz" | sha256sum -c -
+      # W-19: kaltura/nginx-secure-token-module returns 404 on GitHub since ~Nov 2026 (repo removed).
+      # Original pin: tag 1.5 (sha256 9809b7797e049429627a2c9e78c78e4b27bf4a2d0c7274a126cb6bb16ddd4215).
+      # Software Heritage, origin kaltura/nginx-secure-token-module: refs/tags/1.5 -> release
+      # 18aca97ebfe9b50218cf7db636b25893f9abcfba -> revision 18b97a82878e09fef24fe4f6a446eed01dbe28d7
+      # -> directory c8206fdc990124b82aa69410d02a1e410e514854. Fetched from the same revision in the
+      # webtor-io/nginx-secure-token-module mirror (AGPL-3.0, as the original; unchanged history):
+      # its git tree hash equals that SWH directory, i.e. byte-identical files to kaltura 1.5. Only
+      # the archive's top dir name differs (stripped below).
+      wget -nv -O secure-token.tar.gz "https://github.com/webtor-io/nginx-secure-token-module/archive/18b97a82878e09fef24fe4f6a446eed01dbe28d7.tar.gz"
+      echo "c3691a5af6f1dfdc0ca5ff87c1947e65108762f89792d7288a07d386dc702cec  secure-token.tar.gz" | sha256sum -c -
       mkdir -p nginx-secure-token-module && tar -zxf secure-token.tar.gz -C nginx-secure-token-module --strip-components=1
       wget -nv -O ngx-devel-kit.tar.gz "https://github.com/vision5/ngx_devel_kit/archive/refs/tags/v0.3.3.tar.gz"
       echo "faa2fcd5168b10764d35081356511d5f84db5c526a1aa4b6add2db94b6853b2b  ngx-devel-kit.tar.gz" | sha256sum -c -
@@ -415,19 +563,20 @@ parts:
   frigate-src:
     plugin: nil
     source: https://github.com/blakeblackshear/frigate.git
-    source-tag: v0.17.2
+    source-tag: v0.18.2
     source-depth: 1
     override-build: |
       patch -p1 < "$CRAFT_PROJECT_DIR/spike/patches/0001-env-driven-paths.patch"
       # NOTE (2026-07-05 user ruling): NO behavior patches beyond 0001. A motion-calibration
       # patch (forced exit after 60 frames) was trialed because the looping test clip's
-      # constant motion never satisfies stock calibration exit (pct_motion < 5%), and the
-      # config alternative motion.enabled=false is hard-rejected by v0.17.2 validation when
-      # detect.enabled=true. Ruling: run STOCK code; the detection money test is POSTPONED
+      # constant motion never satisfies stock calibration exit (pct_motion < 5%; still so at v0.18.2,
+      # motion/improved_motion.py:195-197), and the config alternative motion.enabled=false is
+      # hard-rejected by validation when detect.enabled=true (v0.17.2 config/config.py:262, v0.18.2
+      # :382-385, verify_motion_and_detect). Ruling: run STOCK code; the detection money test is POSTPONED
       # until live cameras (natural quiet intervals) are available. See docs/patches.md.
       # frigate/version.py is generated at build time upstream (Makefile `version` target:
       # echo 'VERSION = "$(VERSION)-$(COMMIT_HASH)"' > frigate/version.py) — not in the git tree.
-      echo "VERSION = \"0.17.2-$(git rev-parse --short HEAD)\"" > frigate/version.py
+      echo "VERSION = \"0.18.2-$(git rev-parse --short HEAD)\"" > frigate/version.py
       mkdir -p "$CRAFT_PART_INSTALL/opt/frigate"
       cp -r frigate migrations "$CRAFT_PART_INSTALL/opt/frigate/"
       # Upstream Dockerfile COPYs labelmap.txt / audio-labelmap.txt to the image root; / is
@@ -522,7 +671,13 @@ parts:
         \) -exec rm -rf {} +
       fi
   # M4 Task 3: upstream web UI built at base=/ for root-path serving via nginx.
-  # DEVIATION: e2e:build absent at v0.17.2; scripts block = dev/build/lint/lint:fix/preview/test/coverage.
+  # DEVIATION (D8): upstream v0.18.2 e2e:build exists (= tsc && vite build --base=/; tsconfig noEmit) but is a Playwright-flow script; we run the identical vite invocation directly so test-only changes upstream never reach the shipped UI.
+  # DIVERGENCE (D8, postinstall): web/package.json:8 @ v0.18.2 has "postinstall": "patch-package", so our
+  # `npm ci` (full source tree present) applies web/patches/ (the two @radix-ui patches). Upstream's web
+  # stage copies only package.json + package-lock.json before `npm install` (docker/main/Dockerfile:345-346
+  # @ v0.18.2; COPY web/ follows at :348), so its postinstall probably finds no patches. We keep applying
+  # them: --ignore-scripts would also skip every other install script (e.g. esbuild's binary fetch).
+  # [NOT VERIFIED: upstream image not built]
   # build script uses --base=/BASE_PATH/ (Docker substitution token, not root base).
   # Minimal equivalent: vite build --base=/ (deviation documented in task-3-report.md).
   # Source isolated via pinned git tag + separate source: local project edits never retrigger npm build.
@@ -530,7 +685,7 @@ parts:
   web-ui:
     plugin: nil
     source: https://github.com/blakeblackshear/frigate.git
-    source-tag: v0.17.2
+    source-tag: v0.18.2
     source-depth: 1
     build-snaps: [node/20/stable]
     override-build: |

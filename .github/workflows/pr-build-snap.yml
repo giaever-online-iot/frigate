@@ -71,14 +71,14 @@ jobs:
             echo "archs=$ARCHS"
           } >> "$GITHUB_OUTPUT"
 
-      # Builds + fetches every arch, retrying when a transient network error
-      # truncates the artifact DOWNLOAD (the Launchpad build itself succeeds).
-      # Validates each .snap, drops truncated ones, and re-fetches via --recover
-      # (no rebuild). Still tolerant of a genuine partial-arch build failure.
+      # Builds + fetches every arch. Validates each .snap and drops truncated ones.
+      # When Launchpad built an arch but its DOWNLOAD broke (PR 9, PR 10), or a Launchpad
+      # call timed out long before the deadline (exit 75; PR 10), starts a NEW remote
+      # build of just the missing archs: never --recover, which cannot find
+      # snapcraft's own Launchpad repository. At most 3 attempts, inside a 5 h
+      # budget (BUILD_BUDGET), so the upload below runs before the 6 h job limit.
+      # A genuine build failure or a real deadline is not rebuilt; it stays tolerated.
       # Writes steps.build.outputs.snaps=<valid-count>. See remote-build.test.sh.
-      # Frigate's build (ffmpeg/go2rtc/ML runtimes) is much heavier than a
-      # typical snap — this helper's retry/timeout behaviour is carried over
-      # UNCHANGED from the source pattern; see remote-build.sh's header note.
       - name: Remote-build all archs (retry transient fetch failures)
         id: build
         run: .github/scripts/remote-build.sh "${{ steps.meta.outputs.archs }}"
@@ -145,8 +145,25 @@ jobs:
               printf '❌ No architectures were published for this PR.\n'
             fi
             if [ "${#missing[@]}" -gt 0 ]; then printf '\n⚠️ Failed/missing arch(es): %s\n' "${missing[*]}"; fi
+            case " ${uploaded[*]:-} " in *" arm64 "*) printf '\n> arm64: **experimental, untested**. Do not install it on production hardware.\n' ;; esac
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+
+      # Opt-in, one-day copy of the built snaps for local verification. The repo
+      # is public and a GitHub artifact can be downloaded by any logged-in user,
+      # while the Store listing is private: so this runs only when the PR carries
+      # the label below, and whoever applies the label deletes the artifact right
+      # after downloading it. See artifact-step.test.sh.
+      - name: Keep built snaps as a one-day artifact (opt-in by label)
+        if: ${{ steps.build.outputs.snaps != '0' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'snap-artifact') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: snaps-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ env.SNAP_NAME }}*.snap
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Sticky PR comment
         if: ${{ always() && github.event_name == 'pull_request' }}
@@ -181,7 +198,5 @@ jobs:
             }
 
       - name: Fail if build/upload incomplete
-        if: ${{ steps.build.outputs.snaps == '0' || steps.release.outputs.missing != '' }}
-        run: |
-          echo "::error::Incomplete: snaps=${{ steps.build.outputs.snaps }} missing=[${{ steps.release.outputs.missing }}]"
-          exit 1
+        if: ${{ !cancelled() }}
+        run: set -a; . .github/release-archs.env; set +a; .github/scripts/arch-gate.sh "$REQUIRED_ARCHS" "${{ steps.build.outputs.snaps }}" "${{ steps.release.outputs.missing }}"
