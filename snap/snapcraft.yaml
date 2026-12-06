@@ -243,6 +243,14 @@ parts:
     after: [python311]
     # source deliberately isolated: probe edits must not retrigger this 500MB build
     source: spike/wheels-src
+    # W-28: measured headless-opencv leftovers (both OpenCV wheels are installed; contrib wins cv2/).
+    #   - opencv_python_headless.libs ............ 65,300,756 B amd64 / 34,786,739 B arm64 (shipped, unused)
+    #   - opencv_python_headless dist-info ....... 183,483 B amd64 / 183,367 B arm64
+    #   - every headless lib is byte-identical to contrib's; mksquashfs dedups it (file delta ~12 KiB)
+    #   - contrib owns cv2/ (cv2/version.py: contrib = True)
+    #   - cv2.abi3.so RPATH is $ORIGIN/../opencv_contrib_python.libs (never the headless libs)
+    #   - never remove the headless package with pip: its RECORD claims 92 cv2/ paths contrib owns
+    #   The prime: rule follows in W-28's next commit (this commit changes comments only).
     stage-packages:
       - libgl1
     override-build: |
