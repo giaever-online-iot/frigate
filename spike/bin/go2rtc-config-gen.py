@@ -18,8 +18,10 @@ produced RTSP 404s — go2rtc had never heard of those streams. This generator r
 upstream parity: config.yml's `go2rtc:` section now flows through to go2rtc.
 
 Invoked by bin/go2rtc-run on EVERY start with:
-    python3.11 go2rtc-config-gen.py <baseline.in> <config.yml> <SNAP> <output.yaml> \
-        [<ezviz cameras dir>]
+    python3.11 go2rtc-config-gen.py --rtsp-access=<mode> --marker-dir=<dir> \
+        <baseline.in> <config.yml> <SNAP> <output.yaml> [<ezviz cameras dir>]
+(options may appear anywhere; without --rtsp-access the mode is auth, without --marker-dir
+the markers go beside the output).
 
 MODEL (mirrors create_config.py's layering; divergences flagged DIVERGENCE below):
   1. Start from the snap BASELINE (config/go2rtc.yaml.in: loopback api listen,
@@ -45,6 +47,12 @@ MODEL (mirrors create_config.py's layering; divergences flagged DIVERGENCE below
   7. API (D20), unconditional: api.local_auth=false and api.base_path="" are always set,
      and /api/preload is appended to an operator api.allow_paths list that lacks it.
      Each change of an operator value logs a warning naming the key, never the value.
+  6b. RTSP policy (W-16, D7/D8; runs before 7). auth: a valid operator rtsp username +
+     password pair is kept, anything else is replaced by username frigate and the quoted
+     placeholder "${GO2RTC_RTSP_PASSWORD}" (go2rtc resolves it from $CREDENTIALS_DIRECTORY).
+     loopback: listen forced to 127.0.0.1:8554. open: valid operator pair kept, invalid dropped.
+     After the write, rtsp-credentials.source (snap|operator|none) and rtsp-listen.scope
+     (loopback|off|lan) go to the marker dir, one word each.
 
 Output is written under umask 077 (operator stream URLs may carry credentials) and its
 contents are NEVER printed (config.yml embeds a camera secret on operator hosts).
@@ -74,6 +82,7 @@ DIVERGENCES from create_config.py (deliberate, documented):
     trips.
 """
 
+import ipaddress
 import os
 import re
 import stat
@@ -98,6 +107,146 @@ FORCED_API_LISTEN = "127.0.0.1:1984"
 STARTTIMEOUT_S = 30
 
 CAMERA_FILE_RE = re.compile(r"[a-z0-9_]{1,32}\.conf")
+
+# W-16 (D7, D8; plan PD1): must equal spike/bin/lib-rtsp.sh (a test compares the text).
+DEFAULT_RTSP_ACCESS = "auth"
+RTSP_ACCESS_MODES = ("auth", "loopback", "open")
+SNAP_RTSP_USERNAME = "frigate"
+SNAP_RTSP_PASSWORD_NAME = "GO2RTC_RTSP_PASSWORD"
+SNAP_RTSP_PASSWORD_REF = "${GO2RTC_RTSP_PASSWORD}"
+FORCED_RTSP_LOOPBACK_LISTEN = "127.0.0.1:8554"
+DEFAULT_RTSP_LISTEN = ":8554"
+FRIGATE_PLACEHOLDER_RE = re.compile(r"\{FRIGATE_[A-Za-z0-9_]+\}")
+EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")
+REF_RE = re.compile(r"\$\{[^}]+\}")
+
+
+class QuotedStr(str):
+    """A str the dumper always emits double-quoted (the ${...} placeholder)."""
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+_Dumper.add_representer(
+    QuotedStr, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", str(v), style='"'))
+
+
+def parse_args(argv):
+    """(positional, mode, marker_dir) or None on a usage error."""
+    pos, mode, marker = [], None, None
+    for a in argv:
+        if a.startswith("--rtsp-access="):
+            if mode is not None:
+                return None
+            mode = a[len("--rtsp-access="):]
+            if mode not in RTSP_ACCESS_MODES:
+                return None
+        elif a.startswith("--marker-dir="):
+            if marker is not None:
+                return None
+            marker = a[len("--marker-dir="):]
+        elif a.startswith("--"):
+            return None
+        else:
+            pos.append(a)
+    if len(pos) not in (4, 5):
+        return None
+    return pos, (mode or DEFAULT_RTSP_ACCESS), marker
+
+
+def _invalid(value):
+    if not isinstance(value, str):
+        return True
+    if value.strip() == "":
+        return True
+    if FRIGATE_PLACEHOLDER_RE.fullmatch(value):
+        return True
+    if value == SNAP_RTSP_PASSWORD_REF:
+        return True
+    if EMPTY_DEFAULT_REF_RE.fullmatch(value):
+        return True
+    return False
+
+
+def cred_problems(username, password):
+    """Offending keys; [] when valid or when both are unset (D7, SF3, nit 5)."""
+    if username is None and password is None:
+        return []
+    problems = []
+    for key, value in (("rtsp.username", username), ("rtsp.password", password)):
+        if value is None or _invalid(value):
+            problems.append(key)
+    return problems
+
+
+def ref_keys(username, password):
+    return [k for k, v in (("rtsp.username", username), ("rtsp.password", password))
+            if isinstance(v, str) and not _invalid(v) and REF_RE.search(v)]
+
+
+def listen_scope(listen):
+    if not isinstance(listen, str):
+        return "lan"
+    if listen == "":
+        return "off"
+    host = listen.rsplit(":", 1)[0].strip("[]")
+    if host == "localhost":
+        return "loopback"
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return "loopback"
+    except ValueError:
+        pass
+    return "lan"
+
+
+def apply_rtsp_policy(cfg, operator_rtsp, mode):
+    """D7/D8/PD7 on cfg["rtsp"]; returns the source word. Never logs a value."""
+    rtsp = cfg.get("rtsp")
+    if not isinstance(rtsp, dict) or rtsp.get("listen") is None:
+        log("WARNING operator go2rtc.rtsp is not a mapping, or has no listen; using listen "
+            + DEFAULT_RTSP_LISTEN)
+        rtsp = dict(rtsp) if isinstance(rtsp, dict) else {}
+        rtsp["listen"] = DEFAULT_RTSP_LISTEN
+    cfg["rtsp"] = rtsp
+    if mode == "loopback":
+        op_listen = operator_rtsp.get("listen") if isinstance(operator_rtsp, dict) else None
+        if op_listen is not None and op_listen != FORCED_RTSP_LOOPBACK_LISTEN:
+            log("WARNING operator go2rtc.rtsp.listen override ignored; forcing loopback "
+                + FORCED_RTSP_LOOPBACK_LISTEN + " (rtsp.access=loopback)")
+        rtsp["listen"] = FORCED_RTSP_LOOPBACK_LISTEN
+        return "none"
+    username, password = rtsp.get("username"), rtsp.get("password")
+    problems = cred_problems(username, password)
+    has_op = not (username is None and password is None)
+    if not problems and has_op:
+        log("operator rtsp credentials in use")
+        refs = ref_keys(username, password)
+        if refs:
+            log("WARNING operator go2rtc.rtsp %s is a ${...} reference; go2rtc serves it "
+                "literally if it does not resolve" % ", ".join(refs))
+        return "operator"
+    if mode == "open":
+        if problems:
+            log("WARNING operator go2rtc.rtsp credentials invalid (%s); removed "
+                "(rtsp.access=open: LAN RTSP is anonymous)" % ", ".join(problems))
+            for key in ("username", "password"): rtsp.pop(key, None)  # D7 open: drop invalid
+        return "none"
+    if problems:
+        log("WARNING operator go2rtc.rtsp credentials invalid (%s); using the snap credential"
+            % ", ".join(problems))
+    rtsp["username"] = SNAP_RTSP_USERNAME
+    rtsp["password"] = QuotedStr(SNAP_RTSP_PASSWORD_REF)
+    return "snap"
+
+
+def write_marker(path, word):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(word + "\n")
+    os.replace(tmp, path)
 
 
 def resolve_ffmpeg_path(path: str, binary: str, snap: str) -> str:
@@ -162,13 +311,16 @@ def list_camera_names(cameras_dir: str) -> list:
 
 
 def main() -> int:
-    if len(sys.argv) not in (5, 6):
+    parsed = parse_args(sys.argv[1:])
+    if parsed is None:
         log("ERROR usage: go2rtc-config-gen.py <baseline.in> <config.yml> <SNAP> <output.yaml> "
-            "[<ezviz cameras dir>]")
+            "[<ezviz cameras dir>] [--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]")
         return 2
-
-    baseline_path, config_path, snap, output_path = sys.argv[1:5]
-    cameras_dir = sys.argv[5] if len(sys.argv) == 6 else None
+    pos, mode, marker_dir = parsed
+    baseline_path, config_path, snap, output_path = pos[:4]
+    cameras_dir = pos[4] if len(pos) == 5 else None
+    if marker_dir is None:
+        marker_dir = os.path.dirname(output_path)
 
     # --- 1. baseline (template) --------------------------------------------------------
     # Missing baseline is an INTERNAL error (packaging bug) -> non-zero so go2rtc-run trips.
@@ -293,6 +445,12 @@ def main() -> int:
             cfg["streams"] = streams
             cfg["preload"] = preload
 
+    # --- 6b. RTSP policy (W-16, D7/D8). It runs BEFORE step 7 on purpose: the serve-ezviz 9m
+    # mutation cuts step 7 up to the write, and the policy must survive that cut. ------------
+    source = apply_rtsp_policy(cfg, operator_g2r.get("rtsp"), mode)
+    rtsp = cfg["rtsp"]
+    scope = listen_scope(rtsp.get("listen"))
+
     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
     api = cfg["api"]
     if api.get("local_auth") not in (None, False):
@@ -316,10 +474,16 @@ def main() -> int:
         # truncated config on the next read.
         tmp = output_path + ".tmp"
         with open(tmp, "w") as f:
-            yaml.safe_dump(cfg, f, default_flow_style=False, sort_keys=True)
+            yaml.dump(cfg, f, Dumper=_Dumper, default_flow_style=False, sort_keys=True)
         os.replace(tmp, output_path)
     except OSError as e:
         log("ERROR cannot write %s: %s" % (output_path, e.__class__.__name__))
+        return 1
+    try:
+        write_marker(os.path.join(marker_dir, "rtsp-credentials.source"), source)
+        write_marker(os.path.join(marker_dir, "rtsp-listen.scope"), scope)
+    except OSError as e:
+        log("ERROR cannot write rtsp markers: %s" % e.__class__.__name__)
         return 1
 
     log("wrote %s (%d stream(s), api loopback-sealed)"

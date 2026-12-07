@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# w16.mutate.sh: mutation check for the W-16 suites. Each mutant breaks one decision in a scratch copy of the
+# tree; the named suites, run in that copy, must go red. Not a *.test.sh: run by hand, by the executor and by
+# reviewers.   bash tests/w16.mutate.sh   # exit 0 iff every mutant is killed
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+REPO=$PWD; M=$(mktemp -d); trap 'rm -rf "${M:?}"' EXIT
+export W16_E2E_REQUIRED=1   # the real-go2rtc suite must run, never SKIP, under mutation
+PATHS=(spike/bin spike/config spike/ezviz snap tests)
+mkdir -p "$M/base"; (cd "$REPO" && cp -a --parents "${PATHS[@]}" "$M/base/")
+bad=0
+suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
+  case "$2" in
+    gen)   (cd "$1" && python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py') ;;
+    *)     (cd "$1" && bash "tests/$2.test.sh") ;;
+  esac
+}
+for s in gen; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
+  local name=$1 file=$2 sub=$3; shift 3
+  local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
+  perl -0pi -e "$sub" "$W/$file"
+  if cmp -s "$M/base/$file" "$W/$file"; then echo "NOT APPLIED - $name"; bad=1; return; fi
+  local s; for s in "$@"; do
+    if ! suite "$W" "$s" > "$M/out" 2>&1; then echo "killed      - $name (by $s)"; return; fi
+  done
+  echo "SURVIVED    - $name"; bad=1
+}
+G=spike/bin/go2rtc-config-gen.py
+mutate "G1 validity tests the username only"   $G 's/for key, value in \(\("rtsp\.username", username\), \("rtsp\.password", password\)\)/for key, value in (("rtsp.username", username),)/' gen
+mutate "G2 placeholder unquoted"               $G 's/QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/SNAP_RTSP_PASSWORD_REF/' gen
+mutate "G3 loopback force dropped"             $G 's/rtsp\["listen"\] = FORCED_RTSP_LOOPBACK_LISTEN/pass/' gen
+mutate "G4 FRIGATE placeholder accepted"       $G 's/FRIGATE_PLACEHOLDER_RE\.fullmatch\(value\)/False/' gen
+mutate "G5 invalid kept in open"               $G 's/for key in \("username", "password"\): rtsp\.pop\(key, None\)  # D7 open: drop invalid/pass  # D7 open: drop invalid/' gen
+mutate "G6 username through \${}"              $G 's/rtsp\["username"\] = SNAP_RTSP_USERNAME/rtsp["username"] = QuotedStr("\${GO2RTC_RTSP_USERNAME}")/' gen
+mutate "G7 scope from the mode"                $G 's/scope = listen_scope\(rtsp\.get\("listen"\)\)/scope = "loopback" if mode == "loopback" else "lan"/' gen
+mutate "G8 snap credential beats valid operator" $G 's/(if not problems and has_op:)/if False:/' gen
+mutate "G9 whitespace password valid"          $G 's/value\.strip\(\) == ""/value == ""/' gen
+mutate "G10 empty-default reference valid"     $G 's/EMPTY_DEFAULT_REF_RE\.fullmatch\(value\)/False/' gen
+mutate "G11 default mode open"                 $G 's/DEFAULT_RTSP_ACCESS = "auth"/DEFAULT_RTSP_ACCESS = "open"/' gen
+mutate "G12 default marker dir not the output dir" $G 's/marker_dir = os\.path\.dirname\(output_path\)/marker_dir = "."/' gen
+exit "$bad"

@@ -275,5 +275,183 @@ class TestEzvizEmission(unittest.TestCase):
         self.assertEqual(int(g.group(1)), g2r.STARTTIMEOUT_S)
 
 
+def run_rtsp(config_text, mode=None, extra=()):
+    """g2r.main() with --rtsp-access (when mode is given) and --marker-dir in the temp dir.
+    Returns (rc, data, text, stderr, source, scope, marker_modes); data/text None when no output was written."""
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d, "go2rtc.yaml.in"); base.write_text(BASELINE)
+        cfg = Path(d, "config.yml")
+        if config_text is not None:
+            cfg.write_text(config_text)
+        out = Path(d, "go2rtc.yaml"); mk = Path(d, "markers"); mk.mkdir()
+        argv = ["go2rtc-config-gen.py", str(base), str(cfg), SNAP, str(out), f"--marker-dir={mk}"]
+        if mode is not None:
+            argv.append(f"--rtsp-access={mode}")
+        argv += list(extra)
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err):
+            rc = g2r.main()
+        text = out.read_text() if out.exists() else None
+        rd = lambda n: Path(mk, n).read_text() if Path(mk, n).exists() else None
+        modes = {n: oct(Path(mk, n).stat().st_mode & 0o777) for n in ("rtsp-credentials.source", "rtsp-listen.scope") if Path(mk, n).exists()}
+        if out.exists():
+            modes["go2rtc.yaml"] = oct(out.stat().st_mode & 0o777)   # spec V1(h): the output is 0600 too
+        return (rc, yaml.safe_load(text) if text else None, text, err.getvalue(),
+                rd("rtsp-credentials.source"), rd("rtsp-listen.scope"), modes)
+
+PW_LINE = '  password: "${GO2RTC_RTSP_PASSWORD}"'
+OP = 'go2rtc:\n  rtsp:\n    username: %s\n    password: %s\n'
+
+
+class TestRtspPolicy(unittest.TestCase):
+    def test_a_no_operator_auth(self):                       # V1(a)
+        rc, d, t, err, src, scope, modes = run_rtsp(None, "auth")
+        self.assertEqual(rc, 0)
+        self.assertEqual(d["rtsp"]["username"], "frigate")
+        self.assertIn(PW_LINE, t.splitlines())
+        self.assertIn("  username: frigate", t.splitlines())
+        self.assertNotIn("GO2RTC_RTSP_USERNAME", t)
+        self.assertEqual((src, scope), ("snap\n", "lan\n"))
+        self.assertEqual(modes, {"rtsp-credentials.source": "0o600", "rtsp-listen.scope": "0o600", "go2rtc.yaml": "0o600"})
+
+    def test_b_operator_literal_kept(self):                  # V1(b), V1(i)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", "QZOPPASS1"), "auth")
+        self.assertEqual((d["rtsp"]["username"], d["rtsp"]["password"]), ("op", "QZOPPASS1"))
+        self.assertEqual(src, "operator\n")
+        self.assertIn("go2rtc-config-gen: operator rtsp credentials in use", err)
+        self.assertNotIn("QZOPPASS1", err)
+
+    def test_c1_frigate_placeholder_password(self):          # V1(c1)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"{FRIGATE_GO2RTC_RTSP_PASSWORD}"'), "auth")
+        self.assertEqual(d["rtsp"]["username"], "frigate")
+        self.assertIn(PW_LINE, t.splitlines())
+        self.assertIn("credentials invalid (rtsp.password); using the snap credential", err)
+        self.assertEqual(src, "snap\n")
+
+    def test_c2_frigate_placeholder_username(self):          # V1(c2)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ('"{FRIGATE_RTSP_USER}"', "QZOPPASS2"), "auth")
+        self.assertEqual(d["rtsp"]["username"], "frigate")
+        self.assertIn("credentials invalid (rtsp.username); using the snap credential", err)
+        self.assertNotIn("QZOPPASS2", err)
+
+    def test_c3_missing_or_empty_password(self):             # V1(c3)
+        for cfg in ('go2rtc:\n  rtsp:\n    username: op\n', OP % ("op", '""')):
+            rc, d, t, err, src, *_ = run_rtsp(cfg, "auth")
+            self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"), cfg)
+            self.assertIn("(rtsp.password)", err)
+
+    def test_c4_invalid_in_open_removed(self):               # V1(c4)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"{FRIGATE_GO2RTC_RTSP_PASSWORD}"'), "open")
+        self.assertNotIn("username", d["rtsp"]); self.assertNotIn("password", d["rtsp"])
+        self.assertIn("removed (rtsp.access=open: LAN RTSP is anonymous)", err)
+        self.assertEqual(src, "none\n")
+
+    def test_d_loopback_forces_listen(self):                 # V1(d)
+        rc, d, t, err, src, scope, _ = run_rtsp('go2rtc:\n  rtsp:\n    listen: ":8554"\n', "loopback")
+        self.assertEqual(d["rtsp"]["listen"], "127.0.0.1:8554")
+        self.assertIn("rtsp.listen override ignored; forcing loopback 127.0.0.1:8554", err)
+        self.assertEqual((src, scope), ("none\n", "loopback\n"))
+        err = run_rtsp(None, "loopback")[3]                   # no operator listen: nothing to warn about
+        self.assertNotIn("rtsp.listen override", err)
+
+    def test_e_open_no_operator(self):                       # V1(e)
+        rc, d, t, err, src, *_ = run_rtsp(None, "open")
+        self.assertNotIn("username", d["rtsp"]); self.assertNotIn("password", d["rtsp"])
+        self.assertEqual(src, "none\n")
+
+    def test_f_bad_mode_and_options(self):                   # V1(f), PD2
+        for extra in (["--rtsp-access=AUTH"], ["--rtsp-access=bogus"], ["--nope=1"],
+                      ["--rtsp-access=auth", "--rtsp-access=open"]):
+            rc, d, t, err, *_ = run_rtsp(None, None, extra)
+            self.assertEqual((rc, d), (2, None), extra)
+            # red before the change (M4): main's usage line does not name the options
+            self.assertIn("[--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]", err, extra)
+
+    def test_g_no_option_is_auth(self):                      # V1(g)
+        rc, d, t, err, src, *_ = run_rtsp(None, None)
+        self.assertEqual((rc, d["rtsp"]["username"], src), (0, "frigate", "snap\n"))
+        rc, out, _ = run_main(BASELINE, None)               # the 4-argument shape, no options at all
+        self.assertEqual(out["rtsp"]["username"], "frigate")
+
+    def test_h_no_secret_on_stderr(self):                    # V1(h)
+        for mode in ("auth", "open", "loopback"):
+            for pw in ("QZOPPASS3", '"   "', '"${QZREF:QZDEFAULT}"'):
+                rc, _d, _t, err = run_rtsp(OP % ("QZOPUSER", pw), mode)[:4]
+                self.assertEqual(rc, 0, (mode, pw))
+                for canary in ("QZOPPASS3", "QZOPUSER", "QZREF", "QZDEFAULT"):
+                    self.assertNotIn(canary, err, (mode, pw))
+
+    def test_j_scope_from_effective_listen(self):            # V1(j), U13: the hub's shape
+        hub = 'go2rtc:\n  rtsp:\n    listen: "127.0.0.1:8554"\n'
+        rc, d, t, err, src, scope, _ = run_rtsp(hub, "auth")
+        self.assertEqual((scope, src, d["rtsp"]["username"]), ("loopback\n", "snap\n", "frigate"))
+        self.assertIn(PW_LINE, t.splitlines())
+        for cfg, want in ((None, "lan\n"), ('go2rtc:\n  rtsp:\n    listen: ":8554"\n', "lan\n"),
+                          ('go2rtc:\n  rtsp:\n    listen: ""\n', "off\n"),
+                          ('go2rtc:\n  rtsp:\n    listen: "192.0.2.5:8554"\n', "lan\n")):
+            self.assertEqual(run_rtsp(cfg, "auth")[5], want, cfg)
+        self.assertEqual(run_rtsp(None, "loopback")[5], "loopback\n")
+
+    def test_scope_ipv6_and_names(self):                     # Review Focus 3
+        for listen, want in (("[::]:8554", "lan"), ("[::1]:8554", "loopback"), ("localhost:8554", "loopback"),
+                             ("127.8.9.1:8554", "loopback"), ("0.0.0.0:8554", "lan")):
+            self.assertEqual(g2r.listen_scope(listen), want, listen)
+        self.assertEqual(g2r.listen_scope(""), "off")
+        self.assertEqual(g2r.listen_scope(8554), "lan")
+
+    def test_k_operator_ref_kept_with_warn(self):            # V1(k), N3
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"${SOME_NAME}"'), "auth")
+        self.assertEqual((d["rtsp"]["password"], src), ("${SOME_NAME}", "operator\n"))
+        self.assertIn("operator go2rtc.rtsp rtsp.password is a ${...} reference", err)
+        self.assertNotIn("SOME_NAME", err)
+
+    def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")
+        self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))
+        rc, d, t, err, src, *_ = run_rtsp(OP % ('"${X:}"', "QZOPPASS4"), "auth")
+        self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))
+        self.assertIn("(rtsp.username)", err)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ('"${X:secret}"', "QZOPPASS5"), "auth")
+        self.assertEqual((d["rtsp"]["username"], src), ("${X:secret}", "operator\n"))
+        self.assertIn("rtsp.username is a ${...} reference", err)
+
+    def test_snap_ref_in_operator_field_is_invalid(self):
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"${GO2RTC_RTSP_PASSWORD}"'), "auth")
+        self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))
+
+    def test_rtsp_section_not_mapping_or_null_listen(self):  # Review Focus 1, PD7
+        for cfg in ("go2rtc:\n  rtsp:\n", "go2rtc:\n  rtsp: x\n", "go2rtc:\n  rtsp:\n    listen:\n"):
+            rc, d, t, err, src, scope, _ = run_rtsp(cfg, "auth")
+            self.assertEqual((rc, d["rtsp"]["listen"], scope, src), (0, ":8554", "lan\n", "snap\n"), cfg)
+            self.assertIn("go2rtc.rtsp is not a mapping, or has no listen; using listen :8554", err)
+        # loopback mode with a non-mapping section: operator_rtsp is the string "x"; no traceback (plan review nit 18)
+        rc, d, t, err, src, scope, _ = run_rtsp("go2rtc:\n  rtsp: x\n", "loopback")
+        self.assertEqual((rc, d["rtsp"]["listen"], scope), (0, "127.0.0.1:8554", "loopback\n"))
+
+    def test_unparseable_config_still_auth(self):            # Review Focus 4
+        rc, d, t, err, src, scope, _ = run_rtsp("go2rtc: [unclosed\n", "auth")
+        self.assertEqual((rc, d["rtsp"]["username"], src, scope), (0, "frigate", "snap\n", "lan\n"))
+
+    def test_constants_match_lib_rtsp(self):                 # PD1
+        lib = (REPO / "spike/bin/lib-rtsp.sh").read_text()
+        val = lambda k: re.search(r"^%s=(\S+)" % k, lib, re.M).group(1)
+        self.assertEqual(val("RTSP_ACCESS_DEFAULT"), g2r.DEFAULT_RTSP_ACCESS)
+        self.assertEqual(val("RTSP_USER"), g2r.SNAP_RTSP_USERNAME)
+        self.assertEqual(val("RTSP_PW_NAME"), g2r.SNAP_RTSP_PASSWORD_NAME)
+        self.assertEqual(g2r.SNAP_RTSP_PASSWORD_REF, "${%s}" % g2r.SNAP_RTSP_PASSWORD_NAME)
+
+    def test_default_marker_dir_is_output_dir(self):         # R5
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d, "go2rtc.yaml.in"); base.write_text(BASELINE)
+            out = Path(d, "go2rtc.yaml")
+            argv = ["go2rtc-config-gen.py", str(base), str(Path(d, "config.yml")), SNAP, str(out)]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+                rc = g2r.main()
+            self.assertEqual(rc, 0)
+            self.assertEqual(Path(d, "rtsp-credentials.source").read_text(), "snap\n")
+            self.assertEqual(Path(d, "rtsp-listen.scope").read_text(), "lan\n")
+
+
+
 if __name__ == "__main__":
     unittest.main()
