@@ -1,0 +1,12 @@
+[Unit]
+Description=W-18 ufw lock-out guard: re-arm the revert timer after an unconfirmed change
+ConditionPathExists=/root/hub-fw/armed
+ConditionPathExists=/root/hub-fw/ufw-guard.sh
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+ExecStart=/bin/sh /root/hub-fw/ufw-guard.sh boot
+
+[Install]
+WantedBy=multi-user.target

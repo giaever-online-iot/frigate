@@ -42,6 +42,17 @@ ssh_live() {    # an SSH allow from any source is loaded in both families (befor
     ip6tables-legacy -S 2>/dev/null | grep -Eq -- '^-A ufw6-(before|user)-input -p tcp (-m tcp )?--dport 22 -j ACCEPT$'
 }
 
+user_short() {  # a user rules file holds more rules than its loaded chain: that file did not load
+  for fam in 4 6; do
+    if [ "$fam" = 4 ]; then file=user.rules; c=ufw-user-input; b=iptables-legacy
+    else file=user6.rules; c=ufw6-user-input; b=ip6tables-legacy; fi
+    want=$(grep -c "^-A $c " "$ETC/ufw/$file" 2>/dev/null || true)
+    have=$($b -S "$c" 2>/dev/null | grep -c '^-A ' || true)
+    if [ "${have:-0}" -lt "${want:-0}" ]; then return 0; fi
+  done
+  return 1
+}
+
 last_line() { awk 'NF { l = $0 } END { print l }' "$1" 2>/dev/null || true; }
 
 persisted_ok() {   # what the next boot loads: complete user rules files, a whole default/ufw, ENABLED=yes
@@ -203,6 +214,40 @@ case "${1:-}" in
       echo "ufw-guard: the revert fired while confirming: ufw is DISABLED. Check: status" >&2; exit 1
     fi ;;
   revert) revert ;;
+  boot)   # S1: the timer first; the marker rewrite is best effort (a disk that takes no writes must not stop the revert)
+    if [ -e "$DIR/armed" ]; then
+      start_timer || { echo "ufw-guard: arming FAILED at boot" >&2; exit 1; }
+      write_marker boot 2> /dev/null ||
+        echo "ufw-guard: revert timer armed, but the marker could not be rewritten (disk not taking writes?); confirm still works: the boot id changed" >&2
+    fi ;;
+  bootcheck)   # D18: runs after ufw.srv at every boot
+    if ! grep -q '^ENABLED=' "$CONF" 2>/dev/null; then
+      echo "ufw-guard: bootcheck: ufw.conf has no ENABLED line (ufw absent or file damaged): lifting the shield" >&2
+      sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }; exit 0
+    fi
+    if ! grep -qx 'ENABLED=yes' "$CONF"; then echo "bootcheck: ufw off: lifting the shield"
+      sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }; exit 0; fi
+    if ! loaded_ok || ! ssh_live; then   # S6: one retry first (ufw's bin/srv skips the start on its first run after a refresh)
+      echo "ufw-guard: bootcheck: ufw is on but its base rules or its SSH allow did not load: retrying the load once" >&2
+      ok=yes; open_input   # R1: SSH first: the retry's ufw call takes a lock file on the disk and may hang (H16); a full load sets the policies back
+      timeout -k 5 120 "$UFW" --force enable > /dev/null 2>&1 || true   # already ENABLED: ufw writes no conf; loads only if nothing is loaded
+    fi
+    if ! loaded_ok || ! ssh_live; then
+      echo "ufw-guard: bootcheck: still not loaded: taking ufw down for this boot, SHIELD KEPT: SSH only" >&2
+      revert || true
+      sed -i 's/^ENABLED=.*/ENABLED=yes/' "$CONF" && sync ||   # S6: not persisted: the next boot tries again, behind the shield
+        echo "ufw-guard: bootcheck: could not restore ENABLED=yes: the next boot comes up with ufw off" >&2
+      exit 1
+    fi
+    sh "$SHIELD" lift || { echo "ufw-guard: bootcheck: shield NOT lifted: SSH only" >&2; exit 1; }
+    if user_short; then
+      echo "ufw-guard: bootcheck: user rules NOT loaded: LAN holes closed, SSH open (repair: arm, sudo ufw reload, confirm)" >&2; exit 1
+    fi
+    echo "bootcheck: ok: ufw loaded with SSH allowed; shield lifted" ;;
+  ssh-allow)
+    ssh_allow_one before.rules ufw || exit 1
+    ssh_allow_one before6.rules ufw6 || exit 1
+    echo "ssh-allow: takes effect at the next ufw start (sudo ufw reload under arm, or boot)" ;;
   status)
     timeout -k 5 60 "$UFW" status verbose || true
     echo "== legacy policies"; iptables-legacy -S | grep '^-P' || true; ip6tables-legacy -S | grep '^-P' || true

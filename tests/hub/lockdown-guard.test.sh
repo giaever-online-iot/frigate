@@ -124,4 +124,69 @@ check "X8 connection older than the last edit: rc 1" 1 "$(rc X8)"; has "X8 says 
 new_hub X7b; g X7b enable; sed -i '/^IPV6=/d' "$T/X7b/etc/default/ufw"; PID=790 g X7b confirm; check "X7b default/ufw without IPV6: rc 1" 1 "$(rc X7b)"
 # hygiene: the guard never restores or flushes tables, never touches Docker
 for n in L1 L3 L6 L11 L12a H2; do hasnt "$n never iptables-restore / flush-all / nat / DOCKER write" '(restore|flush-all| -t nat| -[ADINFX] DOCKER)' "$(S $n)/calls"; done
+# H13 power loss before confirm: the transient timer is gone, the marker survives; boot re-arms
+new_hub H13; g H13 enable; rm -f "$(S H13)/timer.active"; : > "$(S H13)/calls"
+echo boot-2 > "$T/H13/proc/sys/kernel/random/boot_id"; echo "30.00 10.00" > "$T/H13/proc/uptime"   # the reboot: new boot id, small uptime
+printf 'cpu 0\nbtime %s\n' "$(date +%s)" > "$T/H13/proc/stat"
+g H13 boot; check "H13 boot: rc 0" 0 "$(rc H13)"; check "H13 timer re-armed" yes "$(timer H13)"
+has "H13 re-armed timer reverts" 'ufw-guard\.sh revert$' "$(S H13)/timer.cmd"; has "H13 marker now conn=boot" '^conn=boot$' "$T/H13/fw/armed"
+before "H13 at boot the timer comes before the marker rewrite (S1)" "$(S H13)/calls" '^systemd-run ' '^sync .*'
+PID=790 g H13 confirm; check "H13 a connection opened after the boot re-arm may confirm" 0 "$(rc H13)"
+new_hub H14; g H14 boot; check "H14 no marker: rc 0" 0 "$(rc H14)"; hasnt "H14 no marker: no timer" '^systemd-run ' "$(S H14)/calls"
+new_hub H15; g H15 enable; rm -f "$(S H15)/timer.active"; touch "$(S H15)/systemd-run.fails"; g H15 boot
+check "H15 boot arm fails: rc 1" 1 "$(rc H15)"; has "H15 says arming FAILED" 'arming FAILED at boot' "$T/H15.err"
+# H16 the boot-guard unit text (spec 7.7)
+U=tests/hub/lockdown/hub-ufw-guard.service
+for l in '^ConditionPathExists=/root/hub-fw/armed$' '^ConditionPathExists=/root/hub-fw/ufw-guard\.sh$' '^Type=oneshot$' '^TimeoutStartSec=30s$' '^ExecStart=/bin/sh /root/hub-fw/ufw-guard\.sh boot$' '^WantedBy=multi-user\.target$'; do has "H16 unit: $l" "$l" "$U"; done
+# H17 ssh-allow (D2): one rule after the ESTABLISHED anchor, both families, atomic, idempotent, mode kept
+new_hub H17; chmod 640 "$T/H17/etc/ufw/before.rules"; cp "$T/H17/etc/ufw/before.rules" "$T/H17.orig"; g H17 ssh-allow
+check "H17 rc 0" 0 "$(rc H17)"
+check "H17 v4: exactly the comment and the rule added" 2 "$(diff "$T/H17.orig" "$T/H17/etc/ufw/before.rules" | grep -c '^>')"
+grep -A2 -- '-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' "$T/H17/etc/ufw/before.rules" > "$T/H17.ctx"
+has "H17 v4 rule right after the anchor" '^-A ufw-before-input -p tcp --dport 22 -j ACCEPT$' "$T/H17.ctx"
+has "H17 v6 rule" '^-A ufw6-before-input -p tcp --dport 22 -j ACCEPT$' "$T/H17/etc/ufw/before6.rules"
+check "H17 mode kept" 640 "$(stat -c %a "$T/H17/etc/ufw/before.rules")"
+cp "$T/H17/etc/ufw/before.rules" "$T/H17.once"; g H17 ssh-allow; check "H17 idempotent" 0 "$(cmp -s "$T/H17.once" "$T/H17/etc/ufw/before.rules"; echo $?)"
+has "H17 second run says already present" 'already present' "$T/H17.out"
+if [ "$(id -u)" != 0 ]; then   # H18 a dir that takes no writes leaves the file byte-identical and no temp file
+  new_hub H18; cp "$T/H18/etc/ufw/before.rules" "$T/H18.orig"; chmod 500 "$T/H18/etc/ufw"; g H18 ssh-allow
+  check "H18 rc 1" 1 "$(rc H18)"; check "H18 unchanged" 0 "$(cmp -s "$T/H18.orig" "$T/H18/etc/ufw/before.rules"; echo $?)"
+  check "H18 no temp left" 0 "$(find "$T/H18/etc/ufw" -name '.before*' | wc -l)"; chmod 700 "$T/H18/etc/ufw"
+fi
+new_hub H19; sed -i '/RELATED,ESTABLISHED/d' "$T/H19/etc/ufw/before.rules"; cp "$T/H19/etc/ufw/before.rules" "$T/H19.orig"; g H19 ssh-allow
+check "H19 missing anchor: rc 1" 1 "$(rc H19)"; check "H19 unchanged" 0 "$(cmp -s "$T/H19.orig" "$T/H19/etc/ufw/before.rules"; echo $?)"
+# B1-B6 bootcheck: D18's decision table, row by row
+new_hub B1 yes; g B1 bootcheck; check "B1 sane ufw: rc 0" 0 "$(rc B1)"; has "B1 lifted" '^hub-fw-shield\.sh lift' "$(S B1)/calls"; check "B1 ufw stays" active "$(uactive B1)"
+new_hub B2; touch "$(S B2)/ufw.no-base"; ST=$(S B2) HUBFW_UFW_ETC=$T/B2/etc "$STUBS/ufw" --force enable > /dev/null; : > "$(S B2)/calls"; g B2 bootcheck
+check "B2 base not loaded: rc 1" 1 "$(rc B2)"; hasnt "B2 shield kept" '^hub-fw-shield\.sh lift' "$(S B2)/calls"
+check "B2 ufw reverted" inactive "$(uactive B2)"; check "B2 INPUT v4 ACCEPT" ACCEPT "$(pol B2 4 INPUT)"; has "B2 says SHIELD KEPT" 'SHIELD KEPT' "$T/B2.err"
+has "B2 retried once first (S6)" '^ufw --force enable' "$(S B2)/calls";
+before "B2 SSH opened before the retry's ufw call (R1)" "$(S B2)/calls" '^iptables-legacy -P INPUT ACCEPT' '^ufw --force enable'; has "B2 ENABLED=yes kept on disk: the next boot tries again (S6)" '^ENABLED=yes$' "$T/B2/etc/ufw/ufw.conf"
+new_hub B3; touch "$(S B3)/ufw.no-ssh"; ST=$(S B3) HUBFW_UFW_ETC=$T/B3/etc "$STUBS/ufw" --force enable > /dev/null; : > "$(S B3)/calls"; g B3 bootcheck
+check "B3 no SSH allow: rc 1" 1 "$(rc B3)"; hasnt "B3 shield kept" '^hub-fw-shield\.sh lift' "$(S B3)/calls"; check "B3 ufw reverted" inactive "$(uactive B3)"
+before "B3 SSH opened before the retry's ufw call (R1)" "$(S B3)/calls" '^iptables-legacy -P INPUT ACCEPT' '^ufw --force enable'
+new_hub B4; g B4 bootcheck; check "B4 ufw off: rc 0" 0 "$(rc B4)"; has "B4 lifted" '^hub-fw-shield\.sh lift' "$(S B4)/calls"
+new_hub B5; printf 'LOGLEVEL=low\n' > "$T/B5/etc/ufw/ufw.conf"; g B5 bootcheck; check "B5 no ENABLED line: rc 0" 0 "$(rc B5)"; has "B5 warns" 'no ENABLED line' "$T/B5.err"
+new_hub B6 yes; sed -i '/ufw-user-input -p tcp -m tcp --dport 22/d' "$(S B6)/xt.legacy.4"; echo '-A ufw-before-input -p tcp -m tcp --dport 22 -j ACCEPT' >> "$(S B6)/xt.legacy.4"
+g B6 bootcheck; check "B6 user rules not loaded, SSH via before.rules: rc 1" 1 "$(rc B6)"; has "B6 lifted" '^hub-fw-shield\.sh lift' "$(S B6)/calls"
+has "B6 warns user rules" 'user rules NOT loaded' "$T/B6.err"; check "B6 ufw stays" active "$(uactive B6)"
+# S1 (fix wave 1) power cut before confirm, and at boot the disk takes no writes: the revert timer must still be armed
+if [ "$(id -u)" != 0 ]; then
+  new_hub X1; g X1 enable; rm -f "$(S X1)/timer.active"; : > "$(S X1)/calls"
+  echo boot-2 > "$T/X1/proc/sys/kernel/random/boot_id"; echo "30.00 10.00" > "$T/X1/proc/uptime"   # the reboot: new boot id, booted just now
+  printf 'cpu 0\nbtime %s\n' "$(date +%s)" > "$T/X1/proc/stat"
+  chmod 500 "$T/X1/fw"; g X1 boot; chmod 700 "$T/X1/fw"
+  check "X1 boot with a read-only disk: timer armed anyway" yes "$(timer X1)"; check "X1 rc 0" 0 "$(rc X1)"
+  has "X1 warns the marker could not be rewritten" 'marker' "$T/X1.err"; has "X1 the marker still names the old boot" '^boot-id=boot-1$' "$T/X1/fw/armed"
+  proc "$T/X1/proc" 640 1 sshd-session 2500; proc "$T/X1/proc" 690 640 sudo 2501   # a connection opened 25 s after the reboot
+  PID=690 g X1 confirm
+  check "X1 a post-reboot connection confirms (the old marker names the old boot)" 0 "$(rc X1)"
+fi
+# S6 bootcheck retries the load once (ufw's bin/srv skips the start on its first run after a refresh)
+new_hub X6; sed -i 's/^ENABLED=.*/ENABLED=yes/' "$T/X6/etc/ufw/ufw.conf"; touch "$(S X6)/ufw.enabled"; g X6 bootcheck
+check "X6 not loaded, retry loads it: rc 0" 0 "$(rc X6)"; has "X6 retried" '^ufw --force enable' "$(S X6)/calls"; hasnt "X6 the retry wrote no ufw.conf (no reload)" '^ufw (reload|disable)' "$(S X6)/calls"; has "X6 lifted" '^hub-fw-shield\.sh lift' "$(S X6)/calls"
+check "X6 the successful retry put the default drop back (ufw sets policies last)" DROP "$(pol X6 4 INPUT)"
+# S2 (bootcheck side): a shield that does not lift is reported, whatever the branch
+new_hub B8 yes; touch "$(S B8)/shield.lift-fails"; g B8 bootcheck; check "B8 lift fails: rc 1" 1 "$(rc B8)"; has "B8 says NOT lifted" 'shield NOT lifted' "$T/B8.err"
+new_hub B8b; touch "$(S B8b)/shield.lift-fails"; g B8b bootcheck; check "B8b ufw off, lift fails: rc 1" 1 "$(rc B8b)"
 exit "$fail"
