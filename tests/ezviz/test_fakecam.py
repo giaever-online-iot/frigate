@@ -75,7 +75,7 @@ class FakeCamTests(unittest.TestCase):
                 list(st.iter_packets(max_packets=1))
         s = json.loads(stats.read_text())
         self.assertEqual(sorted(s), sorted(["connects", "logins_ok", "logins_rejected", "keepalives",
-                                            "media_sessions", "attempt_on_disk_at_accept"]))
+                                            "media_sessions", "attempt_on_disk_at_accept", "no_video_at"]))
         self.assertEqual((s["logins_rejected"], s["connects"], s["logins_ok"]), (1, 1, 0))
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=5)

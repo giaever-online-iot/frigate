@@ -1,0 +1,17 @@
+[Unit]
+Description=W-18 boot shield: SSH-only until ufw has loaded
+DefaultDependencies=no
+Wants=network-pre.target
+After=systemd-modules-load.service local-fs.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/root/hub-fw/hub-fw-shield.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=30s
+ExecStart=/bin/sh /root/hub-fw/hub-fw-shield.sh shield
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake ssh for lockdown-health.test.sh: logs argv; $ST/ssh.out is printed, $ST/ssh.rc is the exit code.
+echo "ssh $*" >> "$ST/calls"; cat "$ST/ssh.out" 2>/dev/null; exit "$(cat "$ST/ssh.rc" 2>/dev/null || echo 0)"

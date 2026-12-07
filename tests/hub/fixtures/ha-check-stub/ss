@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake ss for ha-check.test.sh: `ss -ltnH` prints the file $HC_SS; an empty or missing file models a failing ss.
+[ "$*" = "-ltnH" ] || { echo "fake ss: unexpected: $*" >&2; exit 97; }
+[ -s "${HC_SS:-}" ] || exit 1
+cat "$HC_SS"

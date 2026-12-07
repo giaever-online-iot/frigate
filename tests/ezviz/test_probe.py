@@ -19,19 +19,16 @@ from pathlib import Path
 
 import fixtures
 from ezviz_source import policy
-from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, evs, rec
+from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
 PROBE = HERE / "probe.py"
-SNAP_FILE = Path(os.environ.get("M7C_AMD64_SNAP") or Path.home() / ".cache/frigate-m7c-evidence/amd64/frigate_0.18.2_amd64.snap")
 LINE = re.compile(
     r"^probe cam1: end=(?P<end>\w+) login_ok=(?P<login_ok>\d+) published=(?P<published>[01]) "
     r"session_s=(?P<session_s>[\d.]+) first_irap_s=(?P<first_irap_s>[\d.]+) render_s=(?P<render_s>[\d.]+) "
     r"keepalive_sent=(?P<keepalive_sent>\d+) keepalive_failed=(?P<keepalive_failed>\d+) "
     r"frames=(?P<frames>\d+) decode_errors=(?P<decode_errors>\d+) rtp_ts_monotonic=(?P<mono>[\d.]+) "
     r"rtp_ts_step_mode=(?P<mode>\d+) rtp_ts_step_p99_dev=(?P<dev>\d+) pts_seen=(?P<pts>\[[\d, ]*\])$")
-
-_TOOLS = {}
 
 
 def _pgrp(stat: Path):
@@ -41,31 +38,6 @@ def _pgrp(stat: Path):
     except (OSError, IndexError):
         return None
     return int(f[2]) if f[0] != "Z" else None
-
-
-def real_ffmpeg() -> str:
-    """$W23_REAL_FFMPEG, else the snap's ffmpeg (n8.1.1, in usr/lib/ffmpeg/8.0) unsquashed from the local amd64 snap
-    file, else PATH, else skip."""
-    if "ff" in _TOOLS:
-        return _TOOLS["ff"]
-    env = os.environ.get("W23_REAL_FFMPEG")
-    if env and os.access(env, os.X_OK):
-        _TOOLS["ff"], _TOOLS["src"] = env, "W23_REAL_FFMPEG"
-    elif SNAP_FILE.is_file() and shutil.which("unsquashfs"):
-        d = tempfile.mkdtemp(prefix="w23-probe-ff-")
-        unittest.addModuleCleanup(shutil.rmtree, d, True)
-        subprocess.run(["unsquashfs", "-q", "-n", "-d", d + "/r", str(SNAP_FILE), "usr/lib/ffmpeg/8.0/bin/ffmpeg"],
-                       capture_output=True, timeout=600)
-        ff = d + "/r/usr/lib/ffmpeg/8.0/bin/ffmpeg"
-        if os.access(ff, os.X_OK):
-            _TOOLS["ff"], _TOOLS["src"] = ff, "snap file 8.0"
-    if "ff" not in _TOOLS and shutil.which("ffmpeg"):
-        _TOOLS["ff"], _TOOLS["src"] = shutil.which("ffmpeg"), "PATH"
-    if "ff" not in _TOOLS:
-        raise unittest.SkipTest("no real ffmpeg: set W23_REAL_FFMPEG, provide the amd64 snap file, or install ffmpeg")
-    ver = subprocess.run([_TOOLS["ff"], "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
-    sys.stderr.write("probe tests: ffmpeg from %s: %s\n" % (_TOOLS["src"], ver))
-    return _TOOLS["ff"]
 
 
 class ProbeCase(unittest.TestCase):

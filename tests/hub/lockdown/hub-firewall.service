@@ -1,0 +1,17 @@
+[Unit]
+Description=Hub host firewall (W-18): HUB-INPUT chains
+DefaultDependencies=no
+Wants=network-pre.target systemd-modules-load.service local-fs.target
+After=systemd-modules-load.service local-fs.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/root/hub-fw/hub-fw.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=30s
+ExecStart=/bin/sh /root/hub-fw/hub-fw.sh boot
+
+[Install]
+WantedBy=multi-user.target

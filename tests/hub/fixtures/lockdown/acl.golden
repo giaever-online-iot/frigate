@@ -1,0 +1,6 @@
+rules = [
+	{"permit": "allow", "username": "fu", "action": "pubsub", "topics": ["frigate/#"]}
+	{"permit": "allow", "username": "hu", "action": "subscribe", "topics": ["homeassistant/#", "frigate/#"]}
+	{"permit": "allow", "username": "hu", "action": "publish", "topics": ["homeassistant/#", "frigate/profile/set", "frigate/+/set", "frigate/+/+/set", "frigate/+/ptz"]}
+	{"permit": "deny"}
+]

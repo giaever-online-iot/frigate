@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake systemctl for the revert timer: is-active tests $ST/timer.active; stop removes it (first firing it if $ST/fire-on-stop).
+echo "systemctl $*" >> "$ST/calls"
+case ${1:-} in
+  is-active) [ -e "$ST/timer.active" ] ;;
+  stop) if [ -e "$ST/fire-on-stop" ] && [ -e "$ST/timer.active" ]; then rm -f "$ST/fire-on-stop"; sh -c "$(cat "$ST/timer.cmd")" > /dev/null 2>&1; fi
+        rm -f "$ST/timer.active" ;;
+  is-failed) [ -e "$ST/unit.failed" ] ;;
+  list-timers) [ -e "$ST/timer.active" ] && echo "hub-ufw-revert.timer active" ; true ;;
+  *) true ;;
+esac
