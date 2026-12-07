@@ -1,5 +1,7 @@
 # W-15 Home Assistant hookup — Implementation Plan (Frigate on the hub)
 
+**Revision 2 (2026-12-07):** fix wave for the plan review at `2be7a36` (W-15 attachment A1, approve with changes): all six should-fixes SF1–SF6 and the five nits N1–N5 folded in, each marked *(plan rev 2, SFn/Nn)*. The spec (`87f418c`) is unchanged; no fix needed a spec change.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to carry out the LAPTOP tasks task by task. Steps use checkbox (`- [ ]`) syntax for tracking. **HUB steps are not for subagents:** each one needs the maintainer's direct go at that moment (§4).
 
 **Goal:** Home Assistant (HA) on the hub shows both Frigate cameras and Frigate's detections through the Frigate integration only: live video, occupancy, counts, the latest snapshot and the on/off switches. No camera is added twice. MQTT runs on loopback with Frigate's own broker login.
@@ -25,7 +27,7 @@ Evidence tags as in the spec. Upstream sources were re-read for this plan at pin
 | C3 | W-23's helper passes **no audio** (`-an`, W-23 D10). | Spec H5 note: "no live audio" is now certain, not likely. H265 video playback in HA's player is still the open point (exit 3 rule unchanged). | §4.3 H5 |
 | C4 | Camera logins live in snap-owned camera files, not in `config.yml` (W-23 §6.1, §6.3). Frigate 0.18.2 also masks credentials in `go2rtc.streams` in `/api/config` (`frigate/api/app.py:362-377`) and replaces a saved MQTT password with a sentinel (`:305-306`; `frigate/util/config.py:47-57`). | Spec R4 (diagnostics leak camera passwords) no longer applies to these cameras on the hub. The rule "do not share HA diagnostics unredacted" stays: the file still names hosts and paths. | §4.4 |
 | C5 | HA viewing is one more consumer of go2rtc's existing producer. | It costs **no camera login** and nothing from W-23's login budget (W-23 D2: one login per stream start, shared by all consumers; the stream is preloaded). Frigate's "Save & Restart" restarts Frigate only; go2rtc and the helpers keep running. | F1 note |
-| C6 | `tests/hub/make-config.sh` (W-23's reviewed writer of the hub's `config.yml`) rebuilds the file from `config.yml.pre-h4` on every run with `mqtt: {enabled: false}` and no `go2rtc.streams` for the cameras. | **Any later make-config run silently undoes F1** (MQTT off, password and placeholders gone). A clean Frigate stop sends no last will, so HA would keep a stale retained `online`. | PD5: F1 after W-23's last planned make-config run; Task 1's `--stage after` detects the drift; open question OQ2 |
+| C6 | `tests/hub/make-config.sh` (W-23's reviewed writer of the hub's `config.yml`) rebuilds the file from `config.yml.pre-h4` on every run with `mqtt:` / `  enabled: false` *(plan rev 2, SF1)* and no `go2rtc.streams` for the cameras. | **Any later make-config run silently undoes F1** (MQTT off, password and placeholders gone). A clean Frigate stop sends no last will, so HA would keep a stale retained `online`. | PD5: F1 after W-23's last planned make-config run; Task 1's `--stage after` detects the drift; open question OQ2 |
 | C7 | The hub has the Canonical `ufw` snap, with two allows for 8971 from the two home networks (W-23 F4, his instruction 2026-11-22). | Spec D12 ("once W-18 opens 8971") already holds: the Frigate-side steps can use `https://<HUB_HOST>:8971`; the SSH tunnel stays the fallback. Spec D1's remark that Ubuntu Core has no ufw is out of date, but D1 does not depend on it: :5000 is bound to `127.0.0.1` by the snap (`spike/config/nginx/listen.conf.in:9` on `origin/main`) and refused as `ports.https` by the configure hook. | §4.2 F1; OQ3 |
 | C8 | W-18 (hub lockdown: ufw firewall plus NanoMQ logins) is being built (`feat/w18-hub-lockdown`). | G2 is unchanged: W-18's broker part applied and verified (anonymous refused, V7) before F1. W-18's ACL rows (W-18 spec §7.4) were written against v5.15.6; this plan re-grepped every `async_publish` in v5.16.0: `frigate/<cam>/<switch>/set`, `…/motion_contour_area/set`, `…/motion_threshold/set`, `…/enabled/set`, `…/motion/set`, `…/ptz` and `frigate/profile/set` (`switch.py:139-141`, `number.py:84-86, 177-179`, `camera.py:243-251`, `select.py:63`). All are covered by W-18's rows. | G2 (§4.1); S12 |
 | C9 | W-16 (go2rtc restream login default) is still open. go2rtc's RTSP listener is on loopback: make-config writes `rtsp.listen: 127.0.0.1:8554` and `webrtc.listen: 127.0.0.1:8555` by default (`make-config.sh`, `M7C_GO2RTC_RTSP_LISTEN`, `M7C_GO2RTC_WEBRTC_LISTEN`). | G5 passes on the bind alone; W-16 is not a prerequisite. Spec D7 (go2rtc asks loopback clients for no login) re-verified at v1.9.14: `internal/rtsp/rtsp.go:72-75`. | Task 1 checks the bind; S3 |
@@ -59,6 +61,8 @@ Binding for this plan; each gives its reason. They refine the spec; none overrid
 | `tests/test_go2rtc_config_gen.py` | 2 | two tests added to `TestEzvizEmission` (modify) |
 
 **Dry run while planning (2026-12-07).** The code blocks of Tasks 1 and 2 were extracted from this file into a scratch copy of `origin/main` at `a7ba54b38801a2e8d9c10df87a8b609c9ec20d6f` (not a worktree, nothing committed) and run on the laptop: `ha-check.test.sh` red first without the script (`FAIL - gate: all good -> 0 [want 0 got 127]`), then 67 `ok` and `ha-check.test: all ok`; `ha-check.mutate.sh` 21 of 21 killed, exit 0; shellcheck **0.9.0** (the laptop's; CI has 0.11, not run) with the CI flags: no output; `test_go2rtc_config_gen.py` 25 tests OK; Task 2's mutant turned `test_operator_empty_placeholder_replaced` and `test_operator_cam1_dropped_redacted` red and was restored. The implementer still runs every step: the dry run shows the plan's code works, it is not the build's evidence.
+
+**Dry run of revision 2 (2026-12-07)** *(plan rev 2)*. Same method, a fresh `mktemp -d` scratch copy of `origin/main` at `a7ba54b`, run under the suites lock: `ha-check.test.sh` 75 `ok`, `ha-check.test: all ok`; `ha-check.mutate.sh` 26 of 26 killed, exit 0 (a first run had M25 surviving; the `g_exec` case, another `exec:` source on cam2, was added for it); shellcheck 0.9.0 with the CI flags: no output; `test_go2rtc_config_gen.py` OK; Task 2's first mutant turned `test_operator_empty_placeholder_replaced` (and `test_operator_cam1_dropped_redacted`) red, the second turned `test_empty_placeholder_without_camera_file_stays_inert` red; both restored.
 
 ### Task 0: worktree
 
@@ -151,7 +155,7 @@ MQ_ON='{"enabled": true, "host": "127.0.0.1", "port": 1883, "topic_prefix": "fri
 mq() { python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); exec(sys.argv[2]); print(json.dumps(d))' "$MQ_ON" "$1"; }
 PLACE='{"cam1": [], "cam2": []}'
 LEAK='{"cam9": "rtsp://admin:QZCAMCANARY@192.0.2.9/x"}'
-GS_OK='{"cam1": {"producers": [{"url": "exec:/snap/frigate/x2/bin/ezviz-source cam1 {output}"}]}, "cam2": {"producers": []}}'
+GS_OK='{"cam1": {"producers": [{"url": "exec:/snap/frigate/x2/bin/ezviz-source cam1 {output}#killsignal=15#killtimeout=5"}]}, "cam2": {"producers": [{"format_name": "rtsp", "source": "exec:/snap/frigate/x2/bin/ezviz-source cam2 {output}#killsignal=15#killtimeout=5", "bytes_recv": 123}]}}'
 
 # mk CASE MQTT GO2RTC-STREAMS CAM2-LIVE-STREAM CAM2-FPS GO2RTC-API-STREAMS: Frigate's /config and /stats, go2rtc's
 # /api/streams for one case, under $T/www/CASE/{f,g}.
@@ -170,7 +174,7 @@ EOF
 printf '%s\n' 'LISTEN 0 511 127.0.0.1:5000 0.0.0.0:*' 'LISTEN 0 128 127.0.0.1:5001 0.0.0.0:*' \
   'LISTEN 0 4096 127.0.0.1:1984 0.0.0.0:*' 'LISTEN 0 4096 127.0.0.1:8554 0.0.0.0:*' \
   'LISTEN 0 4096 127.0.0.1:8555 0.0.0.0:*' 'LISTEN 0 511 0.0.0.0:8971 0.0.0.0:*' 'LISTEN 0 511 [::]:8971 [::]:*' \
-  'LISTEN 0 128 127.0.0.1:1883 0.0.0.0:*' 'LISTEN 0 128 192.0.2.77:8123 0.0.0.0:*' > "$T/ss.ok"
+  'LISTEN 0 128 127.0.0.1:1883 0.0.0.0:*' 'LISTEN 0 128 192.0.2.77:8123 0.0.0.0:*' 'LISTEN 0 128 [::1]:5001 [::]:*' > "$T/ss.ok"
 sed 's/127\.0\.0\.1:8554/0.0.0.0:8554/' "$T/ss.ok" > "$T/ss.8554any"
 sed 's/127\.0\.0\.1:5000/[::]:5000/' "$T/ss.ok" > "$T/ss.5000any"
 sed 's/127\.0\.0\.1:1883/192.0.2.77:1883/' "$T/ss.ok" > "$T/ss.1883lan"
@@ -225,6 +229,14 @@ has "gate: fps FAIL" "FAIL camera cam2: camera_fps 0.00, want > 0" "$(R g_fps)"
 mk g_g2 "$MQ_OFF" '{}' cam2 5.0 '{"cam1": {}}'
 run g_g2 gate "$T/ss.ok"; check "gate: go2rtc lacks cam2 -> 1" 1 "$rc"
 has "gate: go2rtc FAIL" "FAIL camera cam2: go2rtc serves no stream named cam2" "$(R g_g2)"
+mk g_help "$MQ_OFF" '{}' cam2 5.0 '{"cam1": {"producers": [{"url": "exec:/snap/frigate/x2/bin/ezviz-source cam1 {output}"}]}, "cam2": {"producers": [{"url": "rtsp://u:QZCAMCANARY@192.0.2.9/x"}]}}'
+run g_help gate "$T/ss.ok"; check "gate: cam2's go2rtc stream is not the helper -> 1" 1 "$rc"
+has "gate: helper FAIL (plan rev 2, SF3)" "FAIL camera cam2: go2rtc's stream cam2 is not the ezviz-source helper" "$(R g_help)"
+has "gate: helper PASS for cam1 (url form)" "PASS camera cam1: go2rtc's stream cam1 is the ezviz-source helper" "$(R g_help)"
+has "gate: helper PASS for cam2 (source form)" "PASS camera cam2: go2rtc's stream cam2 is the ezviz-source helper" "$(R g_ok)"
+mk g_exec "$MQ_OFF" '{}' cam2 5.0 '{"cam1": {"producers": [{"url": "exec:/snap/frigate/x2/bin/ezviz-source cam1 {output}"}]}, "cam2": {"producers": [{"url": "exec:/snap/frigate/x2/usr/lib/ffmpeg/8.0/bin/ffmpeg -re -i /x.mp4 -c copy -f rtsp {output}"}]}}'
+run g_exec gate "$T/ss.ok"; check "gate: cam2's stream is another exec source -> 1" 1 "$rc"
+has "gate: other exec is not the helper (plan rev 2, SF3)" "FAIL camera cam2: go2rtc's stream cam2 is not the ezviz-source helper" "$(R g_exec)"
 mk g_live "$MQ_OFF" '{}' cam2_main 5.0 "$GS_OK"
 run g_live gate "$T/ss.ok"; check "gate: cam2's first live stream is not cam2 -> 1" 1 "$rc"
 has "gate: live FAIL" "FAIL camera cam2: first live stream is not 'cam2'" "$(R g_live)"
@@ -234,6 +246,8 @@ has "gate: missing camera FAIL" "FAIL camera cam3: not in Frigate's config" "$(R
 run g_none gate "$T/ss.ok"; check "gate: Frigate and go2rtc unreachable -> 1" 1 "$rc"
 has "gate: config unreadable FAIL" "FAIL frigate /config not readable" "$(R g_none)"
 has "gate: go2rtc unreadable FAIL" "FAIL go2rtc /api/streams not readable" "$(R g_none)"
+has "gate: stats unreadable FAIL (plan rev 2, N1)" "FAIL frigate /stats not readable" "$(R g_none)"
+has "gate: [::1] counts as loopback (plan rev 2, N1)" "PASS listen 5001 loopback only" "$(R g_ok)"
 cp -r "$T/www/g_ok" "$T/www/g_extra"
 HC_EXTRA='leak=rtsp://u:QZEXTRACANARY@192.0.2.5/x' run g_extra gate "$T/ss.ok"; check "gate: unexpected hub line -> 1" 1 "$rc"
 has "gate: unexpected line is a FAIL" "FAIL hub output: 1 line(s) of an unexpected shape dropped unread" "$(R g_extra)"
@@ -297,7 +311,8 @@ Expected: red, with `FAIL - gate: all good -> 0 [want 0 got 127]` (the script do
 #      names only when they match ^[a-z0-9_]{1,32}$. A line of any other shape is dropped unread, counted, and FAILs.
 # --stage gate (before F1; spec G0, G5, decision 4's "MQTT off until G2"): listeners 5000, 5001, 1984, 8554 and 1883
 #   are loopback only; per expected camera (--cams, default cam1,cam2): Frigate has it, its first live stream is its
-#   own name, go2rtc serves a stream of that name, camera_fps > 0; Frigate's mqtt.enabled is false.
+#   own name, go2rtc serves a stream of that name whose source is the ezviz-source helper, camera_fps > 0;
+#   Frigate's mqtt.enabled is false.
 # --stage after (after F1): the same, but MQTT on with host 127.0.0.1, port 1883, user and password set, topic_prefix
 #   and client_id at their defaults, and each camera's name is a key of Frigate's own go2rtc.streams (plan PD1).
 # Not checked here: that the broker refuses anonymous clients (W-18 V7) and that HA sees frigate/available = online
@@ -386,6 +401,15 @@ def b(x):
 def sub(d, k):
     v = d.get(k) if isinstance(d, dict) else None
     return v if isinstance(v, dict) else {}
+def helper(stream, c):
+    # go2rtc lists a producer as {"url": <source>} before it runs and as its connection (with "source") after.
+    prods = stream.get("producers") if isinstance(stream, dict) else None
+    for pr in prods if isinstance(prods, list) else []:
+        for k in ("url", "source"):
+            v = pr.get(k) if isinstance(pr, dict) else None
+            if isinstance(v, str) and v.startswith("exec:") and ("/bin/ezviz-source %s " % c) in v:
+                return True
+    return False
 cfg = get(fb, ("/config", "/api/config"), H)
 print("cfg_ok=" + b(cfg is not None))
 cams = []
@@ -424,6 +448,7 @@ print("g2_ok=" + b(gs is not None))
 if gs is not None:
     for c in cams:
         print("g2.%s.stream=%s" % (c, b(c in gs)))
+        print("g2.%s.helper=%s" % (c, b(helper(gs.get(c), c))))
 EOF
 # shellcheck disable=SC2016  # $SNAP expands in the snap's shell on the hub
 RAW=$("$EXEC" exec 'snap run --shell frigate.frigate -c '"'"'"$SNAP/usr/bin/python3.11" -I -'"'" < "$PY"); rc=$?
@@ -457,6 +482,8 @@ if [ "${V[cfg_ok]:-}" = 1 ]; then
     want "cam.$c.live_first_is_name" 1 "camera $c: first live stream is its own name" \
       "camera $c: first live stream is not '$c' (G0: HA would pull a different stream)"
     want "g2.$c.stream" 1 "camera $c: go2rtc serves a stream named $c" "camera $c: go2rtc serves no stream named $c (W-23 D8)"
+    want "g2.$c.helper" 1 "camera $c: go2rtc's stream $c is the ezviz-source helper" \
+      "camera $c: go2rtc's stream $c is not the ezviz-source helper (changed on Frigate's Settings › go2rtc streams page? plan §4.4)"
     fps=${V[cam.$c.camera_fps]:-0}
     if awk -v f="$fps" 'BEGIN { exit !(f + 0 > 0) }'; then pass "camera $c: camera_fps $fps"
     else fail "camera $c: camera_fps $fps, want > 0 (G0: not detecting)"; fi
@@ -525,6 +552,11 @@ mutate "M18 dropped lines not a FAIL"           's/\[ "\$DROPPED" = 0 \] \|\| fa
 mutate "M19 master gone not exit 3"             's/nothing more checked \(exit 3\)" >&2; exit 3; \}/nothing more checked (exit 3)" >&2; exit 1; }/'
 mutate "M20 python prints the broker user"      's/print\("mqtt\.user_set=" \+ b\(bool\(m\.get\("user"\)\)\)\)/print("mqtt.user_set=" + str(m.get("user")))/'
 mutate "M21 config unreadable not a FAIL"       's/\[ "\$\{V\[cfg_ok\]:-\}" = 1 \] \|\| fail/[ "\${V[cfg_ok]:-}" = 1 ] || info/'
+mutate "M22 [::1] not counted as loopback"      's/127\.\*\|\x27\[::1\]\x27\) k=loopback/127.*) k=loopback/'
+mutate "M23 stats unreadable not a FAIL"        's/\[ "\$\{V\[stats_ok\]:-\}" = 1 \] \|\| fail/[ "\${V[stats_ok]:-}" = 1 ] || info/'
+mutate "M24 helper source not checked"         's/    want "g2\.\$c\.helper" 1 /    : want "g2.\$c.helper" 1 /'
+mutate "M25 python: any exec counts as helper" 's/v\.startswith\("exec:"\) and \("\/bin\/ezviz-source %s " % c\) in v/v.startswith("exec:")/'
+mutate "M26 python: only the url form read"    's/for k in \("url", "source"\):/for k in ("url",):/'
 exit "$bad"
 ```
 
@@ -533,21 +565,21 @@ exit "$bad"
 - [ ] **Step 8: run the mutants.**
 
 Run: `bash tests/hub/ha-check.mutate.sh`
-Expected: 21 lines `killed      - M…`, no `SURVIVED` and no `NOT APPLIED`, exit 0. A `NOT APPLIED` means the pattern no longer matches the script's text: fix the pattern to the text, never weaken the script. A `SURVIVED` means a check is missing in the suite: add the check, re-run Steps 5 and 8.
+Expected: 26 lines `killed      - M…`, no `SURVIVED` and no `NOT APPLIED`, exit 0. A `NOT APPLIED` means the pattern no longer matches the script's text: fix the pattern to the text, never weaken the script. A `SURVIVED` means a check is missing in the suite: add the check, re-run Steps 5 and 8.
 
 - [ ] **Step 9: commit.**
 
 ```bash
 git add tests/hub/ha-check.sh tests/hub/ha-check.test.sh tests/hub/ha-check.mutate.sh \
         tests/hub/fixtures/ha-check-responder.sh tests/hub/fixtures/ha-check-stub/ss tests/hub/fixtures/ha-check-stub/snap
-git commit -m "test(hub): ha-check.sh, read-only W-15 gate/after checker (listeners, MQTT block, stream placeholders), suite + 21 mutants (W-15 T1)"
+git commit -m "test(hub): ha-check.sh, read-only W-15 gate/after checker (listeners, MQTT block, stream placeholders), suite + 26 mutants (W-15 T1)"
 ```
 
 ### Task 2: pin the generator behaviour PD1 relies on
 
 **Files:** modify `tests/test_go2rtc_config_gen.py` (class `TestEzvizEmission`, after `test_operator_cam1_sub_kept`).
 
-These are **characterization tests**: they pin behaviour that already exists on `origin/main`, so they pass on their first run. Their proof of strength is Step 3's mutant, not a first red run. Say so in the commit.
+These are **characterization tests**: they pin behaviour that already exists on `origin/main`, so they pass on their first run. Their proof of strength is Step 3's two mutants (one per test), not a first red run. Say so in the commit.
 
 - [ ] **Step 1: add the tests.**
 
@@ -591,7 +623,18 @@ git checkout -- spike/bin/go2rtc-config-gen.py
 cmp spike/bin/go2rtc-config-gen.py "$ORIG" && echo restored; rm -f "$ORIG"
 ```
 
-Expected: the diff shows one changed line; the grep lists `FAIL: test_operator_empty_placeholder_replaced` (with `continue`, the operator's `[]` survives and no helper line is written) and also the existing `test_operator_cam1_dropped_redacted`; then `restored`. If the count is 0, the test does not guard PD1: strengthen it and repeat.
+Then the second mutant *(plan rev 2, N2)*, for `test_empty_placeholder_without_camera_file_stays_inert` (the operator merge must keep `[]` as it is):
+
+```bash
+ORIG=$(mktemp); cp spike/bin/go2rtc-config-gen.py "$ORIG"
+sed -i 's/^\(            \)out\[k\] = v$/\1out[k] = v if v != [] else None/' spike/bin/go2rtc-config-gen.py
+git diff --stat spike/bin/go2rtc-config-gen.py        # expect: 1 file changed, 1 insertion(+), 1 deletion(-)
+python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py' 2>&1 | grep -E '^(FAIL|ERROR):'
+git checkout -- spike/bin/go2rtc-config-gen.py
+cmp spike/bin/go2rtc-config-gen.py "$ORIG" && echo restored; rm -f "$ORIG"
+```
+
+Expected for the first mutant: the diff shows one changed line; the grep lists `FAIL: test_operator_empty_placeholder_replaced` (with `continue`, the operator's `[]` survives and no helper line is written) and also the existing `test_operator_cam1_dropped_redacted`; then `restored`. Expected for the second: the grep lists `FAIL: test_empty_placeholder_without_camera_file_stays_inert`, then `restored`. If a mutant turns no test red, the test does not guard PD1: strengthen it and repeat.
 
 - [ ] **Step 4: commit.**
 
@@ -603,7 +646,7 @@ git commit -m "test(go2rtc-config): pin that an empty operator placeholder (cam1
 ### Task 3: branch checks, push, review
 
 - [ ] **Step 1:** run the whole local set the CI runs for these files: `bash tests/hub/ha-check.test.sh`, `bash tests/hub/ssh-exec.test.sh`, `python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py'`, and Task 1 Step 6's shellcheck. Expected: all green. Record the commands and their last lines for the report.
-- [ ] **Step 2:** `git push -u origin feat/w15-ha-hookup` and wait for the `lint-test` workflow on the push (CI runs on `ubuntu-26.04`; its shellcheck is 0.11). Expected: green. A red CI run is reported with its log lines, not re-run blindly.
+- [ ] **Step 2:** `git push -u origin feat/w15-ha-hookup`. No workflow on `origin/main` triggers on `push` *(plan rev 2, SF2)* (`lint-test.yml` runs on `pull_request` to main and `workflow_dispatch`), so start it by hand: `gh workflow run lint-test.yml --ref feat/w15-ha-hookup`, then `gh run list --workflow lint-test.yml --branch feat/w15-ha-hookup -L 1` and `gh run watch <run id> --exit-status`. (A draft PR would also start it, but it starts `pr-build-snap` too; do not open one for this.) CI runs on `ubuntu-26.04`; its shellcheck is 0.11. Expected: green. A red CI run is reported with its log lines, not re-run blindly.
 - [ ] **Step 3:** report the branch head to the controller (`wishlist_report` with `commit` and `branch`) for the branch review. No merge by the worker.
 
 ## 4. HUB runbook (each step: the maintainer's direct go)
@@ -621,7 +664,7 @@ M7C_HUB_SOCK=<socket of the shared master> M7C_HUB_TARGET=<HUB_SSH> tests/hub/ha
 | # | Gate | How it is shown |
 |---|---|---|
 | G1′ | **The hub's Frigate runs both cameras under W-23's start rule** (W-23 §9.3), after the hub orchestrator's W-17 decision and W-27 deployed. This plan does not start it. | W-23's own acceptance; then HUB-1 |
-| G2 | **W-18's broker part applied and verified:** anonymous refused (W-18 V7), `<MQTT_USER_FRIGATE>` and `<MQTT_USER_HA>` with the ACL rows of W-18 §7.4, listener `127.0.0.1:1883`. Unchanged from the spec. Until it holds, MQTT stays off in Frigate. | W-18's V-checks on its card; HUB-1 checks the listener half |
+| G2 | **W-18's broker part applied and verified**, with W-18's V7 (anonymous refused) re-run on the day of F1, not only taken from W-18's card *(plan rev 2, N3)*: anonymous refused (W-18 V7), `<MQTT_USER_FRIGATE>` and `<MQTT_USER_HA>` with the ACL rows of W-18 §7.4, listener `127.0.0.1:1883`. Unchanged from the spec. Until it holds, MQTT stays off in Frigate. | W-18's V-checks on its card; HUB-1 checks the listener half |
 | HUB-1 | **Read-only (G0 and G5):** `ha-check.sh --stage gate` | exit 0: 5000/5001/1984/8554/1883 loopback only; both cameras detecting (camera_fps > 0), each served by a go2rtc stream of its own name, each with its own name as first live stream; MQTT still off. A FAIL stops the runbook here. |
 | G3 | **HA's MQTT integration** against `127.0.0.1:1883` with `<MQTT_USER_HA>` (W-18 B7). Note whether this step added it (RB6). Then listen to `homeassistant/#` for about 10 s: nothing retained is expected; anything that appears is reported before going on. | his phone |
 | G4 | HA › Settings › About: version ≥ 2026.3.0, and ≥ 2026.11 for *Settings › Marketplace*. Otherwise stop (HACS is out of scope). | his phone |
@@ -630,7 +673,7 @@ M7C_HUB_SOCK=<socket of the shared master> M7C_HUB_TARGET=<HUB_SSH> tests/hub/ha
 
 **F1 (the maintainer types).** Frigate UI › Config editor. Two edits in one save:
 
-1. Replace the `mqtt:` line (make-config writes `mqtt: {enabled: false}`) with:
+1. Replace the **two** lines `mqtt:` and `  enabled: false` (make-config writes the block form, as `tests/hub/make-config.sh` renders it from the template; replacing only `mqtt:` would leave a duplicate `enabled` key, which Frigate's save refuses) *(plan rev 2, SF1)* with:
 
 ```yaml
 mqtt:
@@ -653,7 +696,9 @@ mqtt:
 
 Then **Save & Restart**. Frigate restarts; go2rtc and the helpers do not (C5), so no camera login happens. The UI comes back within about 1–2 min.
 
-**HUB-2 (read-only, his go):** `ha-check.sh --stage after` → exit 0 (MQTT block as D4, both placeholders present, listeners and cameras unchanged). Then the F2 log check, read-only: `sudo journalctl -u snap.frigate.frigate.service --since "<F1 time>" --no-pager | grep -cE 'Unable to connect to MQTT server|MQTT disconnected'` → `0`. As the spec says, 0 alone does not prove a connection (an unreachable broker is silent).
+**What the placeholders also change (PD1)** *(plan rev 2, SF3)*. Frigate's own UI treats a camera as restreamed when its live stream name is a key of `go2rtc.streams` (`web/src/hooks/use-camera-live-mode.ts:78-87` at v0.18.2). After F1, Frigate's live view at :8971 switches from jsmpeg to MSE on the helper's stream (WebRTC would offer loopback-only media and fail for LAN browsers; after three MSE errors the player falls back to jsmpeg, `MsePlayer.tsx:845-848`). Whether a browser plays H265 in MSE is not known for his devices: record what he sees as a `followUp`. This also makes the spec's H5 diagnosis step 1 true (Frigate's UI then plays through the same go2rtc stream as HA). RB2 reverts it. F1 and RB2 are done **only in the raw Config editor**: its save writes `config.yml` and does not call go2rtc (§4.4).
+
+**HUB-2 (read-only, his go):** `ha-check.sh --stage after` → exit 0 (MQTT block as D4, both placeholders present, listeners and cameras unchanged). Then the F2 log check, read-only, also through the shared master (no new connection) *(plan rev 2, N4)*: `tests/hub/ssh-exec.sh exec 'journalctl -u snap.frigate.frigate.service --since "<F1 time>" --no-pager | grep -cE "Unable to connect to MQTT server|MQTT disconnected"'` → `0` (`ssh-exec.sh` already runs the command as root). As the spec says, 0 alone does not prove a connection (an unreachable broker is silent).
 
 **F3 (his phone, the real proof):** HA › Settings › Devices & services › MQTT › Configure › Listen to a topic `frigate/available` → a retained `online` at once; then `frigate/#` shows `frigate/<cam>/…` topics.
 
@@ -670,18 +715,18 @@ Then **Save & Restart**. Frigate restarts; go2rtc and the helpers do not (C5), s
 | H7 | `switch.<cam>_detect` off, then on, while listening to `frigate/<cam>/detect/state` | `OFF`, then `ON` |
 | H8 | *Optional*, spec H8 (ingress panel probe), unchanged and not part of acceptance | — |
 
-**HUB-3 (read-only, his go), after H7:** `sudo snap logs nanomq -n 200 | grep -c 'acl deny'` → `0`; and the HUB-2 journal count again → `0`. Only counts are recorded, never log lines (they can carry client addresses).
+**HUB-3 (read-only, his go), after H7:** through the shared master, `tests/hub/ssh-exec.sh exec 'journalctl -u "snap.nanomq.*" --since "<F1 time>" --no-pager | grep -c "acl deny"'` → `0` *(plan rev 2, SF4, N4)* (scoped to since F1: W-18's own V-checks write `acl deny` lines on purpose, and a last-N-lines window may not reach back to H7); and the HUB-2 journal count again → `0`. Only counts are recorded, never log lines (they can carry client addresses).
 
 ### 4.4 Not to do
 
-As spec §5.4, plus: do not run `tests/hub/make-config.sh` after F1 without re-running HUB-2 and, if it fails, F1 (PD5, C6). Do not share HA's *Download diagnostics* for the Frigate integration unredacted (C4: no camera passwords there on the hub any more, but hosts and paths).
+As spec §5.4, plus: **never edit or delete `cam1`/`cam2` on Frigate's Settings › go2rtc streams page** *(plan rev 2, SF3)*. That page also calls the running go2rtc (`PUT`/`DELETE go2rtc/streams/<name>`, `web/src/pages/Settings.tsx:1017-1053` → `frigate/api/camera.py:150-231`), which replaces or removes the helper's stream until go2rtc restarts, so Frigate loses that camera. **How it is caught:** `ha-check.sh` (both stages) FAILs a camera whose go2rtc stream is no longer the `ezviz-source` helper (`g2.<cam>.helper`, read from go2rtc's own `/api/streams`, where a producer shows its source as `url` before it runs and as `source` once connected: go2rtc v1.9.14 `internal/streams/producer.go:134-140`, `internal/exec/exec.go:269-270`); in Frigate the camera's FPS drops to 0 within minutes. **Recovery (his go):** `sudo snap restart frigate.go2rtc` at the hub. The generator rebuilds go2rtc's config from `config.yml` and the camera files, so the helper streams come back; it costs one camera login per camera, inside W-23's budget (W-23 D4). Then `ha-check.sh --stage after`. [UNVERIFIED: the page's effect on go2rtc was read in source by the plan review, not exercised.] Do not run `tests/hub/make-config.sh` after F1 without re-running HUB-2 and, if it fails, F1 (PD5, C6). Do not share HA's *Download diagnostics* for the Frigate integration unredacted (C4: no camera passwords there on the hub any more, but hosts and paths).
 
 ### 4.5 Rollback (in this order)
 
 | # | Undo |
 |---|---|
 | RB1 | As spec: delete the Frigate integration entry, remove it in the Marketplace, restart HA; remove an H8 panel if present |
-| RB2 | Frigate Config editor: `mqtt: {enabled: false}`, and delete the `streams:` placeholder lines (they are harmless if left: Task 2), Save & Restart. **Or**, if a make-config run is due anyway: stop Frigate and re-run make-config per W-23 §9.3, which writes both back to their pre-F1 state |
+| RB2 | Frigate Config editor: replace the whole `mqtt:` block with the two lines `mqtt:` / `  enabled: false` *(plan rev 2, SF1)*, and delete the `streams:` placeholder lines (they are harmless if left: Task 2), Save & Restart. *(plan rev 2, SF6)* (The make-config route is not a rollback for this item: in ezviz mode it needs `frigate.frigate` and `frigate.go2rtc` stopped, reads the private key file, rewrites both camera files, runs `frigate.ezviz-check` per camera, and drops every other Config-editor change. Use it only when W-23 itself calls for a make-config run; it then also undoes F1, and RB3 still applies.) |
 | RB3 | As spec: clear retained `frigate/#` (broker restart first, the temporary ACL row second). Needed after RB2 in either form: a clean stop sends no last will, so a stale `online` stays retained |
 | RB4 | Broker accounts: W-18's rollback |
 | RB5 | Re-enable EZVIZ or Generic camera entities disabled in H6 |
@@ -691,13 +736,13 @@ As spec §5.4, plus: do not run `tests/hub/make-config.sh` after F1 without re-r
 
 | Step | Text | Tag |
 |---|---|---|
-| S1 | Agent: on the build branch, `bash tests/hub/ha-check.test.sh` ends `ha-check.test: all ok` and `bash tests/hub/ha-check.mutate.sh` kills all 21 mutants; CI `lint-test` is green on the branch head. | agent |
-| S2 | Agent: `python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py'` is OK with Task 2's two tests, and the Task 2 mutant turns `test_operator_empty_placeholder_replaced` red. | agent |
-| S3 | Agent (HUB, read-only, his go): `ha-check.sh --stage gate` exits 0 on the hub (G0, G5, 1883 loopback, MQTT off); G2's V7 recorded as passed on W-18's card. | agent |
+| S1 | Agent: on the build branch, `bash tests/hub/ha-check.test.sh` ends `ha-check.test: all ok` and `bash tests/hub/ha-check.mutate.sh` kills all 26 mutants; CI `lint-test` is green on the branch head. | agent |
+| S2 | Agent: `python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py'` is OK with Task 2's two tests, and Task 2's two mutants turn `test_operator_empty_placeholder_replaced` and `test_empty_placeholder_without_camera_file_stays_inert` red, one each *(plan rev 2, N2)*. | agent |
+| S3 | Agent (HUB, read-only, his go): `ha-check.sh --stage gate` exits 0 on the hub (G0, G5, 1883 loopback, MQTT off); W-18's V7 (anonymous refused) re-run the same day and passed *(plan rev 2, N3)*. | agent |
 | S4 | Him: in HA, MQTT is set up with HA's own broker login and shows no error; listening to `homeassistant/#` for 10 s shows nothing retained; HA's version is at least 2026.11. | yours (his phone and HA admin screen) |
 | S5 | Agent (HUB, read-only, his go): after his F1, `ha-check.sh --stage after` exits 0, and the Frigate journal count of MQTT errors since F1 is 0. | agent |
 | S6 | Him: HA's MQTT "Listen to a topic" on `frigate/available` shows a retained `online`. | yours (his phone) |
-| S7 | Him: HA › Devices shows one Frigate server device and exactly two Frigate camera devices, and no second device for either camera. | yours (his eyes on HA) |
+| S7 | Him: HA › Devices shows one Frigate server device and exactly two Frigate camera devices, and no second device for either camera; and Frigate integration › Configure shows Notification proxy off, Enable WebRTC off and the RTSP URL template empty (D6, D7, D8) *(plan rev 2, SF5)*. | yours (his eyes on HA) |
 | S8 | Him: `camera.<cam>` plays live video for both cameras on at least one of his devices (spec exit-3 rule, codec caveat recorded if it applies). | yours (his eyes) |
 | S9 | Him: walking in front of a camera turns its occupancy sensor on and updates its snapshot image in HA. | yours (his presence and eyes) |
 | S10 | Him: turning `switch.<cam>_detect` off and on in HA shows `OFF` then `ON` on `frigate/<cam>/detect/state`. | yours (his phone) |
@@ -707,7 +752,8 @@ As spec §5.4, plus: do not run `tests/hub/make-config.sh` after F1 without re-r
 
 ## 6. Open questions for the controller (not for the maintainer unless the controller says so)
 
-- **OQ1 — hub facts this plan could not check (no hub access while planning).** (a) Has Frigate 0.18.2's Config editor been used on the hub's snap, and does Save & Restart come back there (the bench did, the hub has not been observed)? HUB-2 shows it, but a failing save would leave F1 half done; RB2's make-config path is the recovery. (b) Is HA's MQTT integration present today (G3)? (c) HA's version (G4). (d) Do the two 8971 ufw allows cover the network his phone is on when he does F1 (else the SSH tunnel)? None blocks the build; each is shown by its runbook step.
+- **OQ1 — hub facts this plan could not check (no hub access while planning).** (a) Has Frigate 0.18.2's Config editor been used on the hub's snap, and does Save & Restart come back there (the bench did, the hub has not been observed)? HUB-2 shows it. Frigate validates before it writes, so a refused save leaves `config.yml` as it was; a save that writes but does not come back is recovered by RB2 through the tunnel, or, failing that, by W-23's own config restore (`config.yml.pre-h4`, W-23 §9.3) on his go. (b) Is HA's MQTT integration present today (G3)? (c) HA's version (G4). (d) Do the two 8971 ufw allows cover the network his phone is on when he does F1 (else the SSH tunnel)? None blocks the build; each is shown by its runbook step.
 - **OQ2 — make-config and F1 (C6).** Recommended: a small follow-up item for W-23's tool, so that make-config (i) writes the two placeholders itself in ezviz mode (its self-check currently asserts no `cam1`/`cam2` under `go2rtc.streams`, which would change), and (ii) refuses to overwrite a hub `config.yml` whose MQTT is on unless told to, so that a retention change cannot silently cut HA off. Until then, PD5's rule covers it. Not in this plan, because it changes W-23's reviewed tool and its self-check.
 - **OQ3 — W-18 and the 8971 allows.** W-18's rule set (spec §7.5 G) adds 8971 rows "only once Frigate runs on the hub"; the hub already has two such allows from W-23 F4. W-18's apply should keep them (or replace them with its own rows), so F1's path through 8971 stays open. Worth a line to W-18's builder.
 - **OQ4 — spec errata to record (no decision changes).** Spec G0's "or set H3's RTSP template" remedy does not work with the integration (C2, PD3); spec D6's reason is replaced by C10; spec R4 no longer applies to these cameras on the hub (C4); spec G1 now reads G1′ (C1). If the controller wants the spec to carry these, it is a spec-change re-approval, separate from this plan.
+- **OQ5 — the ingress-panel snap change (spec D11)** *(plan rev 2, N5)*. The spec leaves it as a follow-up "for the orchestrator to file": the snap serves its UI only at `/`, so an HA sidebar panel for Frigate renders broken until the snap gains upstream's `X-Ingress-Path` support. Not in this plan; listed so it is not lost.
