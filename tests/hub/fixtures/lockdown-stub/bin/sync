@@ -1,0 +1,2 @@
+#!/bin/sh
+m=no; [ -e "${HUBFW_DIR:-/nonexistent}/armed" ] && m=yes; echo "sync $* marker=$m" >> "$ST/calls"

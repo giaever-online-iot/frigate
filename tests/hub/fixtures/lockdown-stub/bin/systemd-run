@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake systemd-run: logs marker=yes|no, writes the command after the options to $ST/timer.cmd, "starts" the timer.
+m=no; [ -e "${HUBFW_DIR:-/nonexistent}/armed" ] && m=yes; echo "systemd-run $* marker=$m" >> "$ST/calls"
+[ -e "$ST/systemd-run.fails" ] && exit 1
+while [ $# -gt 0 ] && [[ $1 == -* ]]; do shift; done
+echo "$*" > "$ST/timer.cmd"; touch "$ST/timer.active"
