@@ -15,7 +15,7 @@ suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
     *)     (cd "$1" && bash "tests/$2.test.sh") ;;
   esac
 }
-for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth configure-rtsp rtsp-credentials lib-rtsp-v12; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+for s in gen go2rtc-run lib-rtsp-probe lib-rtsp-settle go2rtc-auth configure-rtsp rtsp-credentials lib-rtsp-v12; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
 mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
   local name=$1 file=$2 sub=$3; shift 3
   local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
@@ -74,4 +74,11 @@ mutate "V4 loopback scope accepts 401"    $V 's/loopback\/\*\/refused\/\*\|off\/
 mutate "V5 lan accepts 200"               $V 's/lan\/snap\/401\/\*\|lan\/operator\/401\/\*\)/lan\/snap\/401\/*|lan\/operator\/401\/*|lan\/snap\/200\/*)/' lib-rtsp-v12
 mutate "V6 any anonymous LAN is OPEN"     $V 's/lan\/none\/\*\/open\)/lan\/none\/*)/' lib-rtsp-v12
 mutate "V7 stale markers accepted"        $V 's/if \[ "\$app" = 0 \]; then printf/if false; then printf/' lib-rtsp-v12
+# T7 review (R16): rtsp_settle / rtsp_retry, killed by the hermetic stub suite.
+mutate "ST1 settle: OLDPID guard dropped"      $P 's/ \|\| \[ "\$pid" = "\$old" \]//' lib-rtsp-settle
+mutate "ST2 settle: active match loosened"     $P 's/grep \x27 active\x27/grep \x27active\x27/' lib-rtsp-settle
+mutate "ST3 settle: port anchor dropped"       $P 's/grep \x27:8554 \x27 >\/dev\/null; then/grep \x27:8554\x27 >\/dev\/null; then/' lib-rtsp-settle
+mutate "ST4 settle: MainPID 0 accepted"        $P 's/ \|\| \[ "\$pid" = 0 \]//' lib-rtsp-settle
+mutate "ST5 retry: retries a 401"              $P 's/404\|noanswer\)/404|noanswer|401)/' lib-rtsp-settle
+mutate "ST6 retry: one try only"               $P 's/for i in 1 2 3; do/for i in 1; do/' lib-rtsp-settle
 exit "$bad"

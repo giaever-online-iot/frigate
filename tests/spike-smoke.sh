@@ -79,8 +79,11 @@ OPERATOR_CFG_SHA=""
 BRIDGE_CFG_BAK=""
 # W-16 (RTSP login gate): W16_CFG_BAK is its config.yml backup while it injects go2rtc.rtsp keys; W16_IMMUTABLE names the
 # password file it made immutable (chattr +i) for V2/V2b. The EXIT trap restores the one and clears the other.
+# W16_ACTIVE is set only while the gated full-gate block runs (never in nvr-safe); an abort inside it makes the EXIT
+# trap repair go2rtc's credential state and options (T7 review, R14).
 W16_CFG_BAK=""
 W16_IMMUTABLE=""
+W16_ACTIVE=""
 # M8 (R4): the semantic-search proof's own backup while it injects semantic_search.enabled into
 # the operator config; the EXIT trap restores from it if the proof dies mid-flight.
 M8_SEM_CFG_BAK=""
@@ -411,6 +414,23 @@ trap '
       rm -f "$W16_CFG_BAK"
     fi
     snap restart $SNAP_NAME 2>/dev/null || true
+  fi
+  # W-16 (R14): an abort anywhere inside the full-gate block (W16_ACTIVE; nvr-safe never sets it) can leave the
+  # password file immutable, unusable or a directory, rtsp.access/certsync.interval set and go2rtc failed. Put the
+  # file back to "missing or usable" (go2rtc-run then regenerates it), drop the options, restart go2rtc the D6 way, and
+  # delete the temp files of the block by name.
+  if [ -n "${W16_ACTIVE:-}" ]; then
+    chattr -i -- "${PWF:?}" 2>/dev/null || true
+    if [ -d "${PWF:?}" ]; then
+      rmdir -- "${PWF:?}" 2>/dev/null || true
+    elif [ -e "${PWF:?}" ] && ! { [ -f "$PWF" ] && [ -r "$PWF" ] && grep -q "[^[:space:]]" "$PWF"; }; then
+      rm -f -- "${PWF:?}"
+    fi
+    snap unset $SNAP_NAME rtsp.access certsync.interval 2>/dev/null || true
+    systemctl reset-failed "snap.$SNAP_NAME.go2rtc.service" 2>/dev/null || true
+    snap restart $SNAP_NAME.go2rtc 2>/dev/null || true
+    rm -f -- "${EVIDENCE:?}/w16-g2r-journal.txt" "${EVIDENCE:?}/w16-g2r-api-config.txt" "${EVIDENCE:?}/w16-frigate-config.txt" \
+      /run/frigate-w16-qzop.pw
   fi
   # M8 (R4): if the semantic-search proof died mid-flight, restore the operator config it was
   # mutating (semantic_search.enabled injected) and restart frigate. Same rm-after-copy discipline.
@@ -1841,6 +1861,7 @@ W16_CD="/var/snap/$SNAP_NAME/common/credentials"
 PWF=/var/snap/$SNAP_NAME/common/credentials/GO2RTC_RTSP_PASSWORD
 W16_GL="$W16_DATA/go2rtc-logs/current"
 W16_JR="$EVIDENCE/w16-g2r-journal.txt"     # go2rtc's journal since check 2; deleted at the end of this block
+W16_ACTIVE=1   # the EXIT trap's abort repair (R14) is armed until the normal end of this block
 W16_FC='go2rtc-run: ERROR rtsp credentials unavailable; refusing to start'
 W16_D3='go2rtc-run: RTSP login now required for LAN clients'
 W16_LOOP_LINE='RTSP is bound to loopback; no LAN credential needed'
@@ -1858,7 +1879,6 @@ w16_mk() { _w16_marker "$W16_DATA/$1"; }   # a W-16 marker's value, "-" when mis
 w16_jsave() { (umask 077; journalctl -u "$W16_UNIT" --since "$1" > "$2" 2>/dev/null); }
 w16_jcount() { journalctl -u "$W16_UNIT" --since "$1" 2>/dev/null | grep -c -F -- "$2"; }   # drains (no grep -q)
 w16_has_lo() { ss -tln 2>/dev/null | grep -F '127.0.0.1:8554 ' >/dev/null; }
-w16_no_wild() { ! ss -tln 2>/dev/null | grep -E '(0\.0\.0\.0|\[::\]):8554 ' >/dev/null; }
 w16_no8554() { ! ss -tln 2>/dev/null | grep ':8554 ' >/dev/null; }
 w16_lo_only() { local l; l=$(ss -tln 2>/dev/null | grep ':8554 '); [ -n "$l" ] && ! printf '%s\n' "$l" | grep -v -F '127.0.0.1:8554 ' >/dev/null; }
 w16_creds() { snap run "$SNAP_NAME.rtsp-credentials" 2>/dev/null; }
@@ -2001,12 +2021,16 @@ else
   # (10) V15, Home Assistant's hookup shape (U13): an operator rtsp.listen on loopback in auth mode. HA reads
   # rtsp://127.0.0.1:8554/<stream> with no credentials; the LAN address is not listening at all.
   if w16_inject 'r["listen"] = "127.0.0.1:8554"'; then
+    # R13: delete the password so go2rtc-run regenerates it on this restart (NEW_PW=1); the D3 notice may then only be
+    # suppressed by the loopback scope, which is what the "no D3" check below tests. Its positive control is in V2's
+    # recovery. Nothing after this point uses the old password value.
+    rm -f -- "${PWF:?}"
     W16_M10=$(date '+%F %T')
     w16_restart || fail_ "w16: V15 go2rtc active and listening after the loopback listen injection"
     check "w16: V15 scope marker is loopback (got $(w16_mk rtsp-listen.scope))" test "$(w16_mk rtsp-listen.scope)" = loopback
     check "w16: V15 source marker is snap (got $(w16_mk rtsp-credentials.source))" test "$(w16_mk rtsp-credentials.source)" = snap
     check "w16: V15 ss: 127.0.0.1:8554 bound" w16_has_lo
-    check "w16: V15 ss: no 0.0.0.0:8554 or [::]:8554" w16_no_wild
+    check "w16: V15 ss: :8554 only on 127.0.0.1 (no 0.0.0.0, [::] or dual-stack *)" w16_lo_only
     w16_expect "V15 LAN OPTIONS / (RTSP on loopback only)" refused rtsp_req OPTIONS "$W16_LAN" 8554 /
     w16_expect "V15 anonymous loopback DESCRIBE /test (the integration's URL shape)" 200 \
       w16_retry rtsp_req DESCRIBE 127.0.0.1 8554 /test
@@ -2098,7 +2122,12 @@ else
     check "w16: $W16_V ($W16_KIND): nothing listens on :8554" w16_no8554
     chattr -i -- "$PWF" 2>/dev/null; W16_IMMUTABLE=""
     if [ "$W16_KIND" = dir ]; then rmdir -- "${PWF:?}"; else rm -f -- "${PWF:?}"; fi
+    W16_M3=$(date '+%F %T')
     w16_restart || fail_ "w16: $W16_V ($W16_KIND) recovery: go2rtc active and listening after reset-failed + restart"
+    # R13 positive control for V15's "no D3" check: the restart regenerated the password with scope lan and source
+    # snap, so the D3 notice must be in the journal (journald can trail go2rtc-run's tee by a moment).
+    for _i in $(seq 1 10); do W16_N=$(w16_jcount "$W16_M3" "$W16_D3"); [ "${W16_N:-0}" -ge 1 ] && break; sleep 1; done
+    check "w16: $W16_V ($W16_KIND) recovery: D3 notice logged on regeneration (count ${W16_N:-0}, want ≥ 1)" test "${W16_N:-0}" -ge 1
     W16_S=$(systemctl is-active "$W16_UNIT" 2>/dev/null)
     check "w16: $W16_V ($W16_KIND) recovery: go2rtc active (got ${W16_S:-none})" test "$W16_S" = active
     check "w16: $W16_V ($W16_KIND) recovery: password file usable" rtsp_pw_usable "$PWF"
@@ -2114,6 +2143,7 @@ else
   check "w16: end: frigate API answers (m9_wait_api 180)" m9_wait_api 180
 fi
 rm -f -- "${W16_JR:?}"   # it may hold a URL a client sent
+W16_ACTIVE=""            # normal end: the block left its own end state; the trap must not repeat the repair
 else
   echo "SKIP (nvr-safe): w16: RTSP login gate (snap set, restarts, chattr)"
 fi
