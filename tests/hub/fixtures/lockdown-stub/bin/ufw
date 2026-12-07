@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake ufw. State: $ST/ufw.enabled. Flags in $ST: ufw.enable-fails, ufw.disable-fails, ufw.no-base, ufw.no-ssh.
+set -u
+echo "ufw $*" >> "$ST/calls"; C="$HUBFW_UFW_ETC/ufw/ufw.conf"
+legacy_load() { local f p X; for f in 4 6; do p=ufw; [ $f = 6 ] && p=ufw6; X="$ST/xt.legacy.$f"; touch "$X"
+  grep -v -- "$p-" "$X" | grep -v '^-P INPUT ' > "$X.t"; mv "$X.t" "$X"
+  { echo "-P INPUT DROP"; echo "-N $p-before-input"
+    [ -e "$ST/ufw.no-base" ] || echo "-A $p-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+    echo "-N $p-user-input"; [ -e "$ST/ufw.no-ssh" ] || echo "-A $p-user-input -p tcp -m tcp --dport 22 -j ACCEPT"; } >> "$X"; done; }
+case "$*" in
+  status*) if [ -e "$ST/ufw.enabled" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;
+  "--force enable") [ -e "$ST/ufw.enable-fails" ] && { echo "ERROR: problem running ufw-init" >&2; exit 1; }
+     touch "$ST/ufw.enabled"; sed -i 's/^ENABLED=.*/ENABLED=yes/' "$C"; legacy_load; echo "Firewall is active and enabled on system startup" ;;
+  reload) [ -e "$ST/ufw.enabled" ] && legacy_load; echo "Firewall reloaded" ;;
+  disable) [ -e "$ST/ufw.disable-fails" ] && { echo "ERROR: problem running ufw-init" >&2; exit 1; }
+     rm -f "$ST/ufw.enabled"; sed -i 's/^ENABLED=.*/ENABLED=no/' "$C"
+     for f in 4 6; do X="$ST/xt.legacy.$f"; touch "$X"; grep -v -e 'ufw' -e '^-P ' "$X" > "$X.t"
+       printf -- '-P INPUT ACCEPT\n-P OUTPUT ACCEPT\n-P FORWARD ACCEPT\n' >> "$X.t"; mv "$X.t" "$X"; done
+     echo "Firewall stopped and disabled on system startup" ;;
+  *) echo "fake ufw: unsupported: $*" >&2; exit 2 ;;
+esac

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake findmnt: prints $ST/mnt.opts for any query.
+echo "findmnt $*" >> "$ST/calls"; cat "$ST/mnt.opts"

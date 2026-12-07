@@ -1,0 +1,12 @@
+[Unit]
+Description=W-18 boot check: ufw loaded with SSH allowed, then lift the boot shield
+After=snap.ufw.srv.service hub-fw-shield.service
+ConditionPathExists=/root/hub-fw/ufw-guard.sh
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300s
+ExecStart=/bin/sh /root/hub-fw/ufw-guard.sh bootcheck
+
+[Install]
+WantedBy=multi-user.target
