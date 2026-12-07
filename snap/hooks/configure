@@ -51,19 +51,26 @@ R=$(snapctl get rtsp.access) || R=""
 # install time (services not yet started) via 2>/dev/null || true; frigate is left running.
 snapctl restart frigate.nginx frigate.certsync 2>/dev/null || true
 
-# W-16 D9: restart go2rtc only when the effective rtsp.access differs from the mode it runs with (a restart drops every
-# camera feed for a few seconds, and restarts the ezviz helper with it). That mode is the applied marker; without one,
-# the starting stamp go2rtc-run writes as soon as it has validated the mode (R25): on install and on the first refresh
-# from a pre-W-16 revision snapd runs this hook after start-snap-services, while go2rtc-run's first start may not have
-# reached the applied marker yet. A value set in the same transaction is not visible to that start, so its stamp holds
-# the old mode and the comparison still restarts. Only when neither file exists and go2rtc is running is the mode
-# unknown: restart. If such a restart kills a first start after it made the password, go2rtc-run's D3 pending flag
-# (R22) keeps the notice for the next start.
-A=""
-if [ -r "$SNAP_DATA/rtsp-access.applied" ]; then read -r A < "$SNAP_DATA/rtsp-access.applied" || true
-elif [ -r "$SNAP_DATA/rtsp-access.starting" ]; then read -r A < "$SNAP_DATA/rtsp-access.starting" || true; fi
-if [ -n "$A" ]; then
-    [ "${R:-$RTSP_ACCESS_DEFAULT}" = "$A" ] || snapctl restart frigate.go2rtc 2>/dev/null || true
+# W-16 D9 (rev 5, fix wave 2 I1): restart go2rtc only when the effective rtsp.access differs from the mode it runs with (a
+# restart drops every camera feed for a few seconds, and restarts the ezviz helper with it). go2rtc-run writes the starting
+# stamp first and the applied marker last, so starting is always at least as new as applied. When they differ, a start is in
+# flight or died half-way, and applied describes a go2rtc process that no longer exists: trusting it could leave go2rtc
+# running the old mode after the owner asked for another (open instead of auth). So when a starting stamp exists, skip the
+# restart ONLY if requested == starting == applied (a missing applied counts as differing). Cost, accepted: at install and
+# on the first refresh from a pre-W-16 revision this hook may read between go2rtc-run's stamp and its applied marker, which
+# gives one extra restart (an extra camera login on the hub), and only inside that race. Without a starting stamp (a
+# pre-stamp state): applied against requested when applied exists; with neither file, restart only when go2rtc is running
+# (the mode is unknown). If such a restart kills a first start after it made the password, go2rtc-run's D3 pending flag
+# (R22) keeps the notice for the next start. Residual (the R26 class): a hook that reads before go2rtc-run has written its
+# stamp (tens of ms) sees the old state, so the fail-safe direction is not guaranteed in that window.
+S=""; A=""
+[ -r "$SNAP_DATA/rtsp-access.starting" ] && { read -r S < "$SNAP_DATA/rtsp-access.starting" || true; }
+[ -r "$SNAP_DATA/rtsp-access.applied" ] && { read -r A < "$SNAP_DATA/rtsp-access.applied" || true; }
+W="${R:-$RTSP_ACCESS_DEFAULT}"
+if [ -n "$S" ]; then
+    { [ "$W" = "$S" ] && [ "$S" = "$A" ]; } || snapctl restart frigate.go2rtc 2>/dev/null || true
+elif [ -n "$A" ]; then
+    [ "$W" = "$A" ] || snapctl restart frigate.go2rtc 2>/dev/null || true
 elif snapctl services frigate.go2rtc 2>/dev/null | grep -q ' active'; then
     snapctl restart frigate.go2rtc 2>/dev/null || true
 fi

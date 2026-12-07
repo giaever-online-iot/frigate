@@ -56,8 +56,8 @@ mutate "P3 refused reported as noanswer"     $P 's/3\) printf refused/3) printf 
 mutate "E-G6 username through \${} (V14)"    $G 's/rtsp\["username"\] = SNAP_RTSP_USERNAME/rtsp["username"] = QuotedStr("\${GO2RTC_RTSP_USERNAME}")/' go2rtc-auth
 mutate "E-G12 no snap password written"      $G 's/rtsp\["password"\] = QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/pass/' go2rtc-auth
 H=snap/hooks/configure
-mutate "H1 restart on every set"     $H 's/\[ "\$\{R:-\$RTSP_ACCESS_DEFAULT\}" = "\$A" \] \|\| snapctl/snapctl/' configure-rtsp
-mutate "H2 never restart on change"  $H 's/\[ "\$\{R:-\$RTSP_ACCESS_DEFAULT\}" = "\$A" \] \|\| snapctl restart frigate\.go2rtc/: || true/' configure-rtsp
+mutate "H1 restart on every set"     $H 's/\{ \[ "\$W" = "\$S" \] && \[ "\$S" = "\$A" \]; \} \|\| snapctl/snapctl/; s/\[ "\$W" = "\$A" \] \|\| snapctl/snapctl/' configure-rtsp
+mutate "H2 never restart on change"  $H 's/\{ \[ "\$W" = "\$S" \] && \[ "\$S" = "\$A" \]; \} \|\| snapctl restart frigate\.go2rtc/: || true/; s/\[ "\$W" = "\$A" \] \|\| snapctl restart frigate\.go2rtc/: || true/' configure-rtsp
 mutate "H3 no validation"            $H 's/\|\| rtsp_access_valid "\$R" \|\| fail/|| true || fail/' configure-rtsp
 mutate "H4 unset compared as open"   $H 's/\$\{R:-\$RTSP_ACCESS_DEFAULT\}/\${R:-open}/' configure-rtsp
 mutate "H5 no first-start restart"   $H 's/elif snapctl services/elif false \&\& snapctl services/' configure-rtsp
@@ -84,5 +84,8 @@ mutate "ST6 retry: one try only"               $P 's/for i in 1 2 3; do/for i in
 # W-16 final review: R22 (D3 pending flag) and R25 (starting stamp, the hook's redundant restart).
 mutate "R10 D3 pending flag ignored"            $R 's/if \[ -e "\$SNAP_DATA\/rtsp-d3\.pending" \]; then/if false; then/' go2rtc-run
 mutate "R11 starting stamp not written"         $R 's/printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access\.starting"\n//' go2rtc-run
-mutate "H6 hook ignores the starting stamp"     $H 's/elif \[ -r "\$SNAP_DATA\/rtsp-access\.starting" \]; then/elif false; then/' configure-rtsp
+mutate "H6 hook ignores the starting stamp"     $H 's/if \[ -n "\$S" \]; then/if false; then/' configure-rtsp
+# W-16 fix wave 2 (I1): a stale applied marker must not skip a restart while a start is in flight.
+mutate "H7 hook prefers applied over starting"  $H 's/if \[ -n "\$S" \]; then/if [ -n "\$S" ] && [ -z "\$A" ]; then/' configure-rtsp
+mutate "H8 hook ignores starting != applied"    $H 's/\{ \[ "\$W" = "\$S" \] && \[ "\$S" = "\$A" \]; \}/[ "\$W" = "\$S" ]/' configure-rtsp
 exit "$bad"
