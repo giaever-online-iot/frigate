@@ -197,6 +197,7 @@ Each ruling is the controller's, with its reason and cost if wrong.
 Main gained W-27 (PR #16: tests/ezviz/*, serve-ezviz.test.sh, tests/hub/{power-check,coverage,ezviz-ledger}*). It was merged into the branch with no conflicts; the merge head is `bc8a01f2d7640fd6cbc0c4bc7ebda871a47d8be6`. The battery was re-run there under the same lock, same commands, 2026-12-07 (the 8183486 results above are kept). Not re-run: snapcraft pack and the `lxc` check (they cannot have changed).
 
 - Step 1 loop (no stop on the first red): every step rc 0, no FAIL, no SKIP; local shellcheck 0.9.0 rc 0; unittest tests/ Ran 49 tests OK (no new module was discovered by `discover -s tests`); unittest tests/arm64-vm Ran 10 tests OK. `tests/hub/serve.test.sh` was green this time (cam1 250, cam2 250, cam2_sub 150 frames, 0 error lines), so the R29 flake did not recur and no solo re-run was needed.
+- ezviz helper suite, as CI runs it (`PY=$(bash tests/ezviz/venv.sh); "$PY" -m unittest discover -s tests/ezviz -p 'test_*.py'`; `tests/ezviz` is not a package, so the discover above does not reach it): Ran 303 tests OK, rc 0, on bc8a01f.
 - shellcheck 0.11.0 (scratch venv, CI's command): rc 0.
 - `CI=true bash tests/go2rtc-auth.test.sh`: rc 0, 21 ok, 0 SKIP.
 - serve-ezviz (separate run, W-27 changed it): `serve-ezviz.test: 70 ok, 0 FAIL in 326 s of scenarios`, rc 0 (was 53 ok at 8183486). The loop's own run also gave 70 ok.
