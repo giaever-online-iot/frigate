@@ -103,8 +103,8 @@ class HelperW27(HelperCase):
         self.assertEqual(h.rc, 75, h.stderr)
         self.assertEqual(end.get("why"), "no_video", h.new())
         gap = end["t"] - h.stats()["no_video_at"]
-        self.assertGreaterEqual(gap, 19.0)                                     # Review Focus 3: never early
-        self.assertLessEqual(gap, 24.0)
+        self.assertGreaterEqual(gap, 19.0, f"gap {gap:.2f} s")                                     # Review Focus 3: never early
+        self.assertLessEqual(gap, 24.0, f"gap {gap:.2f} s")
         self.assertIn("ezviz-source cam1: session_end no_video\n", h.stderr)
 
     def test_slow_consumer_with_big_idr_is_not_a_stall(self):               # §5 test 2, SF3
