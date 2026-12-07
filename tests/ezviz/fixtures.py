@@ -49,7 +49,6 @@ def real_ffmpeg() -> str:
     return _TOOLS["ff"]
 
 
-
 def tmpdir(case=None, **kw) -> Path:
     """A fresh temp dir that is removed afterwards: by case.addCleanup, or at the end of the test module (W-23 final wave:
     the suite left fixture camera files, ledgers and trees in /tmp)."""
