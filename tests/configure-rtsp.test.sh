@@ -17,12 +17,13 @@ case "$*" in
 esac
 EOF
 chmod +x "$SB/bin/snapctl"
-run() {  # run NAME [VAR=value...]; APPLIED=<word> (caller env) pre-seeds $SNAP_DATA/rtsp-access.applied
+run() {  # run NAME [VAR=value...]; APPLIED=<word> / STARTING=<word> (caller env) pre-seed $SNAP_DATA/rtsp-access.{applied,starting}
   local n=$1; shift; local c=$SB/$n
   mkdir -p "$c/snap/bin" "$c/snap/opt/ezviz-py/bin" "$c/data" "$c/common"
   cp spike/bin/lib-rtsp.sh "$c/snap/bin/"
   printf '#!/bin/sh\nexit 0\n' > "$c/snap/opt/ezviz-py/bin/python3.12"; chmod +x "$c/snap/opt/ezviz-py/bin/python3.12"
   [ -n "${APPLIED:-}" ] && printf '%s\n' "$APPLIED" > "$c/data/rtsp-access.applied"
+  [ -n "${STARTING:-}" ] && printf '%s\n' "$STARTING" > "$c/data/rtsp-access.starting"
   : > "$c/log"
   env PATH="$SB/bin:$PATH" SNAP="$c/snap" SNAP_DATA="$c/data" SNAP_COMMON="$c/common" CFG_LOG="$c/log" "$@" \
     sh snap/hooks/configure > "$c/out" 2>&1; echo $? > "$c/rc"
@@ -42,6 +43,13 @@ APPLIED=auth run change CFG_ACCESS=loopback; check "auth -> loopback: one restar
 APPLIED=open run unsetopen;        check "open -> unset (auth): one restart" 1 "$(R unsetopen)"
 run firstactive CFG_G2R_STATE=active; check "never applied, go2rtc active: one restart" 1 "$(R firstactive)"
 run install;                       check "never applied, go2rtc inactive (install): no restart" 0 "$(R install)"; check "install: rc 0" 0 "$(rc install)"
+# R25 (Q6): install/first refresh: go2rtc-run stamped the mode it started with before the hook ran.
+STARTING=auth run startsame CFG_G2R_STATE=active;              check "no applied, started with the requested mode: no restart" 0 "$(R startsame)"
+STARTING=auth run startsameset CFG_ACCESS=auth CFG_G2R_STATE=active; check "no applied, started with the set mode: no restart" 0 "$(R startsameset)"
+STARTING=auth run startdiff CFG_ACCESS=loopback CFG_G2R_STATE=active; check "no applied, started with another mode: one restart" 1 "$(R startdiff)"
+STARTING=open run startdiffunset CFG_G2R_STATE=active;        check "no applied, started open, unset (auth): one restart" 1 "$(R startdiffunset)"
+APPLIED=auth STARTING=loopback run appwins CFG_G2R_STATE=active; check "applied (= requested) beats a differing starting stamp: no restart" 0 "$(R appwins)"
+APPLIED=loopback STARTING=auth run appwins2 CFG_G2R_STATE=active; check "applied (!= requested) beats a matching starting stamp: one restart" 1 "$(R appwins2)"
 run ports CFG_PORTS=5000;          check "existing checks unaffected: ports.https=5000 refused" 1 "$(rc ports)"
 [ "$FAILS" = 0 ] && echo "configure-rtsp.test: all ok" || echo "configure-rtsp.test: FAILURES"
 exit "$FAILS"

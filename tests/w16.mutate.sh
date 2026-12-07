@@ -81,6 +81,8 @@ mutate "ST3 settle: port anchor dropped"       $P 's/grep \x27:8554 \x27 >\/dev\
 mutate "ST4 settle: MainPID 0 accepted"        $P 's/ \|\| \[ "\$pid" = 0 \]//' lib-rtsp-settle
 mutate "ST5 retry: retries a 401"              $P 's/404\|noanswer\)/404|noanswer|401)/' lib-rtsp-settle
 mutate "ST6 retry: one try only"               $P 's/for i in 1 2 3; do/for i in 1; do/' lib-rtsp-settle
-# W-16 final review: R22 (D3 pending flag).
+# W-16 final review: R22 (D3 pending flag) and R25 (starting stamp, the hook's redundant restart).
 mutate "R10 D3 pending flag ignored"            $R 's/if \[ -e "\$SNAP_DATA\/rtsp-d3\.pending" \]; then/if false; then/' go2rtc-run
+mutate "R11 starting stamp not written"         $R 's/printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access\.starting"\n//' go2rtc-run
+mutate "H6 hook ignores the starting stamp"     $H 's/elif \[ -r "\$SNAP_DATA\/rtsp-access\.starting" \]; then/elif false; then/' configure-rtsp
 exit "$bad"

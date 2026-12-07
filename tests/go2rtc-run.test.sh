@@ -66,7 +66,7 @@ check "go2rtc is exec'd (same PID as the script)" "$(cat "$D/script.pid")" "$(ca
 # that case's dirs. PRE (eval'd) seeds state; $D and $C are set for it. rc in $T/NAME.rc, output in $T/NAME.out.
 runcase() {
   local n=$1; shift; local base=$T/${KEEP:-$n}; D=$base/data; C=$base/common
-  mkdir -p "$D/config" "$C"; rm -f "$D/go2rtc.pid" "$D/gen.argv" "$D/rtsp-access.applied" "$D/pw.calls"
+  mkdir -p "$D/config" "$C"; rm -f "$D/go2rtc.pid" "$D/gen.argv" "$D/rtsp-access.applied" "$D/rtsp-access.starting" "$D/pw.calls"
   [ -n "${PRE:-}" ] && eval "$PRE"
   env PATH="$T/path:$PATH" SNAP="$S" SNAP_DATA="$D" SNAP_COMMON="$C" "$@" bash "$RUN" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"
   sleep 0.3
@@ -86,6 +86,7 @@ check "a1: 32 bytes" 32 "$(wc -c < "$(PWF)")"
 check "a1: content = stub token" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"
 check "a1: D3 once" 1 "$(grep -c "$D3" "$T/a1.out")"
 check "a1: applied auth" auth "$(cat "$D/rtsp-access.applied")"
+check "a1: starting stamp auth (R25)" auth "$(cat "$D/rtsp-access.starting" 2>/dev/null)"
 check "a1: CREDENTIALS_DIRECTORY" "$C/credentials" "$(cat "$D/g2r.credsdir")"
 check "a1: secret not in output" 0 "$(grep -F -c -f "$(PWF)" "$T/a1.out")"
 PRE='cp "$(PWF)" "$T/a1.pw"' KEEP=a1 runcase a2
@@ -111,6 +112,7 @@ done
 PRE='mkdir -p "$(PWF)"' runcase a7
 check "a7: rc 1" 1 "$(RC a7)"; check "a7: D6" 1 "$(grep -c "$D6" "$T/a7.out")"
 check "a7: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a7: no applied (N6)" no "$(EX "$D/rtsp-access.applied")"
+check "a7: starting stamp written before the fail-closed exit (R25)" auth "$(cat "$D/rtsp-access.starting" 2>/dev/null)"
 check "a7: still a directory" yes "$([ -d "$(PWF)" ] && echo yes || echo no)"
 check "a7: nothing moved into it" 0 "$(ls -A "$(PWF)" | wc -l)"; check "a7: no pw call" 0 "$(NPW)"
 runcase a8 STUB_PW_FAIL=1
@@ -130,6 +132,7 @@ check "r3: rc 0" 0 "$(RC r3)"; check "r3: no D3" 0 "$(grep -c "$D3" "$T/r3.out")
 runcase m1 STUB_ACCESS=loopback
 check "m1: rc 0" 0 "$(RC m1)"; check "m1: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
 check "m1: no password file" no "$(EX "$(PWF)")"; check "m1: applied" loopback "$(cat "$D/rtsp-access.applied")"
+check "m1: starting stamp loopback (R25)" loopback "$(cat "$D/rtsp-access.starting" 2>/dev/null)"
 check "m1: gen option" "--rtsp-access=loopback" "$(sed -n 3p "$D/gen.argv")"
 runcase m2 STUB_ACCESS=open
 check "m2: rc 0" 0 "$(RC m2)"; check "m2: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
@@ -138,6 +141,7 @@ check "m2: gen option" "--rtsp-access=open" "$(sed -n 3p "$D/gen.argv")"
 runcase m3 STUB_ACCESS=bogus
 check "m3: rc 1" 1 "$(RC m3)"; check "m3: message" 1 "$(grep -cF 'go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start' "$T/m3.out")"
 check "m3: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "m3: no gen.argv" no "$(EX "$D/gen.argv")"
+check "m3: no starting stamp for an invalid mode" no "$(EX "$D/rtsp-access.starting")"
 runcase m4
 check "m4: gen option auth" "--rtsp-access=auth" "$(sed -n 3p "$D/gen.argv")"
 exit "$fail"

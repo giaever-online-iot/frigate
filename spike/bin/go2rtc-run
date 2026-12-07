@@ -24,6 +24,9 @@ umask 077  # defence in depth; the generator also sets 077 before writing
 . "$SNAP/bin/lib-rtsp.sh"
 MODE=$(cfg_get rtsp.access "$RTSP_ACCESS_DEFAULT")
 rtsp_access_valid "$MODE" || { echo "go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start" >&2; exit 1; }
+# R25: the mode this start runs with, stamped before anything can fail or be killed; the configure hook reads it while
+# no applied marker exists yet (install, first refresh from a pre-W-16 revision) instead of restarting go2rtc blind.
+printf '%s\n' "$MODE" > "$SNAP_DATA/rtsp-access.starting"
 CRED_DIR=$(rtsp_cred_dir); PW_FILE="$CRED_DIR/$RTSP_PW_NAME"
 cred_fail() { rm -f "$PW_FILE.tmp"; echo "go2rtc-run: ERROR rtsp credentials unavailable; refusing to start" >&2; exit 1; }
 # W-16 PD3 (A6 SF4): created in every mode; its existence marks "a W-16 revision ran here" and survives a revert.
