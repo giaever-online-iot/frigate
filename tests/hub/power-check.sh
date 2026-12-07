@@ -7,9 +7,15 @@
 # held the time (the newest kernel entry at or before it) is read from the time on, every later boot WHOLE (its
 # stale-dated early lines included, the boot being new). Boots = counted boots minus that start boot. It also proves
 # the journal reaches back to the time: one KERNEL-transport entry at or before it (the counted stream itself, so a
-# per-user journal file cannot satisfy it). Known limit: a boot that never synced its clock before it died has only
-# stale stamps and can fall outside the window. One command on the hub through tests/hub/ssh-exec.sh (the operator's
-# existing master only).
+# per-user journal file cannot satisfy it). The start boot must be the FIRST live boot in --list-boots order (oldest
+# first), else INCONCLUSIVE (W-27 final review F1): a new boot whose restored clock lies after the old boot's newest
+# kernel line before the time, but still before it, would be taken as the start boot and read from the time only,
+# dropping its stale-dated early lines (an undervoltage line among them) and turning a FAIL into a PASS. The same
+# guard reads a start boot that is not live (the old boot's last entry before the time) as INCONCLUSIVE.
+# Known limits: a boot that never synced its clock before it died has only stale stamps and can fall outside the
+# window; when the boot before the start boot left no entry at or after the time, a start boot whose early lines are
+# stale-dated before the time is read from the time on (no live boot before it to tell it from the boot that held the
+# time). One command on the hub through tests/hub/ssh-exec.sh (the operator's existing master only).
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/power-check.sh --since <epoch> [--allow-boots N]
 # Exit: 0 PASS (0 undervoltage, boots <= N); 1 FAIL; 2 usage; 3 the master is gone; 4 INCONCLUSIVE (the journal
 # cannot be read or does not cover the window: never reported as 0).
@@ -39,6 +45,7 @@ for id in $(printf "%s\n" "$lb" | awk "length(\$2) == 32 && \$2 ~ /^[0-9a-f]+\$/
   [ -n "$last" ] || { krc=1; continue; }
   [ "$last" -ge "$S" ] || continue
   live=$((live + 1))
+  [ "$live" = 1 ] && [ "$id" != "$b0" ] && krc=1  # W-27 F1: the start boot must be the first live boot listed
   if [ "$id" = "$b0" ]; then k=$(journalctl _TRANSPORT=kernel -b "$id" --since @$S --no-pager -q -o cat 2>/dev/null) || krc=1
   else boots=$((boots + 1)); k=$(journalctl _TRANSPORT=kernel -b "$id" --no-pager -q -o cat 2>/dev/null) || krc=1  # W-27 D10: a new boot, whole
   fi

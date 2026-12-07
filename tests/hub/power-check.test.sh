@@ -55,5 +55,13 @@ PRE='jl "$T/$n.j" $A kernel -10 x; jl "$T/$n.j" $A kernel 700 "hwmon hwmon1: Und
 check "--list-boots parses to no boot: INCONCLUSIVE exit 4, never 0" 4 "$(rc pb)"
 PRE='newboot "$T/$n.j"' run pe PC_LASTEMPTY=$A -- --since $E
 check "a listed boot with no last entry (another is live): INCONCLUSIVE exit 4, never 0" 4 "$(rc pe)"
+# W-27 final review F1: B's restored clock lies after A's newest kernel line before --since but still before it, so
+# the newest kernel entry at or before --since is B's (its stale undervoltage line): B would be taken as the start boot
+# and read from --since only, dropping that line. A, listed first, is the first live boot: fail safe.
+misid() { : > "$1"; jl "$1" $A kernel -90000 "$LV"; jl "$1" $A kernel -18000 "Freeing unused kernel memory: 1024K"
+          jl "$1" $A journal 300 "systemd[1]: Started x"; jl "$1" $B kernel -600 "$LV"
+          jl "$1" $B kernel -595 "hwmon hwmon1: Undervoltage detected!"; jl "$1" $B journal 4000 "systemd-timesyncd[1]: Contacted time server"; }
+PRE='misid "$T/$n.j"' run pm -- --since $E --allow-boots 1
+check "a new boot taken as the start boot (not the first live boot listed): INCONCLUSIVE exit 4, never 0" 4 "$(rc pm)"
 [ "$fail" = 0 ] && echo "power-check.test: all ok" || echo "power-check.test: FAILURES"
 exit "$fail"
