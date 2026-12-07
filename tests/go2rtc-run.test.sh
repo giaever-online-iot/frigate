@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bin/go2rtc-run against a stub $SNAP tree (no real snap, no real go2rtc): the generator gets the
 # cameras dir as its 5th argument, ezviz-rearm starts before go2rtc, its output lands in the go2rtc
-# log, and go2rtc is exec'd (same PID as the script). W-23 T14 (D19).
+# log, and go2rtc is exec'd (same PID as the script). W-23 T14 (D19). W-16 T2: credential bootstrap.
 # Run: bash tests/go2rtc-run.test.sh   (exit 0 = all checks ok)
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -10,11 +10,25 @@ fail=0; T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 [want $2 got $3]"; fail=1; fi; }
 
-S=$T/snap; D=$T/data
-mkdir -p "$S/usr/bin" "$S/bin" "$S/config" "$S/usr/local/go2rtc/bin" "$D/config"
+S=$T/snap; D=$T/data; C=$T/common
+mkdir -p "$S/usr/bin" "$S/bin" "$S/config" "$S/usr/local/go2rtc/bin" "$D/config" "$C" "$T/path"
+cp spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$S/bin/"
 cat > "$S/usr/bin/python3.11" <<'STUB'
 #!/bin/sh
+# -I -c: go2rtc-run's password call; log it, print a fixed 32-char token without a newline.
+if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
+  echo pw >> "$SNAP_DATA/pw.calls"; [ -n "${STUB_PW_FAIL:-}" ] && exit 1
+  printf '%s' QZSTUBTOKEN0123456789abcdefghijk; exit 0
+fi
 printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
+for a in "$@"; do case "$a" in --marker-dir=*) md=${a#--marker-dir=} ;; esac; done
+if [ -n "${md:-}" ]; then echo "${STUB_SCOPE:-lan}" > "$md/rtsp-listen.scope"; echo "${STUB_SOURCE:-snap}" > "$md/rtsp-credentials.source"; fi
+exit 0
+STUB
+cat > "$T/path/snapctl" <<'STUB'
+#!/bin/sh
+[ "$*" = "get rtsp.access" ] && [ -n "${STUB_ACCESS:-}" ] && printf '%s\n' "$STUB_ACCESS"
+exit 0
 STUB
 cat > "$S/bin/ezviz-rearm" <<'STUB'
 #!/bin/sh
@@ -24,23 +38,91 @@ STUB
 cat > "$S/usr/local/go2rtc/bin/go2rtc" <<'STUB'
 #!/bin/sh
 echo "$$" > "$SNAP_DATA/go2rtc.pid"
+printf '%s' "${CREDENTIALS_DIRECTORY:-unset}" > "$SNAP_DATA/g2r.credsdir"
 # rearm is a background child: give it up to 2 s to have run (never, if it is started after this exec)
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$SNAP_DATA/rearm.marker" ] && break; sleep 0.1; done
 if [ -f "$SNAP_DATA/rearm.marker" ]; then echo yes > "$SNAP_DATA/rearm-before-go2rtc"; fi
 echo "GO2RTC-LINE"
 STUB
-chmod +x "$S/usr/bin/python3.11" "$S/bin/ezviz-rearm" "$S/usr/local/go2rtc/bin/go2rtc"
+chmod +x "$S/usr/bin/python3.11" "$S/bin/ezviz-rearm" "$S/usr/local/go2rtc/bin/go2rtc" "$T/path/snapctl"
 : > "$S/bin/go2rtc-config-gen.py"
 
-SNAP=$S SNAP_DATA=$D bash -c 'echo "$$" > "$SNAP_DATA/script.pid"; exec "$0"' "$RUN" > "$T/out" 2>&1
+PATH="$T/path:$PATH" SNAP=$S SNAP_DATA=$D SNAP_COMMON=$C bash -c 'echo "$$" > "$SNAP_DATA/script.pid"; exec "$0"' "$RUN" > "$T/out" 2>&1
 check "go2rtc-run exits 0" 0 $?
 sleep 0.5  # the tee processes drain asynchronously
 
-check "generator got script + 5 args" 6 "$(sed -n 1p "$D/gen.argv")"
-check "generator 5th arg is the cameras dir" "$D/ezviz/cameras" "$(sed -n 7p "$D/gen.argv")"
-check "generator 4th arg unchanged" "$D/go2rtc.yaml" "$(sed -n 6p "$D/gen.argv")"
+check "generator got script + 2 options + 5 args" 8 "$(sed -n 1p "$D/gen.argv")"
+check "generator option 1" "--rtsp-access=auth" "$(sed -n 3p "$D/gen.argv")"
+check "generator option 2" "--marker-dir=$D" "$(sed -n 4p "$D/gen.argv")"
+check "generator 5th arg is the cameras dir" "$D/ezviz/cameras" "$(sed -n 9p "$D/gen.argv")"
+check "generator 4th arg unchanged" "$D/go2rtc.yaml" "$(sed -n 8p "$D/gen.argv")"
 check "ezviz-rearm started before go2rtc exec" yes "$(cat "$D/rearm-before-go2rtc" 2>/dev/null || echo no)"
 check "rearm output in go2rtc-logs/current" 1 "$(grep -c '^REARM-LINE$' "$D/go2rtc-logs/current")"
 check "go2rtc output in go2rtc-logs/current" 1 "$(grep -c '^GO2RTC-LINE$' "$D/go2rtc-logs/current")"
 check "go2rtc is exec'd (same PID as the script)" "$(cat "$D/script.pid")" "$(cat "$D/go2rtc.pid")"
+
+# runcase NAME [VAR=value...]: one run with fresh $SNAP_DATA/$SNAP_COMMON under $T/NAME, unless KEEP=<name> reuses
+# that case's dirs. PRE (eval'd) seeds state; $D and $C are set for it. rc in $T/NAME.rc, output in $T/NAME.out.
+runcase() {
+  local n=$1; shift; local base=$T/${KEEP:-$n}; D=$base/data; C=$base/common
+  mkdir -p "$D/config" "$C"; rm -f "$D/go2rtc.pid" "$D/gen.argv" "$D/rtsp-access.applied" "$D/pw.calls"
+  [ -n "${PRE:-}" ] && eval "$PRE"
+  env PATH="$T/path:$PATH" SNAP="$S" SNAP_DATA="$D" SNAP_COMMON="$C" "$@" bash "$RUN" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"
+  sleep 0.3
+}
+PWF() { printf '%s' "$C/credentials/GO2RTC_RTSP_PASSWORD"; }
+D3='^go2rtc-run: RTSP login now required for LAN clients; see .sudo frigate.rtsp-credentials.$'
+D6='^go2rtc-run: ERROR rtsp credentials unavailable; refusing to start$'
+RC() { cat "$T/$1.rc"; }
+NPW() { if [ -f "$D/pw.calls" ]; then wc -l < "$D/pw.calls"; else echo 0; fi; }
+EX() { [ -e "$1" ] && echo yes || echo no; }
+
+runcase a1
+check "a1: rc 0" 0 "$(RC a1)"
+check "a1: cred dir 700" 700 "$(stat -c %a "$C/credentials")"
+check "a1: password file 600" 600 "$(stat -c %a "$(PWF)")"
+check "a1: 32 bytes" 32 "$(wc -c < "$(PWF)")"
+check "a1: content = stub token" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"
+check "a1: D3 once" 1 "$(grep -c "$D3" "$T/a1.out")"
+check "a1: applied auth" auth "$(cat "$D/rtsp-access.applied")"
+check "a1: CREDENTIALS_DIRECTORY" "$C/credentials" "$(cat "$D/g2r.credsdir")"
+check "a1: secret not in output" 0 "$(grep -F -c -f "$(PWF)" "$T/a1.out")"
+PRE='cp "$(PWF)" "$T/a1.pw"' KEEP=a1 runcase a2
+check "a2: password unchanged" same "$(cmp -s "$(PWF)" "$T/a1.pw" && echo same || echo changed)"
+check "a2: D3 count 0" 0 "$(grep -c "$D3" "$T/a2.out")"
+check "a2: no pw call" 0 "$(NPW)"
+runcase a3 STUB_SCOPE=loopback
+check "a3: file created" yes "$(EX "$(PWF)")"; check "a3: D3 count 0" 0 "$(grep -c "$D3" "$T/a3.out")"
+runcase a4 STUB_SOURCE=operator
+check "a4: D3 count 0" 0 "$(grep -c "$D3" "$T/a4.out")"
+for v in 'QZHAND\n' 'QZHAND\r\n'; do
+  PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"; cp \"\$(PWF)\" \"\$T/a5.want\"" runcase a5
+  check "a5 ($v): content unchanged" same "$(cmp -s "$(PWF)" "$T/a5.want" && echo same || echo changed)"
+  check "a5 ($v): no pw call" 0 "$(NPW)"; check "a5 ($v): D3 count 0" 0 "$(grep -c "$D3" "$T/a5.out")"
+done
+for v in '' '  \n'; do
+  PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"" runcase a6
+  check "a6 ('$v'): regenerated" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"; check "a6 ('$v'): rc 0" 0 "$(RC a6)"
+done
+PRE='mkdir -p "$(PWF)"' runcase a7
+check "a7: rc 1" 1 "$(RC a7)"; check "a7: D6" 1 "$(grep -c "$D6" "$T/a7.out")"
+check "a7: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a7: no applied (N6)" no "$(EX "$D/rtsp-access.applied")"
+check "a7: still a directory" yes "$([ -d "$(PWF)" ] && echo yes || echo no)"
+check "a7: nothing moved into it" 0 "$(ls -A "$(PWF)" | wc -l)"; check "a7: no pw call" 0 "$(NPW)"
+runcase a8 STUB_PW_FAIL=1
+check "a8: rc 1" 1 "$(RC a8)"; check "a8: D6" 1 "$(grep -c "$D6" "$T/a8.out")"
+check "a8: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a8: no tmp" no "$(EX "$(PWF).tmp")"
+runcase m1 STUB_ACCESS=loopback
+check "m1: rc 0" 0 "$(RC m1)"; check "m1: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
+check "m1: no password file" no "$(EX "$(PWF)")"; check "m1: applied" loopback "$(cat "$D/rtsp-access.applied")"
+check "m1: gen option" "--rtsp-access=loopback" "$(sed -n 3p "$D/gen.argv")"
+runcase m2 STUB_ACCESS=open
+check "m2: rc 0" 0 "$(RC m2)"; check "m2: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
+check "m2: no password file" no "$(EX "$(PWF)")"; check "m2: applied" open "$(cat "$D/rtsp-access.applied")"
+check "m2: gen option" "--rtsp-access=open" "$(sed -n 3p "$D/gen.argv")"
+runcase m3 STUB_ACCESS=bogus
+check "m3: rc 1" 1 "$(RC m3)"; check "m3: message" 1 "$(grep -cF 'go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start' "$T/m3.out")"
+check "m3: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "m3: no gen.argv" no "$(EX "$D/gen.argv")"
+runcase m4
+check "m4: gen option auth" "--rtsp-access=auth" "$(sed -n 3p "$D/gen.argv")"
 exit "$fail"

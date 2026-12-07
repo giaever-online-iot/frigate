@@ -15,7 +15,7 @@ suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
     *)     (cd "$1" && bash "tests/$2.test.sh") ;;
   esac
 }
-for s in gen; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+for s in gen go2rtc-run; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
 mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
   local name=$1 file=$2 sub=$3; shift 3
   local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
@@ -39,4 +39,14 @@ mutate "G9 whitespace password valid"          $G 's/value\.strip\(\) == ""/valu
 mutate "G10 empty-default reference valid"     $G 's/EMPTY_DEFAULT_REF_RE\.fullmatch\(value\)/False/' gen
 mutate "G11 default mode open"                 $G 's/DEFAULT_RTSP_ACCESS = "auth"/DEFAULT_RTSP_ACCESS = "open"/' gen
 mutate "G12 default marker dir not the output dir" $G 's/marker_dir = os\.path\.dirname\(output_path\)/marker_dir = "."/' gen
+R=spike/bin/go2rtc-run
+mutate "R1 -s instead of the non-whitespace test" spike/bin/lib-rtsp.sh 's/grep -q \x27\[\^\[:space:\]\]\x27 "\$1"/[ -s "\$1" ]/' go2rtc-run gen
+mutate "R2 no D6 check"                $R 's/    rtsp_pw_usable "\$PW_FILE" \|\| cred_fail   # D6: fail closed\n//' go2rtc-run
+mutate "R3 regenerate on every start"  $R 's/if \[ ! -e "\$PW_FILE" \] \|\| \{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}; then/if true; then/' go2rtc-run
+mutate "R4 credentials dir only in auth (SF4)" $R 's/\{ mkdir -p "\$CRED_DIR" && chmod 0700 "\$CRED_DIR"; \} \|\| cred_fail\n/[ "\$MODE" != auth ] || { mkdir -p "\$CRED_DIR" \&\& chmod 0700 "\$CRED_DIR"; } || cred_fail\n/' go2rtc-run
+mutate "R5 notice ignores the scope"   $R 's/ && \[ "\$SCOPE" = lan \]//' go2rtc-run
+mutate "R6 CREDENTIALS_DIRECTORY not exported" $R 's/export CREDENTIALS_DIRECTORY="\$CRED_DIR"\n//' go2rtc-run
+mutate "R7 applied written before the D6 check" $R 's/(NEW_PW=0\n)/$1printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access.applied"\n/' go2rtc-run
+mutate "R8 bad mode accepted"          $R 's/rtsp_access_valid "\$MODE" \|\|/true ||/' go2rtc-run
+mutate "R9 directory overwritten"      $R 's/\{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}/! rtsp_pw_usable "\$PW_FILE"/' go2rtc-run
 exit "$bad"
