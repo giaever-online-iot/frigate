@@ -132,6 +132,28 @@ class TestEzvizEmission(unittest.TestCase):
         self.assertEqual(out["streams"]["cam1"], exec_line("cam1"))
         self.assertNotIn("replaced", err)
 
+    def test_operator_empty_placeholder_replaced(self):  # W-15 plan PD1
+        # config.yml carries cam1: [] / cam2: [] so that Frigate's /api/config names the streams for HA's
+        # integration; go2rtc must still serve the helper for each, never an empty stream.
+        cfg = 'go2rtc:\n  streams:\n    cam1: []\n    cam2: []\n'
+        rc, out, err = run_main5(BASELINE, cfg, ["cam1", "cam2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["streams"]["cam1"], exec_line("cam1"))
+        self.assertEqual(out["streams"]["cam2"], exec_line("cam2"))
+        self.assertEqual(out["preload"], {"cam1": "video", "cam2": "video"})
+        self.assertIn("WARNING operator go2rtc stream cam1 replaced by the snap-owned ezviz camera", err)
+        self.assertIn("WARNING operator go2rtc stream cam2 replaced by the snap-owned ezviz camera", err)
+
+    def test_empty_placeholder_without_camera_file_stays_inert(self):  # W-15 plan PD1, rollback side
+        # Without a camera file (e.g. after a rollback to the stand-in) the placeholder is an empty stream:
+        # no source, nothing started, no preload.
+        cfg = 'go2rtc:\n  streams:\n    cam1: []\n'
+        rc, out, err = run_main5(BASELINE, cfg, [])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["streams"]["cam1"], [])
+        self.assertNotIn("cam1", out.get("preload") or {})
+        self.assertNotIn("replaced", err)
+
     def test_only_valid_camera_files_become_streams(self):  # Review Focus 5
         extras = ["cam1.conf.m7c-new", "CAM2.conf", "x.txt", "cam3.conf.bak", ".conf",
                   "a-b.conf", "x" * 33 + ".conf"]

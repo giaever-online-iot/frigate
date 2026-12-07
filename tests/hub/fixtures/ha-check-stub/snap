@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fake snap for ha-check.test.sh: `snap run --shell frigate.frigate -c '"$SNAP/usr/bin/python3.11" -I -'` runs the
+# laptop's python3 on the script from stdin against the test's server ($HC_FURL for Frigate, $HC_GURL for go2rtc).
+# $HC_EXTRA, if set, is one more line after the script's output (a hub answering something unexpected).
+if [ "$1 $2 $3 $4" = "run --shell frigate.frigate -c" ]; then
+  case "$5" in *'python3.11" -I -'*) python3 -I - "$HC_FURL" "$HC_GURL"; rc=$?
+    [ -z "${HC_EXTRA:-}" ] || printf '%s\n' "$HC_EXTRA"; exit "$rc" ;; esac
+fi
+echo "fake snap: unexpected: $*" >&2; exit 97

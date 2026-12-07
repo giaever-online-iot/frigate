@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Fake iptables/ip6tables (+ -legacy, + *-save) for tests/hub/lockdown-*.test.sh. One rules file per view and family:
+#   $ST/xt.<nft|legacy>.<4|6>  lines "-P CHAIN POLICY", "-N CHAIN", "-A CHAIN ARGS..." (args exactly as passed, -w dropped)
+#   $ST/xt.fail-after N        the (N+1)th mutating call (-N -F -X -A -I -D -P) and every later one exit 1 without effect
+#   $ST/calls                  one line per call: "<name> <args as passed>"
+set -u
+n=$(basename "$0"); echo "$n $*" >> "$ST/calls"
+case $n in *legacy*) v=legacy ;; *) v=nft ;; esac
+case $n in ip6*) fam=6 ;; *) fam=4 ;; esac
+F="$ST/xt.$v.$fam"; touch "$F"
+if [[ $n == *-save ]]; then
+  echo '*filter'; awk '$1=="-P"{print ":" $2 " " $3 " [0:0]"} $1=="-N"{print ":" $2 " - [0:0]"}' "$F"; grep '^-A ' "$F"; echo COMMIT; exit 0
+fi
+a=(); for x in "$@"; do [ "$x" = -w ] || a+=("$x"); done; set -- "${a[@]}"
+op=${1:-}; ch=${2:-}; shift 2 2>/dev/null || shift $#; rest="$*"
+builtin() { [[ $1 =~ ^(INPUT|OUTPUT|FORWARD)$ ]]; }
+exists()  { builtin "$1" || grep -qx -- "-N $1" "$F"; }
+mut() { local c; c=$(( $(cat "$ST/xt.count" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$ST/xt.count"
+  if [ -f "$ST/xt.fail-after" ] && [ "$c" -gt "$(cat "$ST/xt.fail-after")" ]; then echo "xt: injected failure" >&2; exit 1; fi; }
+put() { cat > "$F.t" && mv "$F.t" "$F"; }
+case $op in
+  -S) if [ -z "$ch" ]; then cat "$F"; else exists "$ch" || exit 1; grep -x -- "-N $ch" "$F"; grep -- "^-A $ch " "$F"; fi ;;
+  -C) grep -qxF -- "-A $ch $rest" "$F" ;;
+  -N) mut; exists "$ch" && { echo "xt: chain exists" >&2; exit 1; }; echo "-N $ch" >> "$F" ;;
+  -F) mut; exists "$ch" || exit 1; grep -v -- "^-A $ch " "$F" | put ;;
+  -X) mut; grep -qx -- "-N $ch" "$F" || exit 1; grep -q -- "-j $ch\$" "$F" && { echo "xt: chain in use" >&2; exit 1; }; grep -vx -- "-N $ch" "$F" | put ;;
+  -A) mut; exists "$ch" || exit 1; echo "-A $ch $rest" >> "$F" ;;
+  -I) mut; exists "$ch" || exit 1; r=${rest#1 }; { echo "-A $ch $r"; cat "$F"; } | put ;;
+  -D) mut; l=$(grep -nxF -- "-A $ch $rest" "$F" | head -1 | cut -d: -f1); [ -n "$l" ] || exit 1; sed "${l}d" "$F" | put ;;
+  -P) mut; builtin "$ch" || exit 1; { grep -v -- "^-P $ch " "$F"; echo "-P $ch $rest"; } | put ;;
+  *) echo "xt: unsupported: $op" >&2; exit 2 ;;
+esac

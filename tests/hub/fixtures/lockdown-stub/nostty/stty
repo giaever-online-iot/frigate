@@ -1,0 +1,3 @@
+#!/bin/sh
+# fake stty that always fails (lockdown-anon-check.test.sh K15)
+exit 1
