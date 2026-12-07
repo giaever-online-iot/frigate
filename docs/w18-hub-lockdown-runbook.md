@@ -791,9 +791,9 @@ Run, as separate invocations, one at a time:
 
 1. Hub: leave the ufw path. One chain, so nothing after a failed link runs:
 ```sh
-sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service hub-ufw-guard.service
+sudo systemctl stop hub-ufw-revert.timer 2>/dev/null; sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service hub-ufw-guard.service
 ```
-The guard unit is disabled too: left enabled, it would arm `hub-ufw-revert` at the F7 boot, and the guard's revert would delete the fallback's `/root/hub-fw/armed` marker (the two scripts share that file). Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the three units disabled. Stop if the chain stops.
+The pending revert timer is stopped first (`;` and `2>/dev/null`: `systemctl stop` exits non-zero when no timer exists, and that must not end the chain): if ufw is abandoned within 600 s of a guard `arm`, the timer would later run the guard's `revert`, which deletes the fallback's `/root/hub-fw/armed` marker, possibly after F6 has set it. The guard unit is disabled too: left enabled, it would arm `hub-ufw-revert` at the F7 boot, and the guard's revert would delete the fallback's `/root/hub-fw/armed` marker (the two scripts share that file). Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the three units disabled. Stop if the chain stops.
 2. Laptop (the orchestrator), outside any repo: make the copy, then edit its settings block (`LAN4`, `DISC4`, `LAN6`, `TCP_LAN`, `TCP_HOST4`, `DISCOVERY`):
 ```sh
 d=$(mktemp -d) && cp tests/hub/lockdown/hub-fw.sh "$d/hub-fw.sh" && echo "$d"
@@ -957,4 +957,4 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ## Changing a hole later (fallback)
 
-Edit the settings in the laptop's scratch copy, then run F1's laptop and copy lines (steps 2 to 4), F2, F3 and F4 again. First set the marker, so a power loss during the change boots into an armed revert (the same reason F6 sets it): `sudo touch /root/hub-fw/armed && sync`, before the copy and `apply`. After the F4 confirm, remove it as F8 does: `sudo rm /root/hub-fw/armed`. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.
+Edit the settings in the scratch copy `<fwdir>` that F1 printed (the same literal path; if it is gone, stop and tell the controller: a fresh copy from the repo would silently drop the earlier edits to `TCP_LAN`, `TCP_HOST4` and `DISCOVERY`). Never run F1's copy-from-the-repo command again. Then run F1 steps 3 and 4 (the check, and the copy of the edited `<fwdir>/hub-fw.sh`), F2, then the apply and confirm steps F3 and F4. First set the marker, so a power loss during the change boots into an armed revert (the same reason F6 sets it): `sudo touch /root/hub-fw/armed && sync`, before the copy and `apply`. After the F4 confirm, remove it as F8 does: `sudo rm /root/hub-fw/armed`. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.

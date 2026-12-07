@@ -28,4 +28,13 @@ check "R7 no email" 0 "$(grep -cE '[A-Za-z0-9._-]+@[A-Za-z0-9-]+\.[A-Za-z]' "$R"
 # R8: the health gate opens every change phase, and every unfilled-placeholder warning is present
 check "R8 health gate before B1, U1, U3, U6, F3, F7 (N4)" 6 "$(grep -cE '^Gate: run H0 first' "$R")"
 has "R8 placeholder warning" "Never paste a line that still has" "$R"
+# R10 (Q2 item 1): F1 stops a pending hub-ufw-revert.timer before its revert: the first command line of step 1's code
+#   block is the stop, and no `ufw-guard.sh revert` precedes it inside the F1 section
+check "R10 F1 step 1 first command stops hub-ufw-revert.timer" "sudo systemctl stop hub-ufw-revert.timer" "$(awk '/^### /{f=($0~/^### F1\. /); b=0; n=0} f&&/^1\. /{o=1} f&&o&&/^```/{b++; next} f&&o&&b==1&&!n&&NF{n=1; sub(/ *(2>\/dev\/null)? *;.*$/,""); print; exit}' "$R")"
+check "R10 F1: stop precedes the first ufw-guard.sh revert" ok "$(awk '/^### /{f=($0~/^### F1\. /)} f&&/systemctl stop hub-ufw-revert\.timer/&&!s{s=NR} f&&/ufw-guard\.sh revert/&&!r{r=NR} END{print (s&&r&&s<=r ? "ok" : "s=" s+0 " r=" r+0)}' "$R")"
+# R11 (Q2 item 2): "Changing a hole later (fallback)" edits <fwdir> and never takes a fresh copy from the repo
+sec11=$(awk '/^## /{f=($0~/^## Changing a hole later \(fallback\)/)} f' "$R")
+check "R11 change-later names <fwdir>" 1 "$(printf '%s\n' "$sec11" | grep -c '<fwdir>' | awk '{print ($1>0)}')"
+check "R11 change-later: no 'steps 2' / fresh copy instruction" 0 "$(printf '%s\n' "$sec11" | grep -cE 'steps? 2|tests/hub/lockdown/hub-fw\.sh|steps 2 to 4')"
+check "R11 change-later section found" 1 "$(printf '%s\n' "$sec11" | grep -c 'Changing a hole later (fallback)' | awk '{print ($1>0)}')"
 exit "$fail"
