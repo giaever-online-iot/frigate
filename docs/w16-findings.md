@@ -191,3 +191,66 @@ Each ruling is the controller's, with its reason and cost if wrong.
 - **R27**: a kill exactly between the D3 echo and the flag's rm prints D3 twice; accepted (never losing it is the spec's promise) — cost: a duplicate log line.
 - **R28**: the spec (D3 "only when created by this start", D9 names only the applied marker) is NOT edited in this build (it is approved; a change needs re-approval); instead docs/w16-findings.md records R22/R25-R27 with reasons, and the hand-off asks the controller whether to amend the spec (rev 4) — cost if wrong: the spec and code disagree on D3/D9 wording until amended.
 - **R29**: tests/hub/serve.test.sh's red is a pre-existing flake, not W-16: 3 runs on this branch all green (cam1 250 frames, 0 errors) and 3 runs on origin/main 95ea3b8 in a separate worktree, run 3 RED with the same signature on cam2 (209 frames, 84 hevc "Could not find ref with POC" errors); the battery runs then hit it on cam1 and on cam2, and two solo re-runs were green — cost if wrong: a real intermittent regression would be waved through; the main-branch repro makes that unlikely.
+
+## Re-run after merging main (W-27)
+
+Main gained W-27 (PR #16: tests/ezviz/*, serve-ezviz.test.sh, tests/hub/{power-check,coverage,ezviz-ledger}*). It was merged into the branch with no conflicts; the merge head is `bc8a01f2d7640fd6cbc0c4bc7ebda871a47d8be6`. The battery was re-run there under the same lock, same commands, 2026-12-07 (the 8183486 results above are kept). Not re-run: snapcraft pack and the `lxc` check (they cannot have changed).
+
+- Step 1 loop (no stop on the first red): every step rc 0, no FAIL, no SKIP; local shellcheck 0.9.0 rc 0; unittest tests/ Ran 49 tests OK (no new module was discovered by `discover -s tests`); unittest tests/arm64-vm Ran 10 tests OK. `tests/hub/serve.test.sh` was green this time (cam1 250, cam2 250, cam2_sub 150 frames, 0 error lines), so the R29 flake did not recur and no solo re-run was needed.
+- shellcheck 0.11.0 (scratch venv, CI's command): rc 0.
+- `CI=true bash tests/go2rtc-auth.test.sh`: rc 0, 21 ok, 0 SKIP.
+- serve-ezviz (separate run, W-27 changed it): `serve-ezviz.test: 70 ok, 0 FAIL in 326 s of scenarios`, rc 0 (was 53 ok at 8183486). The loop's own run also gave 70 ok.
+- Mutants (`tests/w16.mutate.sh`): rc 0, 51 killed, 0 SURVIVED, 0 NOT APPLIED.
+- Changed counts against the 8183486 table: tests/ezviz/serve-ezviz 53 to 70, tests/hub/ezviz-ledger 26 to 28, tests/hub/coverage 18 to 22, tests/hub/power-check 16 to 29; full table below.
+
+| suite | rc | ok | FAIL | SKIP |
+|---|---|---|---|---|
+| tests/configure-ezviz.test.sh | 0 | 13 | 0 | 0 |
+| tests/configure-rtsp.test.sh | 0 | 22 | 0 | 0 |
+| tests/disk-guard.test.sh | 0 | 49 | 0 | 0 |
+| tests/elf-census.test.sh | 0 | 7 | 0 | 0 |
+| tests/frigate-db-quiesce.test.sh | 0 | 31 | 0 | 0 |
+| tests/frigate-db-restore.test.sh | 0 | 20 | 0 | 0 |
+| tests/go2rtc-auth.test.sh | 0 | 21 | 0 | 0 |
+| tests/go2rtc-run.test.sh | 0 | 80 | 0 | 0 |
+| tests/lib-go2rtc-logs.test.sh | 0 | 12 | 0 | 0 |
+| tests/lib-rtsp-probe.test.sh | 0 | 16 | 0 | 0 |
+| tests/lib-rtsp-settle.test.sh | 0 | 22 | 0 | 0 |
+| tests/lib-rtsp-v12.test.sh | 0 | 24 | 0 | 0 |
+| tests/m7c-arch.test.sh | 0 | 142 | 0 | 0 |
+| tests/m9-packaging.test.sh | 0 | 66 | 0 | 0 |
+| tests/nginx-sources.test.sh | 0 | 16 | 0 | 0 |
+| tests/pre-refresh.test.sh | 0 | 15 | 0 | 0 |
+| tests/rtsp-credentials.test.sh | 0 | 34 | 0 | 0 |
+| tests/snap-census.test.sh | 0 | 15 | 0 | 0 |
+| tests/soak-sweep.test.sh | 0 | 58 | 0 | 0 |
+| tests/w16-refresh.test.sh | 0 | 17 | 0 | 0 |
+| tests/w23-packaging.test.sh | 0 | 25 | 0 | 0 |
+| tests/wheel-census.test.sh | 0 | 9 | 0 | 0 |
+| tests/arm64-vm/battery.test.sh | 0 | 36 | 0 | 0 |
+| tests/arm64-vm/lib-checks.test.sh | 0 | 14 | 0 | 0 |
+| tests/arm64-vm/vm.test.sh | 0 | 17 | 0 | 0 |
+| tests/ezviz/probe-run.test.sh | 0 | 80 | 0 | 0 |
+| tests/ezviz/serve-ezviz.test.sh | 0 | 70 | 0 | 0 |
+| tests/hub/coverage.test.sh | 0 | 22 | 0 | 0 |
+| tests/hub/ezviz-ledger.test.sh | 0 | 28 | 0 | 0 |
+| tests/hub/ha-check.test.sh | 0 | 79 | 0 | 0 |
+| tests/hub/lockdown-anon-check.test.sh | 0 | 46 | 0 | 0 |
+| tests/hub/lockdown-conf-check.test.sh | 0 | 26 | 0 | 0 |
+| tests/hub/lockdown-fallback.test.sh | 0 | 147 | 0 | 0 |
+| tests/hub/lockdown-guard.test.sh | 0 | 157 | 0 | 0 |
+| tests/hub/lockdown-health.test.sh | 0 | 51 | 0 | 0 |
+| tests/hub/lockdown-inventory.test.sh | 0 | 39 | 0 | 0 |
+| tests/hub/lockdown-mqtt-auth.test.sh | 0 | 46 | 0 | 0 |
+| tests/hub/lockdown-runbook.test.sh | 0 | 47 | 0 | 0 |
+| tests/hub/lockdown-shield.test.sh | 0 | 65 | 0 | 0 |
+| tests/hub/make-clips.test.sh | 0 | 44 | 0 | 0 |
+| tests/hub/make-config.test.sh | 0 | 233 | 0 | 0 |
+| tests/hub/observe.test.sh | 0 | 122 | 0 | 0 |
+| tests/hub/power-check.test.sh | 0 | 29 | 0 | 0 |
+| tests/hub/probe.test.sh | 0 | 59 | 0 | 0 |
+| tests/hub/serve.test.sh | 0 | 24 | 0 | 0 |
+| tests/hub/ssh-exec.test.sh | 0 | 43 | 0 | 0 |
+| tests/hub/watch.test.sh | 0 | 98 | 0 | 0 |
+| tests/lib/harness-arch.test.sh | 0 | 15 | 0 | 0 |
+| tests/lib/nginx-settle.test.sh | 0 | 12 | 0 | 0 |
