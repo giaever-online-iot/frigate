@@ -20,7 +20,12 @@ check "F1 v6 HUB-INPUT exactly as spec 7.2" "$(cat tests/hub/fixtures/lockdown/h
 hasnt "F1 v6 chain has no 8971 rule (Q3: IPv4 home networks only)" '^-A HUB-INPUT .*8971' "$(S F1)/xt.nft.6"
 for f in 4 6; do check "F1 v$f jump is INPUT rule 1" '-A INPUT -j HUB-INPUT' "$(grep -m1 '^-A INPUT ' "$(S F1)/xt.nft.$f")"; done
 # F2 a write failure at any call, on a first apply and on a re-apply over the live chain: a live jump never drops before SSH
-for k in $(seq 0 40); do for mode in fresh reapply; do n=F2_${mode}_$k; prep "$n" "$mode"; echo "$k" > "$(S "$n")/xt.fail-after"
+# F2 bound: the mutating-call count of a clean apply (fresh and over a live chain), not a literal; the last k is a run where nothing fails
+prep F2c fresh; run F2c "$T/hub-fw.sh" apply; prep F2d reapply; rm -f "$(S F2d)/xt.count"; run F2d "$T/hub-fw.sh" apply
+K=$(cat "$(S F2c)/xt.count"); K2=$(cat "$(S F2d)/xt.count"); [ "$K2" -gt "$K" ] && K=$K2
+F2MAX=$K
+check "F2 bound is not stale: loop's last k covers every mutating call of a clean apply (count $K)" "ok" "$([ "$F2MAX" -ge "$K" ] && [ "$K" -gt 40 ] && echo ok || echo "last k $F2MAX, count $K")"
+for k in $(seq 0 "$F2MAX"); do for mode in fresh reapply; do n=F2_${mode}_$k; prep "$n" "$mode"; echo "$k" > "$(S "$n")/xt.fail-after"
   run "$n" "$T/hub-fw.sh" apply; for f in 4 6; do live_ok "F2 $mode fail after $k" "$(S "$n")/xt.nft.$f" HUB-INPUT; done; done; done
 # F3 no timer, no build
 prep F3; touch "$(S F3)/systemd-run.fails"; run F3 "$T/hub-fw.sh" apply
