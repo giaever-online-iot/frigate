@@ -21,6 +21,7 @@ if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
   printf '%s' QZSTUBTOKEN0123456789abcdefghijk; exit 0
 fi
 printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
+[ -n "${STUB_GEN_FAIL:-}" ] && exit 1   # the generator fails (or the unit is killed) after the password exists
 for a in "$@"; do case "$a" in --marker-dir=*) md=${a#--marker-dir=} ;; esac; done
 if [ -n "${md:-}" ]; then echo "${STUB_SCOPE:-lan}" > "$md/rtsp-listen.scope"; echo "${STUB_SOURCE:-snap}" > "$md/rtsp-credentials.source"; fi
 exit 0
@@ -91,14 +92,17 @@ PRE='cp "$(PWF)" "$T/a1.pw"' KEEP=a1 runcase a2
 check "a2: password unchanged" same "$(cmp -s "$(PWF)" "$T/a1.pw" && echo same || echo changed)"
 check "a2: D3 count 0" 0 "$(grep -c "$D3" "$T/a2.out")"
 check "a2: no pw call" 0 "$(NPW)"
+check "a2: no D3 pending flag (password existed)" no "$(EX "$D/rtsp-d3.pending")"
 runcase a3 STUB_SCOPE=loopback
 check "a3: file created" yes "$(EX "$(PWF)")"; check "a3: D3 count 0" 0 "$(grep -c "$D3" "$T/a3.out")"
+check "a3: D3 pending flag consumed" no "$(EX "$D/rtsp-d3.pending")"
 runcase a4 STUB_SOURCE=operator
 check "a4: D3 count 0" 0 "$(grep -c "$D3" "$T/a4.out")"
 for v in 'QZHAND\n' 'QZHAND\r\n'; do
   PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"; cp \"\$(PWF)\" \"\$T/a5.want\"" runcase a5
   check "a5 ($v): content unchanged" same "$(cmp -s "$(PWF)" "$T/a5.want" && echo same || echo changed)"
   check "a5 ($v): no pw call" 0 "$(NPW)"; check "a5 ($v): D3 count 0" 0 "$(grep -c "$D3" "$T/a5.out")"
+  check "a5 ($v): no D3 pending flag" no "$(EX "$D/rtsp-d3.pending")"
 done
 for v in '' '  \n'; do
   PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"" runcase a6
@@ -112,6 +116,17 @@ check "a7: nothing moved into it" 0 "$(ls -A "$(PWF)" | wc -l)"; check "a7: no p
 runcase a8 STUB_PW_FAIL=1
 check "a8: rc 1" 1 "$(RC a8)"; check "a8: D6" 1 "$(grep -c "$D6" "$T/a8.out")"
 check "a8: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a8: no tmp" no "$(EX "$(PWF).tmp")"
+# R22: a run killed (here: the generator fails) after the new password's mv and before the D3 echo keeps the notice
+# pending; the next start prints it once, the one after does not.
+runcase r1 STUB_GEN_FAIL=1
+check "r1: rc non-zero" yes "$([ "$(RC r1)" != 0 ] && echo yes || echo no)"; check "r1: password created" yes "$(EX "$(PWF)")"
+check "r1: no D3" 0 "$(grep -c "$D3" "$T/r1.out")"; check "r1: D3 pending flag present" yes "$(EX "$D/rtsp-d3.pending")"
+check "r1: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"
+KEEP=r1 runcase r2
+check "r2: rc 0" 0 "$(RC r2)"; check "r2: no pw call (password kept)" 0 "$(NPW)"
+check "r2: D3 once" 1 "$(grep -c "$D3" "$T/r2.out")"; check "r2: D3 pending flag gone" no "$(EX "$D/rtsp-d3.pending")"
+KEEP=r1 runcase r3
+check "r3: rc 0" 0 "$(RC r3)"; check "r3: no D3" 0 "$(grep -c "$D3" "$T/r3.out")"
 runcase m1 STUB_ACCESS=loopback
 check "m1: rc 0" 0 "$(RC m1)"; check "m1: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
 check "m1: no password file" no "$(EX "$(PWF)")"; check "m1: applied" loopback "$(cat "$D/rtsp-access.applied")"

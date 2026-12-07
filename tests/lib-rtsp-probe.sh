@@ -9,14 +9,14 @@ _rtsp_req_child() {
   IFS=' ' read -r _ code _ <&3 || [ -n "$code" ] || exit 4
   printf '%s' "$code"
 }
-# rtsp_req METHOD HOST PORT PATH [TOKEN] -> status code | refused | noanswer
+# rtsp_req METHOD HOST PORT PATH [TOKEN] -> status code (3 digits) | refused | noanswer
 rtsp_req() {
   local out rc
   out=$(export -f _rtsp_req_child
         RTSP_M=$1 RTSP_H=$2 RTSP_P=$3 RTSP_PATH=$4 RTSP_TOKEN=${5:-} timeout 5 bash -c _rtsp_req_child 2>/dev/null)
   rc=$?
   case $rc in
-    0) printf '%s' "${out:-noanswer}" ;;
+    0) case "$out" in [0-9][0-9][0-9]) printf '%s' "$out" ;; *) printf noanswer ;; esac ;;  # R23: a status is 3 digits
     3) printf refused ;;
     *) printf noanswer ;;
   esac

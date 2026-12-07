@@ -12,7 +12,7 @@ printf '#!/bin/sh\necho "$*" >> "%s/calls"\n[ "$1 $2" = "list frigate" ] && [ -n
 chmod +x "$T/bin/snap"
 # run [VAR=val...]: run the script with ARGS from $DIR (default the repo root); prints its exit status.
 run() { (cd "${DIR:-$REPO}" && env PATH="$T/bin:$PATH" "$@" timeout 30 bash "$REPO/tests/w16-refresh.sh" "${ARGS[@]}" > "$T/out" 2>&1); echo $?; }
-check "script is executable (R3)" 0 "$([ -x tests/w16-refresh.sh ]; echo $?)"
+check "script is executable (R3)" 0 "$(if [ -x tests/w16-refresh.sh ]; then echo 0; else echo 1; fi)"
 ARGS=();                                   check "no args: exit 2" 2 "$(run W16_EUID=0)"
 ARGS=(--old "$T/a.snap");                  check "--old without --new: exit 2" 2 "$(run W16_EUID=0)"
 check "--old without --new: usage message" 1 "$(grep -c '^w16-refresh: usage: --old <snap> --new <snap>$' "$T/out")"

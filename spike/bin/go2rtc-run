@@ -28,13 +28,14 @@ CRED_DIR=$(rtsp_cred_dir); PW_FILE="$CRED_DIR/$RTSP_PW_NAME"
 cred_fail() { rm -f "$PW_FILE.tmp"; echo "go2rtc-run: ERROR rtsp credentials unavailable; refusing to start" >&2; exit 1; }
 # W-16 PD3 (A6 SF4): created in every mode; its existence marks "a W-16 revision ran here" and survives a revert.
 { mkdir -p "$CRED_DIR" && chmod 0700 "$CRED_DIR"; } || cred_fail
-NEW_PW=0
 if [ "$MODE" = auth ]; then
     # D5: (re)generate only when missing, or a regular file that is unusable; a non-regular path is left alone.
     if [ ! -e "$PW_FILE" ] || { [ -f "$PW_FILE" ] && ! rtsp_pw_usable "$PW_FILE"; }; then
+        # R22: the D3 notice is owed from here on, and stays owed across a kill (e.g. the configure hook's
+        # install/first-refresh restart) until a start gets past the generator and the marker reads below.
+        : > "$SNAP_DATA/rtsp-d3.pending"
         { "$SNAP/usr/bin/python3.11" -I -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(24))' > "$PW_FILE.tmp" \
             && mv -f "$PW_FILE.tmp" "$PW_FILE"; } || cred_fail
-        NEW_PW=1
     fi
     rtsp_pw_usable "$PW_FILE" || cred_fail   # D6: fail closed
 fi
@@ -48,8 +49,11 @@ fi
 SCOPE=""; SOURCE=""
 read -r SCOPE < "$SNAP_DATA/rtsp-listen.scope" || true
 read -r SOURCE < "$SNAP_DATA/rtsp-credentials.source" || true
-if [ "$NEW_PW" = 1 ] && [ "$SCOPE" = lan ] && [ "$SOURCE" = snap ]; then
-    echo "go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'"
+if [ -e "$SNAP_DATA/rtsp-d3.pending" ]; then
+    if [ "$SCOPE" = lan ] && [ "$SOURCE" = snap ]; then
+        echo "go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'"
+    fi
+    rm -f "$SNAP_DATA/rtsp-d3.pending"
 fi
 printf '%s\n' "$MODE" > "$SNAP_DATA/rtsp-access.applied"
 export CREDENTIALS_DIRECTORY="$CRED_DIR"

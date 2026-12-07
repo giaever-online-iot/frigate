@@ -53,8 +53,10 @@ snapctl restart frigate.nginx frigate.certsync 2>/dev/null || true
 
 # W-16 D9: restart go2rtc only when the effective rtsp.access differs from the mode it last applied (a restart drops
 # every camera feed for a few seconds), or when it never recorded one but is running (first set after the refresh).
-# On install/refresh this branch can race go2rtc's own first start and restart it once more: harmless (the password
-# already exists, so no second D3 line).
+# On install and on the first refresh from a pre-W-16 revision snapd runs this hook after start-snap-services, so
+# go2rtc-run's first start usually has not written the applied marker yet and this branch restarts it once more:
+# redundant. If that restart kills the first start after it made the password, go2rtc-run's D3 pending flag (R22)
+# keeps the notice for the next start.
 A=""; if [ -r "$SNAP_DATA/rtsp-access.applied" ]; then read -r A < "$SNAP_DATA/rtsp-access.applied" || true; fi
 if [ -n "$A" ]; then
     [ "${R:-$RTSP_ACCESS_DEFAULT}" = "$A" ] || snapctl restart frigate.go2rtc 2>/dev/null || true

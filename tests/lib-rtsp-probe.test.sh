@@ -34,6 +34,12 @@ check "token -> Authorization: Basic" 1 "$(grep -c "^Authorization: Basic QZTOK"
 : > "$T/req"; rtsp_req ANNOUNCE 127.0.0.1 "$P" /test > /dev/null
 check "ANNOUNCE carries Content-Length: 0" 1 "$(grep -c "^Content-Length: 0"$'\r'"\$" "$T/req")"
 CLOSED=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+# R23: only a three-digit status token is a status; anything else (e.g. one with a "/", which could alias the V12
+# verdict's case key) is noanswer.
+for tok in 'QZ/401' '40' '4011' 'abc'; do
+  echo "$tok" > "$T/status"
+  check "non-numeric status token '$tok' -> noanswer" noanswer "$(rtsp_req DESCRIBE 127.0.0.1 "$P" /test)"
+done
 check "closed port -> refused" refused "$(rtsp_req OPTIONS 127.0.0.1 "$CLOSED" /)"
 printf 'QZPW\r\n' > "$T/pw1"; printf 'QZPW' > "$T/pw2"
 check "token file with CRLF" "$(printf 'frigate:QZPW' | base64 -w0)" "$(rtsp_token_file frigate "$T/pw1")"

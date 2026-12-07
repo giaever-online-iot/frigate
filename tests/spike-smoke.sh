@@ -2021,7 +2021,7 @@ else
   # (10) V15, Home Assistant's hookup shape (U13): an operator rtsp.listen on loopback in auth mode. HA reads
   # rtsp://127.0.0.1:8554/<stream> with no credentials; the LAN address is not listening at all.
   if w16_inject 'r["listen"] = "127.0.0.1:8554"'; then
-    # R13: delete the password so go2rtc-run regenerates it on this restart (NEW_PW=1); the D3 notice may then only be
+    # R13: delete the password so go2rtc-run regenerates it on this restart (D3 pending, R22); the notice may then only be
     # suppressed by the loopback scope, which is what the "no D3" check below tests. Its positive control is in V2's
     # recovery. Nothing after this point uses the old password value.
     rm -f -- "${PWF:?}"

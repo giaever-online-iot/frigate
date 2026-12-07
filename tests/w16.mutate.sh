@@ -44,9 +44,9 @@ mutate "R1 -s instead of the non-whitespace test" spike/bin/lib-rtsp.sh 's/grep 
 mutate "R2 no D6 check"                $R 's/    rtsp_pw_usable "\$PW_FILE" \|\| cred_fail   # D6: fail closed\n//' go2rtc-run
 mutate "R3 regenerate on every start"  $R 's/if \[ ! -e "\$PW_FILE" \] \|\| \{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}; then/if true; then/' go2rtc-run
 mutate "R4 credentials dir only in auth (SF4)" $R 's/\{ mkdir -p "\$CRED_DIR" && chmod 0700 "\$CRED_DIR"; \} \|\| cred_fail\n/[ "\$MODE" != auth ] || { mkdir -p "\$CRED_DIR" \&\& chmod 0700 "\$CRED_DIR"; } || cred_fail\n/' go2rtc-run
-mutate "R5 notice ignores the scope"   $R 's/ && \[ "\$SCOPE" = lan \]//' go2rtc-run
+mutate "R5 notice ignores the scope"   $R 's/\[ "\$SCOPE" = lan \] && //' go2rtc-run
 mutate "R6 CREDENTIALS_DIRECTORY not exported" $R 's/export CREDENTIALS_DIRECTORY="\$CRED_DIR"\n//' go2rtc-run
-mutate "R7 applied written before the D6 check" $R 's/(NEW_PW=0\n)/$1printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access.applied"\n/' go2rtc-run
+mutate "R7 applied written before the D6 check" $R 's/(\{ mkdir -p "\$CRED_DIR" && chmod 0700 "\$CRED_DIR"; \} \|\| cred_fail\n)/$1printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access.applied"\n/' go2rtc-run
 mutate "R8 bad mode accepted"          $R 's/rtsp_access_valid "\$MODE" \|\|/true ||/' go2rtc-run
 mutate "R9 directory overwritten"      $R 's/\{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}/! rtsp_pw_usable "\$PW_FILE"/' go2rtc-run
 P=tests/lib-rtsp-probe.sh
@@ -81,4 +81,6 @@ mutate "ST3 settle: port anchor dropped"       $P 's/grep \x27:8554 \x27 >\/dev\
 mutate "ST4 settle: MainPID 0 accepted"        $P 's/ \|\| \[ "\$pid" = 0 \]//' lib-rtsp-settle
 mutate "ST5 retry: retries a 401"              $P 's/404\|noanswer\)/404|noanswer|401)/' lib-rtsp-settle
 mutate "ST6 retry: one try only"               $P 's/for i in 1 2 3; do/for i in 1; do/' lib-rtsp-settle
+# W-16 final review: R22 (D3 pending flag).
+mutate "R10 D3 pending flag ignored"            $R 's/if \[ -e "\$SNAP_DATA\/rtsp-d3\.pending" \]; then/if false; then/' go2rtc-run
 exit "$bad"

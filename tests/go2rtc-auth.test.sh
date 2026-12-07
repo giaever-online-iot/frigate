@@ -22,7 +22,7 @@ if [ -n "${GO2RTC_BIN:-}" ]; then G2R=$GO2RTC_BIN; else
   [ -n "$URL" ] && [ -n "$SHA" ] || { echo "FAIL - the go2rtc pin was not found in snap/snapcraft.yaml"; exit 1; }
   CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/frigate-tests; G2R=$CACHE/go2rtc-$SHA
   if ! printf '%s  %s\n' "$SHA" "$G2R" | sha256sum -c - > /dev/null 2>&1; then
-    { mkdir -p "$CACHE" && curl -fsSL -o "$T/g2r.dl" "$URL" \
+    { mkdir -p "$CACHE" && curl -fsSL --connect-timeout 20 --max-time 120 -o "$T/g2r.dl" "$URL" \
       && printf '%s  %s\n' "$SHA" "$T/g2r.dl" | sha256sum -c - > /dev/null 2>&1 \
       && chmod 755 "$T/g2r.dl" && mv -f "$T/g2r.dl" "$G2R"; } || skip "go2rtc v1.9.14 unavailable (offline?)"
   fi
