@@ -185,6 +185,9 @@ apps:
   # ezviz-check: on-demand CLI (hub tools); reads the helper's ledger/state only, so no plugs.
   ezviz-check:
     command: bin/ezviz-check
+  # W-16 D10: on-demand; prints the RTSP login (root only). Reads markers + $SNAP_COMMON only, so no plugs.
+  rtsp-credentials:
+    command: bin/rtsp-credentials
   # disk-guard (D13): every 10 min ("00:00-24:00/144"); below the floor it runs
   # `snapctl stop --disable frigate.frigate` and logs one line. No plugs needed.
   disk-guard:
