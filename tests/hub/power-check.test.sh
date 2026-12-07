@@ -51,5 +51,9 @@ check "(b) says undervoltage lines 1" 1 "$(O sc | grep -c 'undervoltage lines 1,
 PRE='base "$T/$n.j"' run pl PC_LBFAIL=1 -- --since $E
 check "--list-boots fails: INCONCLUSIVE exit 4, never 0" 4 "$(rc pl)"
 check "the reach-back reads _BOOT_ID with -o export" 1 "$(grep -c -- '--until @'"$E"' -r -n 1 --no-pager -q -o export' "$T/sa/st/jargs")"
+PRE='jl "$T/$n.j" $A kernel -10 x; jl "$T/$n.j" $A kernel 700 "hwmon hwmon1: Undervoltage detected!"; jl "$T/$n.j" $B kernel 4000 "$LV"' run pb PC_LBHEAD=1 -- --since $E
+check "--list-boots parses to no boot: INCONCLUSIVE exit 4, never 0" 4 "$(rc pb)"
+PRE='newboot "$T/$n.j"' run pe PC_LASTEMPTY=$A -- --since $E
+check "a listed boot with no last entry (another is live): INCONCLUSIVE exit 4, never 0" 4 "$(rc pe)"
 [ "$fail" = 0 ] && echo "power-check.test: all ok" || echo "power-check.test: FAILURES"
 exit "$fail"

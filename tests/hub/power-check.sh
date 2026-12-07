@@ -33,15 +33,18 @@ k0=$(journalctl _TRANSPORT=kernel --until @$S -r -n 1 --no-pager -q -o export 2>
 c=$(printf "%s\n" "$k0" | grep -c "^__REALTIME_TIMESTAMP=")
 b0=$(printf "%s\n" "$k0" | sed -n "s/^_BOOT_ID=//p" | head -n 1)
 lb=$(journalctl --list-boots --no-pager -q 2>/dev/null) || krc=1
-boots=0; uv=0
+boots=0; uv=0; live=0
 for id in $(printf "%s\n" "$lb" | awk "length(\$2) == 32 && \$2 ~ /^[0-9a-f]+\$/ { print \$2 }"); do
   last=$(journalctl -b "$id" -r -n 1 --no-pager -q -o short-unix 2>/dev/null | awk "NR == 1 { print int(\$1) }")
-  [ -n "$last" ] && [ "$last" -ge "$S" ] || continue
+  [ -n "$last" ] || { krc=1; continue; }
+  [ "$last" -ge "$S" ] || continue
+  live=$((live + 1))
   if [ "$id" = "$b0" ]; then k=$(journalctl _TRANSPORT=kernel -b "$id" --since @$S --no-pager -q -o cat 2>/dev/null) || krc=1
   else boots=$((boots + 1)); k=$(journalctl _TRANSPORT=kernel -b "$id" --no-pager -q -o cat 2>/dev/null) || krc=1  # W-27 D10: a new boot, whole
   fi
   uv=$((uv + $(printf "%s\n" "$k" | grep -c "Undervoltage detected")))
 done
+[ "$live" -gt 0 ] || krc=1  # the boot running this command is live: none parsed means a failure
 printf "krc=%s\ncover=%s\nuv=%s\nboots=%s\n" "$krc" "$c" "$uv" "$boots"'
 out=$("$EXEC" exec "$REMOTE" 2>&1 </dev/null); rc=$?
 [ "$rc" = 3 ] && { echo "power-check: MASTER GONE; nothing was read" >&2; exit 3; }

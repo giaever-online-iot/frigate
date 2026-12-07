@@ -3,7 +3,8 @@
 from which it answers every form the old and the new power-check.sh send (W-27 SF4). argv goes to $STUB_ST/jargs.
 Filters: _TRANSPORT=kernel, -b ID, --since @E / --until @E (on the stamp t), -r, -n N; outputs -o cat | short-unix |
 export; --list-boots (systemd 255's table: a header, then IDX BOOT-ID FIRST LAST per boot, oldest first).
-Failure knobs: PC_KRC=1 kernel queries fail; PC_GARBLE=1 garbage; PC_LBFAIL=1 --list-boots fails."""
+Failure knobs: PC_KRC=1 kernel queries fail; PC_GARBLE=1 garbage; PC_LBFAIL=1 --list-boots fails; PC_LBHEAD=1
+--list-boots succeeds with the header only; PC_LASTEMPTY=<boot id>: that boot's last-entry query (-o short-unix) answers nothing."""
 import json, os, sys, time
 a = sys.argv[1:]
 open(os.environ["STUB_ST"] + "/jargs", "a").write(" ".join(a) + "\n")
@@ -12,6 +13,8 @@ def fmt(t): return time.strftime("%a %Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
 if "--list-boots" in a:
     if os.environ.get("PC_LBFAIL") == "1":
         sys.stderr.write("Failed to determine boots: Permission denied\n"); sys.exit(1)
+    if os.environ.get("PC_LBHEAD") == "1":
+        print("IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY"); sys.exit(0)
     order = list(dict.fromkeys(e["boot"] for e in E))
     print("IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY")
     for i, b in enumerate(order):
@@ -34,7 +37,11 @@ while i < len(a):
 if "_TRANSPORT=kernel" in a and os.environ.get("PC_KRC") == "1":
     sys.stderr.write("Failed to open journal: Permission denied\n"); sys.exit(1)
 if os.environ.get("PC_GARBLE") == "1":
-    sys.stdout.write("\377\376\000\033[2J\001" if out == "cat" else "1793990000.1 hub kernel: a\n1793990001.1 hub kernel: b\n"); sys.exit(0)
+    if out == "export":                                 # -n 1 not honoured: two records (cover 2)
+        for k in (0, 1): print("__REALTIME_TIMESTAMP=%d\n_BOOT_ID=%s\n_TRANSPORT=kernel\nMESSAGE=g\n" % ((1793990000 + k) * 1e6, "a" * 32))
+    else: sys.stdout.write("\377\376\000\033[2J\001" if out == "cat" else "1794000500.1 hub kernel: a\n1794000501.1 hub kernel: b\n")
+    sys.exit(0)
+if out == "short-unix" and os.environ.get("PC_LASTEMPTY") in a: sys.exit(0)
 sel = sorted(sel, key=lambda e: e["t"], reverse=rev)    # journalctl interleaves by the realtime stamp
 for e in sel[:n] if n is not None else sel:
     if out == "cat": print(e["msg"])
