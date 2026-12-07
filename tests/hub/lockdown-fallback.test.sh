@@ -49,5 +49,9 @@ prep F6; touch "$T/F6/fw/armed"; run F6 "$T/hub-fw.sh" boot; before "F6 boot bui
 prep F6b; run F6b "$T/hub-fw.sh" boot; hasnt "F6b no marker: no timer" '^systemd-run ' "$(S F6b)/calls"
 # F7 never touches anything else
 for n in F1 F5c F6; do hasnt "F7 $n: no policy, INPUT flush, other table, FORWARD, Docker or restore" '( -P | -F INPUT| -t |FORWARD| -[ADINFX] DOCKER|restore)' "$(S $n)/calls"; done
+# F8 the spec carries the exact code: the repo script is byte-identical to spec 7.2's block (the repo file, never the FW copy a mutant swaps in)
+awk '/^### 7\.2 /{s=1} /^### 7\.3 /{s=0} s&&/^```/{if(b)exit; b=1; next} s&&b' docs/superpowers/specs/2026-11-13-hub-lockdown-design.md > "$T/spec-7.2.sh"
+check "F8 spec 7.2 block extracted (not empty)" ok "$([ -s "$T/spec-7.2.sh" ] && echo ok)"
+check "F8 tests/hub/lockdown/hub-fw.sh is byte-identical to spec 7.2" "" "$(diff "$T/spec-7.2.sh" "$X" 2>&1)"
 for l in '^DefaultDependencies=no$' '^Before=network-pre\.target shutdown\.target$' '^ExecStart=/bin/sh /root/hub-fw/hub-fw\.sh boot$' '^TimeoutStartSec=30s$'; do has "unit: $l" "$l" tests/hub/lockdown/hub-firewall.service; done
 exit "$fail"
