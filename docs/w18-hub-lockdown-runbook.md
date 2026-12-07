@@ -145,7 +145,7 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ### P1E. [HUB] IPv6 prefix
 
-A global or ULA address means: put that prefix in `LAN6` (fallback) and add the C, E and G lines of §7.5 again with `<LAN6_CIDR>`.
+A global or ULA address means: put that prefix in `LAN6` (fallback) and add the C and E lines of §7.5 again with `<LAN6_CIDR>`.
 
 Run:
 ```sh
@@ -164,7 +164,7 @@ Run:
 ```sh
 ip -4 route show scope link dev "$(ip -4 route show default | awk '{print $5; exit}')"
 ```
-The other networks (`<LAN_CIDR_2>` for the Wi-Fi the laptop and phones use, plus any guest or IoT network) cannot be seen from the hub: get them from the router's LAN/DHCP settings or from the maintainer. Never assume a single network. Write the list down (outside the repo): each network gets its own C, E and G lines in §7.5, and its own V4 run. Discovery (D) is for `<LAN_CIDR_1>` only.
+The other networks (`<LAN_CIDR_2>` for the Wi-Fi the laptop and phones use, plus any guest or IoT network) cannot be seen from the hub: get them from the router's LAN/DHCP settings or from the maintainer. Never assume a single network. Write the list down (outside the repo): each network gets its own C and E lines in §7.5, and its own V4 run. Discovery (D) is for `<LAN_CIDR_1>` only.
 
 Rollback: none: read-only.
 
@@ -187,7 +187,7 @@ Record:
 - **Which networks the existing rules cover.** Compare them with the P1F list. U0 adds what is missing for 8123.
 - **Every rule that is there now**, numbered, so U3's edit and any later rollback can be compared with it.
 
-> **Controller item (hub drift since 19 Nov):** the hub runs the ufw snap, which was already active per spec H11. On 22 Nov, on the maintainer's instruction, two allow rules for TCP 8971 (the Frigate UI) were added to it, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. The spec's rule picture (H11 and the §8.3 status table, H15, 13 Nov) does not have them. Expect them in this step's `ufw status numbered`; they are not a stop. Spec §7.5 G ("only once Frigate runs on the hub") and U3's edit list assume 8971 is still closed. Before U3, the controller must reconcile these existing 8971 allows with §7.5: keep them as they are, or re-create them as part of the guarded U3 edit. The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Until the controller decides, this runbook gives no command that adds, changes or deletes an 8971 rule.
+> **Frigate UI, TCP 8971 (decided):** the hub's ufw already has two IPv4 allow rules for TCP 8971 (the Frigate UI), one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. They were added on the maintainer's instruction on 22 Nov, and they are expected in `ufw status numbered`: they are not a stop. They stay exactly as they are. This runbook never adds, changes or deletes an 8971 rule on the ufw path. There is no IPv6 8971 rule: the instruction named the two home networks only, and Home Assistant reaches Frigate over loopback.
 
 Rollback: none: read-only.
 
@@ -508,7 +508,7 @@ Gate: run H0 first; STOP means stop.
 
 **The rule set (spec §7.5).** **Fill the placeholders before pasting. Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. It fails with `cannot open LAN_CIDR_1`, or, if such a file exists, it silently creates a different rule (a source-port rule from any address). Fill them on the laptop, for example with `sed -e 's#<LAN_CIDR_1>#…#g' -e 's#<LAN_CIDR_2>#…#g'` on a copy outside any repo, then check with `grep -c '<' copy` (expected `0`).
 
-Keep only what this run needs from the block below: the first line (the NOT ARMED guard, always); B; A with **exactly one** routed line uncommented (D16, per P1G: case A → `allow routed`, case B → `deny routed`); C; D (Q2 = 1); E only if Q3 = 1; F only if Q1 = 2; G only as the Controller item below decides. Every `<LAN_CIDR_n>` line is repeated once per network that P1F lists. If P1E found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`.
+Keep only what this run needs from the block below: the first line (the NOT ARMED guard, always); B; A with **exactly one** routed line uncommented (D16, per P1G: case A → `allow routed`, case B → `deny routed`); C; D (Q2 = 1); E only if Q3 = 1; F only if Q1 = 2. There is no G: the 8971 allows already exist and are never in the copy, because a copy line would only repeat, re-comment or (if edited wrongly) replace them. Every `<LAN_CIDR_n>` line is repeated once per network that P1F lists. If P1E found a routed IPv6 prefix, add the C and E lines again with `<LAN6_CIDR>`.
 ```sh
 systemctl is-active --quiet hub-ufw-revert.timer || { echo 'NOT ARMED: no edit made'; exit 1; }
 
@@ -545,14 +545,9 @@ sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 18555 comment 'W-18 HA We
 
 # F. Q1 = 2 only (interim laptop bench; remove when Frigate moves to the hub)
 sudo ufw allow proto tcp from <FRIGATE_HOST> to any port 1883 comment 'W-18 interim bench MQTT'
-
-# G. Target state, ONLY once Frigate runs on the hub (W-15 D12): Frigate UI for people
-sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8971 comment 'W-18 Frigate UI'
-sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8971 comment 'W-18 Frigate UI'
-sudo ufw allow proto tcp from fe80::/10 to any port 8971 comment 'W-18 Frigate UI v6'
 ```
 
-> **Controller item (hub drift since 19 Nov):** the hub runs the ufw snap, which was already active per spec H11. On 22 Nov, on the maintainer's instruction, two allow rules for TCP 8971 (the Frigate UI) were added to it, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. §7.5 G above ("only once Frigate runs on the hub") and this step's edit list assume 8971 is still closed. Before U3, the controller must reconcile the existing 8971 allows with §7.5: keep them as they are (and leave G's two IPv4 lines out of the copy), or re-create them as part of this guarded edit (G's two IPv4 lines in the copy: ufw answers `Skipping adding existing rule`, or `Rule updated` where only the comment differs). The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Never delete the existing 8971 allows in this step. V4's expectation for 8971 in U4 follows the decision: with the allows in place and nothing listening, 8971 answers `refused`, not a timeout. The fallback's `TCP_LAN` (F1) has no 8971 either.
+> **Frigate UI, TCP 8971 (decided):** the two existing IPv4 8971 allows (from `<LAN_CIDR_1>` and `<LAN_CIDR_2>`, added on the maintainer's instruction on 22 Nov) are kept as they are. Never delete the two existing 8971 allows in this step or in any rollback; the copy above has no 8971 line (section G is not in it), so nothing here adds, changes or re-creates one. There is no IPv6 8971 rule. V4's expectation for 8971 in U4: with the allows in place and nothing listening on the hub yet, 8971 answers `refused`, not a timeout; it answers `succeeded` once Frigate runs there. The fallback's `TCP_LAN4` (F1) holds 8971 from the same two IPv4 networks.
 
 **Expected output of each `ufw` line:** `Rule added`, `Rule added (v6)`, `Rules updated` or `Rules updated (v6)` (the last two when ufw is inactive); `Skipping adding existing rule`; or `Rule updated` (the same rule existed with a different comment or action, and was replaced). Anything starting with `ERROR` is a fail. The existing rules that overlap C and D stay: a different form with the same effect is a harmless duplicate.
 
@@ -648,7 +643,7 @@ Run:
 ```sh
 for p in 22 443 1880 1883 3000 8083 8091 8123 8971 18555; do nc -zv -w3 <HUB_HOST> $p; done
 ```
-Expected on every network: 22 and 8123 `succeeded`; 443 `refused`; 18555 `succeeded` only if Q3 = 1; 1883 `succeeded` from the laptop only if Q1 = 2; 8971 as the Controller item in U3 decides; every other port **times out** (not "refused").
+Expected on every network: 22 and 8123 `succeeded`; 443 `refused`; 18555 `succeeded` only if Q3 = 1; 1883 `succeeded` from the laptop only if Q1 = 2; 8971 `refused` while nothing listens (Frigate is not yet on the hub) from the two home networks, `succeeded` once Frigate runs there; every other port **times out** (not "refused").
 
 2. A **new** connection (S2), from the laptop:
 ```sh
@@ -776,7 +771,7 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 ## Changing a hole later (ufw)
 
 - **To add one:** `sudo ufw allow …` (live and safe), then V4 for that port from each network.
-- **To delete a rule or change a default:** H0, then `arm`, then the edit, then `confirm` from S2 (as in U3 and U4).
+- **To delete a rule or change a default:** (the two existing 8971 allows stay) H0, then `arm`, then the edit, then `confirm` from S2 (as in U3 and U4).
 - **SSH (22) cannot be closed or limited with `ufw` alone** (N9): the D2 lines in `before*.rules` accept it first, and `ufw status` does not show them. Remove those lines under `arm` first.
 
 ## Fallback (option a): firewall with the own script
@@ -785,7 +780,7 @@ Only if the ufw path is abandoned (P1H, or a failed U3 enable). Keep S1 open thr
 
 ### F1. [HUB] Leave the ufw path, prepare the script and copy it
 
-First revert ufw and check it is off, then retire the shield and lift units: the fallback unit is already ordered before the network. Then fill the script's settings on the laptop, in a scratch copy (never in the repo): `LAN4` (every network from P1F), `DISC4` (`<LAN_CIDR_1>` only), `LAN6` (from P1E), and `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3.
+First revert ufw and check it is off, then retire the shield and lift units: the fallback unit is already ordered before the network. Then fill the script's settings on the laptop, in a scratch copy (never in the repo): `LAN4` (every network from P1F), `DISC4` (`<LAN_CIDR_1>` only), `LAN6` (from P1E), and `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3. `TCP_LAN4` (8971, the Frigate UI, from the `LAN4` networks only, never IPv6) is already `8971` in the script and is kept.
 
 Run, as separate invocations, one at a time:
 
@@ -794,7 +789,7 @@ Run, as separate invocations, one at a time:
 sudo systemctl stop hub-ufw-revert.timer 2>/dev/null; sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service hub-ufw-guard.service
 ```
 The pending revert timer is stopped first (`;` and `2>/dev/null`: `systemctl stop` exits non-zero when no timer exists, and that must not end the chain): if ufw is abandoned within 600 s of a guard `arm`, the timer would later run the guard's `revert`, which deletes the fallback's `/root/hub-fw/armed` marker, possibly after F6 has set it. The guard unit is disabled too: left enabled, it would arm `hub-ufw-revert` at the F7 boot, and the guard's revert would delete the fallback's `/root/hub-fw/armed` marker (the two scripts share that file). Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the three units disabled. Stop if the chain stops.
-2. Laptop (the orchestrator), outside any repo: make the copy, then edit its settings block (`LAN4`, `DISC4`, `LAN6`, `TCP_LAN`, `TCP_HOST4`, `DISCOVERY`):
+2. Laptop (the orchestrator), outside any repo: make the copy, then edit its settings block (`LAN4`, `DISC4`, `LAN6`, `TCP_LAN`, `TCP_LAN4`, `TCP_HOST4`, `DISCOVERY`; leave `TCP_LAN4='8971'` as it is):
 ```sh
 d=$(mktemp -d) && cp tests/hub/lockdown/hub-fw.sh "$d/hub-fw.sh" && echo "$d"
 ```
@@ -860,7 +855,7 @@ All of this must fit inside the 10 minutes.
 
 Run:
 
-1. From the laptop, V4 (as in U4), and from a phone on Wi-Fi, open HA (8123).
+1. From the laptop, V4 (as in U4, including 8971 `refused` while nothing listens), and from a phone on Wi-Fi, open HA (8123).
 2. From S2, a new connection:
 ```sh
 ssh -t -o ControlMaster=no -o ControlPath=none <HUB_SSH> 'sudo sh /root/hub-fw/hub-fw.sh confirm'
@@ -957,4 +952,4 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ## Changing a hole later (fallback)
 
-Edit the settings in the scratch copy `<fwdir>` that F1 printed (the same literal path; if it is gone, stop and tell the controller: a fresh copy from the repo would silently drop the earlier edits to `TCP_LAN`, `TCP_HOST4` and `DISCOVERY`). Never run F1's copy-from-the-repo command again. Then run F1 steps 3 and 4 (the check, and the copy of the edited `<fwdir>/hub-fw.sh`), F2, then the apply and confirm steps F3 and F4. First set the marker, so a power loss during the change boots into an armed revert (the same reason F6 sets it): `sudo touch /root/hub-fw/armed && sync`, before the copy and `apply`. After the F4 confirm, remove it as F8 does: `sudo rm /root/hub-fw/armed`. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.
+Edit the settings in the scratch copy `<fwdir>` that F1 printed (the same literal path; if it is gone, stop and tell the controller: a fresh copy from the repo would silently drop the earlier edits to `TCP_LAN`, `TCP_LAN4` (8971 from the home networks, IPv4 only; it is kept), `TCP_HOST4` and `DISCOVERY`). Never run F1's copy-from-the-repo command again. Then run F1 steps 3 and 4 (the check, and the copy of the edited `<fwdir>/hub-fw.sh`), F2, then the apply and confirm steps F3 and F4. First set the marker, so a power loss during the change boots into an armed revert (the same reason F6 sets it): `sudo touch /root/hub-fw/armed && sync`, before the copy and `apply`. After the F4 confirm, remove it as F8 does: `sudo rm /root/hub-fw/armed`. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.

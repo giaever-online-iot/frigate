@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1; . tests/hub/lockdown-lib.sh; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-R=docs/w18-hub-lockdown-runbook.md
+R=${RUNBOOK:-docs/w18-hub-lockdown-runbook.md}
 has "R1 stop rule section" '^## Stop rule$' "$R"
 check "R2 every step heading has a label" 0 "$(grep -E '^### [A-Z][A-Z0-9-]*\. ' "$R" | grep -vcE '^### [A-Z][A-Z0-9-]*\. \[(LAPTOP|HUB|HUB, maintainer only)\] ')"
 check "R2b every ### heading is a step" 0 "$(grep -E '^### ' "$R" | grep -vcE '^### [A-Z][A-Z0-9-]*\. ')"
@@ -37,4 +37,16 @@ sec11=$(awk '/^## /{f=($0~/^## Changing a hole later \(fallback\)/)} f' "$R")
 check "R11 change-later names <fwdir>" 1 "$(printf '%s\n' "$sec11" | grep -c '<fwdir>' | awk '{print ($1>0)}')"
 check "R11 change-later: no 'steps 2' / fresh copy instruction" 0 "$(printf '%s\n' "$sec11" | grep -cE 'steps? 2|tests/hub/lockdown/hub-fw\.sh|steps 2 to 4')"
 check "R11 change-later section found" 1 "$(printf '%s\n' "$sec11" | grep -c 'Changing a hole later (fallback)' | awk '{print ($1>0)}')"
+# R12 (Q3, port 8971): the two existing IPv4 8971 allows stay; the runbook never adds, changes or deletes one; no IPv6 line
+check "R12a no ufw allow line for port 8971" 0 "$(grep -cE 'ufw allow.*port 8971' "$R")"
+check "R12b no fe80::/10 together with 8971" 0 "$(grep -cE 'fe80::/10.*8971|8971.*fe80::/10' "$R")"
+check "R12c no ufw delete or reset line that mentions 8971" 0 "$(grep -E 'ufw (delete|reset)' "$R" | grep -c 8971)"
+has "R12c U3 states the existing 8971 allows are never deleted" "Never delete the two existing 8971 allows" "$R"
+check "R12d no 'Controller item' text that mentions 8971" 0 "$(grep -E 'Controller item' "$R" | grep -c 8971)"
+check "R12d no 'Controller item' blockquote left" 0 "$(grep -c 'Controller item' "$R")"
+check "R12e every V4 expectation naming 8971 says refused while nothing listens" 1 "$(grep -E '^Expected on every network' "$R" | grep -cE '8971 `refused` while nothing listens' | awk '{print ($1>0)}')"
+check "R12e no V4 line leaves 8971 to a Controller item or says it times out" 0 "$(grep -E '^Expected on every network|^Expected.*8971' "$R" | grep -cE 'Controller item|8971[^.;]*times out')"
+check "R12f F1 intro paragraph names TCP_LAN4" 1 "$(awk '/^### /{f=($0~/^### F1\. /)} f&&/^First revert ufw/' "$R" | grep -c 'TCP_LAN4' | awk '{print ($1>0)}')"
+check "R12f F1 step 2 settings list names TCP_LAN4 after TCP_LAN" 1 "$(awk '/^### /{f=($0~/^### F1\. /)} f&&/^2\. Laptop/' "$R" | grep -c '`TCP_LAN`, `TCP_LAN4`, `TCP_HOST4`' | awk '{print ($1>0)}')"
+check "R12f change-later (fallback) lists TCP_LAN4" 1 "$(awk '/^## /{f=($0~/^## Changing a hole later \(fallback\)/)} f' "$R" | grep -c 'TCP_LAN4' | awk '{print ($1>0)}')"
 exit "$fail"
