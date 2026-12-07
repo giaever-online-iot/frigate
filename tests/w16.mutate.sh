@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 REPO=$PWD; M=$(mktemp -d); trap 'rm -rf "${M:?}"' EXIT
 export W16_E2E_REQUIRED=1   # the real-go2rtc suite must run, never SKIP, under mutation
-PATHS=(spike/bin spike/config spike/ezviz snap tests)
+PATHS=(spike/bin spike/config spike/ezviz snap tests README.md)   # README.md: rtsp-credentials.test.sh checks the docs (T9)
 mkdir -p "$M/base"; (cd "$REPO" && cp -a --parents "${PATHS[@]}" "$M/base/")
 bad=0
 suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
