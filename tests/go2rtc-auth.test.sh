@@ -95,6 +95,15 @@ fi
 # its defaults then: an anonymous API on *:1984 and RTSP on *:8554). runreal NAME MODE PWCONTENT|- [OPPWCONTENT [fold]]
 # OPPWCONTENT: config.yml references ${OPPW} as the rtsp password, or with "fold" inside a stream long enough for the
 # generator's dump to fold the reference over two lines (R32).
+# R38: a run where go2rtc does start (a mutant, or a regression) would put its defaults, an anonymous API and RTSP, on
+# every interface; so E12 runs go2rtc-run in a private network namespace (loopback only) whenever this host allows it.
+# A host without unprivileged user namespaces (an ephemeral CI runner, say) runs it in the host namespace.
+if unshare -rn true 2>/dev/null; then
+  NS=(unshare -rn sh -c 'ip link set lo up 2>/dev/null; exec "$@"' sh)   # exec keeps one PID: kill "$p" stops go2rtc
+  echo "ok   - E12 isolation: go2rtc-run runs in a private network namespace (unshare -rn)"
+else
+  NS=(); echo "info - E12 isolation: unshare -rn is not available; go2rtc-run runs in the host network namespace"
+fi
 runreal() {
   local r=$T/$1/run p i; local s=$r/snap
   mkdir -p "$s/bin" "$s/config" "$s/usr/bin" "$s/usr/local/go2rtc/bin" "$r/data/config" "$r/common/credentials" "$r/path"
@@ -108,7 +117,7 @@ runreal() {
        elif [ -n "${4:-}" ]; then printf '    username: op\n    password: "%s"\n' '${OPPW}'; fi)" "$(freeport)" > "$r/data/config/config.yml"
   [ "$3" = - ] || printf '%s' "$3" > "$r/common/credentials/GO2RTC_RTSP_PASSWORD"
   [ -z "${4:-}" ] || printf '%s' "$4" > "$r/common/credentials/OPPW"
-  PATH="$r/path:$PATH" SNAP=$s SNAP_DATA=$r/data SNAP_COMMON=$r/common bash "$s/bin/go2rtc-run" > "$r/out" 2>&1 &
+  PATH="$r/path:$PATH" SNAP=$s SNAP_DATA=$r/data SNAP_COMMON=$r/common "${NS[@]}" bash "$s/bin/go2rtc-run" > "$r/out" 2>&1 &
   p=$!; PIDS+=("$p")
   for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
   ALIVE=$(kill -0 "$p" 2>/dev/null && echo yes || echo no); NG2R=$(pgrep -fc "$s/usr/local/go2rtc/bin/go2rtc")
