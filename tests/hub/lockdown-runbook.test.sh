@@ -26,6 +26,6 @@ check "R9 every enable follows an ssh-allow in its code block" "" "$(awk '/^### 
 check "R7 no private IPv4" 0 "$(grep -cE '\b(10\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+)\b' "$R")"
 check "R7 no email" 0 "$(grep -cE '[A-Za-z0-9._-]+@[A-Za-z0-9-]+\.[A-Za-z]' "$R")"
 # R8: the health gate opens every change phase, and every unfilled-placeholder warning is present
-check "R8 health gate before B1, U1, U3, U6, F3 (N4)" 5 "$(grep -cE '^Gate: run H0 first' "$R")"
+check "R8 health gate before B1, U1, U3, U6, F3, F7 (N4)" 6 "$(grep -cE '^Gate: run H0 first' "$R")"
 has "R8 placeholder warning" "Never paste a line that still has" "$R"
 exit "$fail"

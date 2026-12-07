@@ -2,7 +2,7 @@
 
 This runbook is the step list for locking down the hub: logins on its MQTT broker first, then the host firewall (the ufw snap under a lock-out guard), with the own-script fallback at the end. The commands come from the design spec, `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md` (§7.5 and §8); the reasons are there (§3.5, D2, D6, D8, D14, D16, D18). Where this runbook differs from the spec's §8, it says so. The scripts it names live in `tests/hub/lockdown/`, and `tests/hub/lockdown-runbook.test.sh` lints this file.
 
-**Placeholders.** Every `<…>` is a placeholder: `<HUB_SSH>` (the maintainer's ssh destination for the hub), `<HUB_HOST>` (the hub's LAN address), `<LAN_CIDR_1>` (the hub's own network), `<LAN_CIDR_2>` (the Wi-Fi network), `<FRIGATE_HOST>`, `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_PROBE>` (and `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>` only if P2 says so), `<MQTT_PASSWORD_PROBE>` (the probe's throwaway password, typed by the maintainer in B6 only), `<LAN6_CIDR>` (a routed IPv6 prefix, only if P1E finds one), `<socket>` and `<target>` (the orchestrator's ssh master), `<scratch>` (a scratch directory outside any repo), `<outfile>` (the inventory file name that P3 prints). The syntax placeholders in this text (`<cmd>`, `<file>`, `<local file>`, `<hub path>`, `<hex>`, `<f>`) stand for the obvious value. **Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. Real values never go into this repo.
+**Placeholders.** Every `<…>` is a placeholder: `<HUB_SSH>` (the maintainer's ssh destination for the hub), `<HUB_HOST>` (the hub's LAN address), `<LAN_CIDR_1>` (the hub's own network), `<LAN_CIDR_2>` (the Wi-Fi network), `<FRIGATE_HOST>`, `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_PROBE>` (and `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>` only if P2 says so), `<MQTT_PASSWORD_PROBE>` (the probe's throwaway password, typed by the maintainer in B6 only), `<LAN6_CIDR>` (a routed IPv6 prefix, only if P1E finds one), `<socket>` and `<target>` (the orchestrator's ssh master), `<scratch>` (a scratch directory outside any repo), `<outfile>` (the inventory file name that P3 prints), `<fwdir>` (the scratch directory that F1 step 2 prints). The syntax placeholders in this text (`<cmd>`, `<file>`, `<local file>`, `<hub path>`, `<hex>`, `<f>`) stand for the obvious value. **Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. Real values never go into this repo.
 
 **Step IDs are upper case**, because the lint's step pattern is `[A-Z][A-Z0-9-]*`: `P1A`…`P1I` here are the spec's P1a…P1i, `P3S` is the summary half of P3, and `B7B` is the re-check after the probe is gone.
 
@@ -14,7 +14,7 @@ Do not start or continue a HUB change step when:
 - the fresh SSH check fails (`FAIL fresh ssh`);
 - a step's check fails (run its rollback, then stop);
 - the hub rebooted since the step started (U6's own reboot and F7's own reboot are the planned exceptions);
-- the maintainer has not said go for **this** step.
+- the maintainer has not said go for **this** step. The one exception is U4, which has no go of its own: the U3 go covers it, and it runs inside U3's 600 s window.
 
 A STOP from H0 is the maintainer's to override, explicitly, for that step only. That includes S8's `journal-unreadable` and `volatile-journal(…)`, and `journal-query-failed` (ruling R6: a journal query that failed), which all mean H0 cannot see the power or disk history it checks. Before overriding any of them, the recommendation is to fix the power supply first: undervoltage on this hub is a new fact, and a firewall change on a hub that browns out is how a half-written rule file happens.
 
@@ -610,7 +610,7 @@ Run, *if `sudo ufw status` says `inactive`* (for example after a revert). Nothin
 
 (iii) Hub: check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`.
 
-(iv) Hub (S4), passed whole; the guard is ready for U4 from here, so the 600 s run from `ENABLED.`:
+(iv) Hub (fix wave S4), passed whole; the guard is ready for U4 from here, so the 600 s run from `ENABLED.`:
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh ssh-allow || { echo 'ssh-allow refused: NOT enabling'; exit 1; }
 sudo sh /root/hub-fw/ufw-guard.sh enable
@@ -658,6 +658,9 @@ Expected: `confirmed: revert timer stopped, ufw stays as it is`.
 
 - `opened before the change` or `older than the last firewall change`: the session was not fresh (S5). Open a new one with the command above, and run `confirm` again.
 - `not from an SSH connection`: run it from S2.
+- `the marker does not say when the change was made` or `the marker has no boot id`: the marker file is damaged and `confirm` refuses. Do nothing; the timer reverts. Then start again from U3.
+- `the revert fired while confirming`: ufw is now disabled. Run `status`, then start again from U3 after a new go.
+- `marker could not be removed: the next boot will arm a revert`: the timer is stopped and ufw stays on, but the marker is still on disk (disk not taking writes?). Check the disk (H0), then run `sudo rm /root/hub-fw/armed`; until it is gone, the next boot arms a revert.
 - `persisted rules incomplete`: do nothing; the timer reverts. Check the disk (H0) before trying again.
 - `base rules … missing` or `ufw is not active`: do nothing; let the timer revert.
 - `NO revert timer, ufw is DISABLED`: the window has passed. Re-run U3 (the inactive case).
@@ -788,21 +791,22 @@ Run, as separate invocations, one at a time:
 
 1. Hub: leave the ufw path. One chain, so nothing after a failed link runs:
 ```sh
-sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service
+sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service hub-ufw-guard.service
 ```
-Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the two units disabled. Stop if the chain stops.
+The guard unit is disabled too: left enabled, it would arm `hub-ufw-revert` at the F7 boot, and the guard's revert would delete the fallback's `/root/hub-fw/armed` marker (the two scripts share that file). Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the three units disabled. Stop if the chain stops.
 2. Laptop (the orchestrator), outside any repo: make the copy, then edit its settings block (`LAN4`, `DISC4`, `LAN6`, `TCP_LAN`, `TCP_HOST4`, `DISCOVERY`):
 ```sh
 d=$(mktemp -d) && cp tests/hub/lockdown/hub-fw.sh "$d/hub-fw.sh" && echo "$d"
 ```
+The directory it prints is `<fwdir>`; use that literal path in steps 3 and 4 (shell variables do not survive between invocations).
 3. Laptop: check the filled copy. The script's comments and its own placeholder guard hold `<` too, so this counts only the setting values, with their comments stripped:
 ```sh
-sh -n "$d/hub-fw.sh" && grep -E '^(LAN4|DISC4|LAN6|TCP_HOST4)=' "$d/hub-fw.sh" | sed 's/[[:space:]]*#.*//' | grep -c '<'    # expected: 0
+sh -n <fwdir>/hub-fw.sh && grep -E '^(LAN4|DISC4|LAN6|TCP_HOST4)=' <fwdir>/hub-fw.sh | sed 's/[[:space:]]*#.*//' | grep -c '<'    # expected: 0
 ```
 Any count above 0 means a setting still holds a placeholder: fix it. (`hub-fw.sh` itself also refuses to run with one left, exit 2.)
 4. Laptop: copy both files, staged in `/root/hub-fw/`:
 ```sh
-bash tests/hub/ssh-exec.sh put "$d/hub-fw.sh" /root/hub-fw/hub-fw.sh
+bash tests/hub/ssh-exec.sh put <fwdir>/hub-fw.sh /root/hub-fw/hub-fw.sh
 bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-firewall.service /root/hub-fw/hub-firewall.service
 ```
 Expected: two `PUT OK … sha256 …` lines. The unit is staged in `/root/hub-fw/` and installed in F6.
@@ -811,7 +815,7 @@ Rollback:
 ```sh
 bash tests/hub/ssh-exec.sh exec 'rm -f /root/hub-fw/hub-fw.sh /root/hub-fw/hub-firewall.service'
 ```
-To go back to the ufw path instead: `sudo systemctl enable hub-fw-shield.service hub-fw-lift.service`, then U3 (the inactive case).
+To go back to the ufw path instead: `sudo systemctl enable hub-fw-shield.service hub-fw-lift.service hub-ufw-guard.service`, then U3 (the inactive case).
 
 SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PASS fresh ssh`.
 
@@ -900,6 +904,8 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ### F7. [HUB] Reboot rehearsal (fallback)
 
+Gate: run H0 first; STOP means stop.
+
 Run:
 ```sh
 sudo reboot
@@ -951,4 +957,4 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ## Changing a hole later (fallback)
 
-Edit the settings in the laptop's scratch copy, then run F1's laptop and copy lines, F2, F3 and F4 again. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.
+Edit the settings in the laptop's scratch copy, then run F1's laptop and copy lines (steps 2 to 4), F2, F3 and F4 again. First set the marker, so a power loss during the change boots into an armed revert (the same reason F6 sets it): `sudo touch /root/hub-fw/armed && sync`, before the copy and `apply`. After the F4 confirm, remove it as F8 does: `sudo rm /root/hub-fw/armed`. `apply` rebuilds the chain and re-arms the timer. **Never use `on` for a changed rule set**: it has no timer.
