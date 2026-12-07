@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake nanomq.cli broker for lockdown-anon-check.test.sh. $ST/mode: secure | open | wrongpw-open | anon-read-open | down.
+# $ST/users: "user:password" lines. pub appends "topic|msg" to $ST/bus; sub prints its topic's messages until killed.
+set -u
+cmd=$1; shift; u=""; pw=""; t=""; m=""
+while [ $# -gt 0 ]; do case "$1" in -h|-p) shift 2 ;; -u) u=$2; shift 2 ;; -P) pw=$2; shift 2 ;; -t) t=$2; shift 2 ;; -m) m=$2; shift 2 ;; *) shift ;; esac; done
+echo "nanomq.cli $cmd user=${u:-ANON} pwgiven=$([ -n "$pw" ] && echo yes || echo no)" >> "$ST/calls"
+mode=$(cat "$ST/mode"); known=no; good=no
+if [ -n "$u" ] && grep -q "^$u:" "$ST/users"; then known=yes; grep -qxF "$u:$pw" "$ST/users" && good=yes; fi
+allowed=no
+case "$mode" in
+  open) allowed=yes ;;
+  secure) [ "$good" = yes ] && allowed=yes ;;
+  wrongpw-open) [ "$known" = yes ] && allowed=yes ;;
+  anon-read-open) { [ "$good" = yes ] || { [ -z "$u" ] && [ "$cmd" = sub ]; }; } && allowed=yes ;;
+esac
+[ "$allowed" = yes ] || { echo "connect failed: not authorized" >&2; exit 1; }
+touch "$ST/bus"
+if [ "$cmd" = pub ]; then echo "$t|$m" >> "$ST/bus"; exit 0; fi
+echo $$ >> "$ST/sub.pids"; seen=0
+while :; do n=$(wc -l < "$ST/bus"); if [ "$n" -gt "$seen" ]; then sed -n "$((seen + 1)),${n}p" "$ST/bus" | sed -n "s#^$t|##p"; seen=$n; fi; sleep 0.1; done
