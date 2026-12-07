@@ -23,6 +23,10 @@ hub E10; echo "  0 c" > "$T/E10/st/j.boots"; echo "36000.00 1.00" > "$T/E10/proc
 hub E11; echo "INFO: task jbd2/mmcblk0p4:123 blocked for more than 120 seconds." >> "$T/E11/st/j.kb"; run E11; has "E11 hung disk: STOP" '^verdict STOP:.*disk-errors' "$T/E11.out"
 hub E12; touch "$T/E12/st/unit.failed"; echo '-A INPUT -j HUB-BOOT' > "$T/E12/st/xt.nft.4"; run E12
 has "E12 failed bootcheck and shield up: WARN" '^verdict WARN:.*bootcheck-failed.*shield-still-up' "$T/E12.out"; has "E12 shield line" '^shield up$' "$T/E12.out"
+hub E13; echo '-A INPUT -j HUB-BOOT' > "$T/E13/st/xt.nft.6"; run E13   # only the v6 shield is still up, after 2 days
+has "E13 v6 shield up only: WARN" '^verdict WARN:.*shield-still-up' "$T/E13.out"; has "E13 v6 line" '^shield6 up$' "$T/E13.out"; has "E13 v4 line stays down" '^shield down$' "$T/E13.out"
+hub E14; echo '-A INPUT -j HUB-BOOT' > "$T/E14/st/xt.nft.6"; echo "300.00 10.00" > "$T/E14/proc/uptime"; echo ENABLED=yes > "$T/E14/etc/ufw/ufw.conf"; run E14   # v6 shield up 5 min after boot: normal
+has "E14 v6 shield up at 5 min: no shield warning" '^verdict WARN: booted-5-min-ago$' "$T/E14.out"; has "E14 v6 line up" '^shield6 up$' "$T/E14.out"
 # R6: every disk-error alternative with a real kernel line; a benign mmc line must not STOP; a failed journal query is a STOP
 n=0; while IFS= read -r line; do n=$((n+1)); hub "D$n"; echo "$line" >> "$T/D$n/st/j.kb"; run "D$n"
   check "D$n disk line STOPs: rc 1" 1 "$(rc "D$n")"; has "D$n disk-errors reason ($line)" '^verdict STOP:.*disk-errors' "$T/D$n.out"

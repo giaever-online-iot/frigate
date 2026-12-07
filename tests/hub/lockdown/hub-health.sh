@@ -29,6 +29,8 @@ if systemctl is-failed --quiet hub-fw-lift.service 2>/dev/null; then bf=yes; war
 echo "bootcheck-failed $bf"
 if iptables -C INPUT -j HUB-BOOT 2>/dev/null; then sh=up; [ "$up" -ge 10 ] && warn="$warn shield-still-up"; else sh=down; fi
 echo "shield $sh"
+if ip6tables -C INPUT -j HUB-BOOT 2>/dev/null; then sh6=up; [ "$up" -ge 10 ] && warn="$warn shield-still-up"; else sh6=down; fi
+echo "shield6 $sh6"
 if grep -qx 'ENABLED=yes' "$ETC/ufw/ufw.conf" 2>/dev/null; then ue=yes; else ue=no; fi; echo "ufw-enabled $ue"
 [ "$up" -lt 30 ] && warn="$warn booted-${up}-min-ago"
 if [ -n "$stop" ]; then echo "verdict STOP:$stop"; exit 1; fi

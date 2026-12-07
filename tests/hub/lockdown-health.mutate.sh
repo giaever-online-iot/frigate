@@ -23,4 +23,6 @@ mutate "M61 rpi_volt alarm ignored"         's/\[ "\$ta" = 1 \] && stop="\$stop 
 mutate "M62 writable not rw ignored"        's/\[ "\$wr" = rw \] \|\| stop="\$stop writable-not-rw"/:/'
 mutate "M63 24h query failure ignored"      's/(uvq=.*)\|\| stop="\$stop journal-query-failed"/$1|| :/'
 mutate "M64 scan query failure ignored"     's/(deq=.*)\|\| stop="\$stop journal-query-failed"/$1|| :/'
+mutate "M65 v6 shield check removed"        's/if ip6tables -C INPUT -j HUB-BOOT[^\n]*\n/sh6=down\n/'
+mutate "M66 v6 shield warning dropped"      's/(sh6=up); \[ "\$up" -ge 10 \] && warn="\$warn shield-still-up"/$1/'
 exit "$bad"

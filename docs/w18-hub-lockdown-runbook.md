@@ -60,10 +60,10 @@ Run:
 ```sh
 M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ssh-exec.sh exec "$(cat tests/hub/lockdown/hub-health.sh)"
 ```
-Expected: one `key value` line per fact (`uptime-min`, `journal-readable`, `journal-boots`, `undervoltage-24h`, `throttle-alarm`, `writable`, `disk-errors-this-boot`, `bootcheck-failed`, `shield`, `ufw-enabled`), then `verdict OK` (exit 0), `verdict WARN: …` (exit 0) or `verdict STOP: …` (exit 1).
+Expected: one `key value` line per fact (`uptime-min`, `journal-readable`, `journal-boots`, `undervoltage-24h`, `throttle-alarm`, `writable`, `disk-errors-this-boot`, `bootcheck-failed`, `shield` (the IPv4 boot shield), `shield6` (the IPv6 one), `ufw-enabled`), then `verdict OK` (exit 0), `verdict WARN: …` (exit 0) or `verdict STOP: …` (exit 1).
 
 - `STOP` reasons: `journal-unreadable`, `volatile-journal(undervoltage-before-this-boot-is-invisible)`, `journal-query-failed`, `undervoltage`, `undervoltage-alarm`, `writable-not-rw`, `disk-errors` (EXT4 errors, I/O errors, a read-only remount, a hung task, or an mmc/mmcblk timeout or error line). Apply the stop rule.
-- `WARN` reasons (`bootcheck-failed`, `shield-still-up`, `booted-N-min-ago`) do not stop by themselves. Read them out with the go request for the next step.
+- `WARN` reasons (`bootcheck-failed`, `shield-still-up` (either shield still up 10 min or more after boot), `booted-N-min-ago`) do not stop by themselves. Read them out with the go request for the next step.
 
 Rollback: none: read-only.
 
