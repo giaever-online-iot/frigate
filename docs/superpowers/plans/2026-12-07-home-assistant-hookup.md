@@ -2,6 +2,8 @@
 
 **Revision 2 (2026-12-07):** fix wave for the plan review at `2be7a36` (W-15 attachment A1, approve with changes): all six should-fixes SF1–SF6 and the five nits N1–N5 folded in, each marked *(plan rev 2, SFn/Nn)*. The spec (`87f418c`) is unchanged; no fix needed a spec change.
 
+**Revision 3 (2026-12-07):** build-time fix for the re-check at `d277fa5` (W-15 attachment A2): R1, OQ1(a)'s fallback restore named `config.yml.pre-h4` (make-config's H4 template, no real cameras); it now restores a pre-F1 copy kept by the new step F0. HUB-1's row also names the helper check. The build took A2's R2 and R3 in Task 1's suite (a `g_swap` case and mutant M27, so 27 mutants; the real go2rtc `source` form in `GS_OK`). Each change is marked *(plan rev 3, R1)* or *(plan rev 3, R2)*. The spec is unchanged.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to carry out the LAPTOP tasks task by task. Steps use checkbox (`- [ ]`) syntax for tracking. **HUB steps are not for subagents:** each one needs the maintainer's direct go at that moment (§4).
 
 **Goal:** Home Assistant (HA) on the hub shows both Frigate cameras and Frigate's detections through the Frigate integration only: live video, occupancy, counts, the latest snapshot and the on/off switches. No camera is added twice. MQTT runs on loopback with Frigate's own broker login.
@@ -565,7 +567,7 @@ exit "$bad"
 - [ ] **Step 8: run the mutants.**
 
 Run: `bash tests/hub/ha-check.mutate.sh`
-Expected: 26 lines `killed      - M…`, no `SURVIVED` and no `NOT APPLIED`, exit 0. A `NOT APPLIED` means the pattern no longer matches the script's text: fix the pattern to the text, never weaken the script. A `SURVIVED` means a check is missing in the suite: add the check, re-run Steps 5 and 8.
+Expected: 27 lines *(plan rev 3, R2)* `killed      - M…`, no `SURVIVED` and no `NOT APPLIED`, exit 0. A `NOT APPLIED` means the pattern no longer matches the script's text: fix the pattern to the text, never weaken the script. A `SURVIVED` means a check is missing in the suite: add the check, re-run Steps 5 and 8.
 
 - [ ] **Step 9: commit.**
 
@@ -651,7 +653,7 @@ git commit -m "test(go2rtc-config): pin that an empty operator placeholder (cam1
 
 ## 4. HUB runbook (each step: the maintainer's direct go)
 
-Order: G1′ → G2 → HUB-1 (G0, G5) → G3/G4 → F1 → HUB-2 → F3 → H1–H7 → HUB-3. Every step is reversible (§4.5). Read-only steps: the orchestrator runs them through the hub orchestrator's shared SSH master, after his go, with the reviewed `feat/w15-ha-hookup` head checked out on the laptop:
+Order: G1′ → G2 → HUB-1 (G0, G5) → G3/G4 → F0 → F1 → HUB-2 → F3 → H1–H7 → HUB-3. Every step is reversible (§4.5). Read-only steps: the orchestrator runs them through the hub orchestrator's shared SSH master, after his go, with the reviewed `feat/w15-ha-hookup` head checked out on the laptop:
 
 ```bash
 M7C_HUB_SOCK=<socket of the shared master> M7C_HUB_TARGET=<HUB_SSH> tests/hub/ha-check.sh --stage gate
@@ -665,11 +667,17 @@ M7C_HUB_SOCK=<socket of the shared master> M7C_HUB_TARGET=<HUB_SSH> tests/hub/ha
 |---|---|---|
 | G1′ | **The hub's Frigate runs both cameras under W-23's start rule** (W-23 §9.3), after the hub orchestrator's W-17 decision and W-27 deployed. This plan does not start it. | W-23's own acceptance; then HUB-1 |
 | G2 | **W-18's broker part applied and verified**, with W-18's V7 (anonymous refused) re-run on the day of F1, not only taken from W-18's card *(plan rev 2, N3)*: anonymous refused (W-18 V7), `<MQTT_USER_FRIGATE>` and `<MQTT_USER_HA>` with the ACL rows of W-18 §7.4, listener `127.0.0.1:1883`. Unchanged from the spec. Until it holds, MQTT stays off in Frigate. | W-18's V-checks on its card; HUB-1 checks the listener half |
-| HUB-1 | **Read-only (G0 and G5):** `ha-check.sh --stage gate` | exit 0: 5000/5001/1984/8554/1883 loopback only; both cameras detecting (camera_fps > 0), each served by a go2rtc stream of its own name, each with its own name as first live stream; MQTT still off. A FAIL stops the runbook here. |
+| HUB-1 | **Read-only (G0 and G5):** `ha-check.sh --stage gate` | exit 0: 5000/5001/1984/8554/1883 loopback only; both cameras detecting (camera_fps > 0), each served by a go2rtc stream of its own name whose source is that camera's own ezviz-source helper (plan rev 2, SF3; plan rev 3, R2), each with its own name as first live stream; MQTT still off. A FAIL stops the runbook here. |
 | G3 | **HA's MQTT integration** against `127.0.0.1:1883` with `<MQTT_USER_HA>` (W-18 B7). Note whether this step added it (RB6). Then listen to `homeassistant/#` for about 10 s: nothing retained is expected; anything that appears is reported before going on. | his phone |
 | G4 | HA › Settings › About: version ≥ 2026.3.0, and ≥ 2026.11 for *Settings › Marketplace*. Otherwise stop (HACS is out of scope). | his phone |
 
 ### 4.2 Frigate side (`https://<HUB_HOST>:8971`, Frigate admin login; or the SSH tunnel of spec D12)
+
+**F0 (his go; one hub write, root only)** *(plan rev 3, R1)*. Keep the pre-F1 config, so a bad F1 save can be undone exactly. Through the shared master:
+
+`tests/hub/ssh-exec.sh exec 'umask 077 && C=/var/snap/frigate/current/config && if [ -e $C/config.yml.pre-w15 ]; then echo kept; else cp -p $C/config.yml $C/config.yml.pre-w15 && echo created; fi && stat -c "%U %a" $C/config.yml.pre-w15'` → `created` (or `kept`), then `root 600`.
+
+It is a copy of the working config (both real cameras, W-23's ezviz setup), not make-config's `config.yml.pre-h4`, which is the H4 template with the stand-in camera. An existing `config.yml.pre-w15` (from an earlier F1 attempt) is kept, never overwritten: it is the older, known-good state. The copy stays on the hub (root 0600) and is removed only on his go after S11 passes.
 
 **F1 (the maintainer types).** Frigate UI › Config editor. Two edits in one save:
 
@@ -736,7 +744,7 @@ As spec §5.4, plus: **never edit or delete `cam1`/`cam2` on Frigate's Settings 
 
 | Step | Text | Tag |
 |---|---|---|
-| S1 | Agent: on the build branch, `bash tests/hub/ha-check.test.sh` ends `ha-check.test: all ok` and `bash tests/hub/ha-check.mutate.sh` kills all 26 mutants; CI `lint-test` is green on the branch head. | agent |
+| S1 | Agent: on the build branch, `bash tests/hub/ha-check.test.sh` ends `ha-check.test: all ok` and `bash tests/hub/ha-check.mutate.sh` kills all 27 mutants *(plan rev 3, R2)*; CI `lint-test` is green on the branch head. | agent |
 | S2 | Agent: `python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py'` is OK with Task 2's two tests, and Task 2's two mutants turn `test_operator_empty_placeholder_replaced` and `test_empty_placeholder_without_camera_file_stays_inert` red, one each *(plan rev 2, N2)*. | agent |
 | S3 | Agent (HUB, read-only, his go): `ha-check.sh --stage gate` exits 0 on the hub (G0, G5, 1883 loopback, MQTT off); W-18's V7 (anonymous refused) re-run the same day and passed *(plan rev 2, N3)*. | agent |
 | S4 | Him: in HA, MQTT is set up with HA's own broker login and shows no error; listening to `homeassistant/#` for 10 s shows nothing retained; HA's version is at least 2026.11. | yours (his phone and HA admin screen) |
@@ -752,7 +760,7 @@ As spec §5.4, plus: **never edit or delete `cam1`/`cam2` on Frigate's Settings 
 
 ## 6. Open questions for the controller (not for the maintainer unless the controller says so)
 
-- **OQ1 — hub facts this plan could not check (no hub access while planning).** (a) Has Frigate 0.18.2's Config editor been used on the hub's snap, and does Save & Restart come back there (the bench did, the hub has not been observed)? HUB-2 shows it. Frigate validates before it writes, so a refused save leaves `config.yml` as it was; a save that writes but does not come back is recovered by RB2 through the tunnel, or, failing that, by W-23's own config restore (`config.yml.pre-h4`, W-23 §9.3) on his go. (b) Is HA's MQTT integration present today (G3)? (c) HA's version (G4). (d) Do the two 8971 ufw allows cover the network his phone is on when he does F1 (else the SSH tunnel)? None blocks the build; each is shown by its runbook step.
+- **OQ1 — hub facts this plan could not check (no hub access while planning).** (a) Has Frigate 0.18.2's Config editor been used on the hub's snap, and does Save & Restart come back there (the bench did, the hub has not been observed)? HUB-2 shows it. Frigate validates before it writes, so a refused save leaves `config.yml` as it was; a save that writes but does not come back is recovered by RB2 through the tunnel, or, failing that, on his go, by restoring F0's copy *(plan rev 3, R1)*: `tests/hub/ssh-exec.sh exec 'cp -p /var/snap/frigate/current/config/config.yml.pre-w15 /var/snap/frigate/current/config/config.yml'`, then `sudo snap restart frigate.frigate` at the hub, then HUB-1 (`--stage gate`) must exit 0. Never `config.yml.pre-h4`: it is make-config's H4 template (the stand-in camera, no real cameras), so restoring it would drop both cameras and W-23's ezviz setup. Only if F0's copy is missing: W-23's ezviz `tests/hub/make-config.sh` route, with the costs RB2 lists (frigate and go2rtc stopped, a rebuild, camera logins against W-23 D4), on his go. (b) Is HA's MQTT integration present today (G3)? (c) HA's version (G4). (d) Do the two 8971 ufw allows cover the network his phone is on when he does F1 (else the SSH tunnel)? None blocks the build; each is shown by its runbook step.
 - **OQ2 — make-config and F1 (C6).** Recommended: a small follow-up item for W-23's tool, so that make-config (i) writes the two placeholders itself in ezviz mode (its self-check currently asserts no `cam1`/`cam2` under `go2rtc.streams`, which would change), and (ii) refuses to overwrite a hub `config.yml` whose MQTT is on unless told to, so that a retention change cannot silently cut HA off. Until then, PD5's rule covers it. Not in this plan, because it changes W-23's reviewed tool and its self-check.
 - **OQ3 — W-18 and the 8971 allows.** W-18's rule set (spec §7.5 G) adds 8971 rows "only once Frigate runs on the hub"; the hub already has two such allows from W-23 F4. W-18's apply should keep them (or replace them with its own rows), so F1's path through 8971 stays open. Worth a line to W-18's builder.
 - **OQ4 — spec errata to record (no decision changes).** Spec G0's "or set H3's RTSP template" remedy does not work with the integration (C2, PD3); spec D6's reason is replaced by C10; spec R4 no longer applies to these cameras on the hub (C4); spec G1 now reads G1′ (C1). If the controller wants the spec to carry these, it is a spec-change re-approval, separate from this plan.
