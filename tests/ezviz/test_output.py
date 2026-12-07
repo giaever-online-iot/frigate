@@ -13,15 +13,7 @@ from pathlib import Path
 import fixtures
 from ezviz_source import constants as C
 from ezviz_source import output
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        with open("/proc/%d/stat" % pid) as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"  # a zombie is gone
-    except (ProcessLookupError, FileNotFoundError):
-        return False
+from fixtures import alive
 
 
 def wait_gone(pid, limit):

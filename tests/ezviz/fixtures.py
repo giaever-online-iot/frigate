@@ -234,6 +234,15 @@ def evs(recs: list) -> list:
     return [r["ev"] for r in recs]
 
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"  # a zombie is gone
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+
+
 class Helper:
     """One ezviz-source process (python -I -B -m ezviz_source.main) in its own session, against its own fake camera.
 
