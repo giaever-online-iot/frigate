@@ -38,7 +38,11 @@ check "R11 change-later names <fwdir>" 1 "$(printf '%s\n' "$sec11" | grep -c '<f
 check "R11 change-later: no 'steps 2' / fresh copy instruction" 0 "$(printf '%s\n' "$sec11" | grep -cE 'steps? 2|tests/hub/lockdown/hub-fw\.sh|steps 2 to 4')"
 check "R11 change-later section found" 1 "$(printf '%s\n' "$sec11" | grep -c 'Changing a hole later (fallback)' | awk '{print ($1>0)}')"
 # R12 (Q3, port 8971): the two existing IPv4 8971 allows stay; the runbook never adds, changes or deletes one; no IPv6 line
-check "R12a no ufw allow line for port 8971" 0 "$(grep -cE 'ufw allow.*port 8971' "$R")"
+r12a() { grep -E 'ufw( insert [0-9]+| route)? allow' "$1" | grep -cE '(^|[^0-9])8971([^0-9]|$)'; }   # ufw allow lines that open 8971, short form (8971, 8971/tcp) or full (port 8971)
+printf '%s\n' 'sudo ufw allow 8971/tcp' 'sudo ufw allow 8971' 'sudo ufw insert 1 allow 8971/tcp' 'sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8971' \
+  'sudo ufw allow proto tcp from <LAN_CIDR_1> to any port 8123' 'sudo ufw allow 18971/tcp' > "$T/r12a.md"
+check "R12a self-test: catches the short and the full form (4 of 4), not 8123 or 18971" 4 "$(r12a "$T/r12a.md")"
+check "R12a no ufw allow line for port 8971" 0 "$(r12a "$R")"
 check "R12b no fe80::/10 together with 8971" 0 "$(grep -cE 'fe80::/10.*8971|8971.*fe80::/10' "$R")"
 check "R12c no ufw delete or reset line that mentions 8971" 0 "$(grep -E 'ufw (delete|reset)' "$R" | grep -c 8971)"
 has "R12c U3 states the existing 8971 allows are never deleted" "Never delete the two existing 8971 allows" "$R"
