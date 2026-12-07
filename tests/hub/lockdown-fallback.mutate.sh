@@ -17,4 +17,6 @@ mutate "M59 confirm: timer check removed"       's/(confirm\(\) \{\n)  systemctl
 mutate "M60 confirm: per-family jump check removed" 's/  for f in v4 v6; do \$f -C INPUT -j "\$C" \|\|\n[^\n]*; done\n//'
 mutate "M61 boot: marker gate removed"          's/if \[ -e "\$DIR\/armed" \]; then (arm \|\| echo "hub-fw: arming failed at boot" >&2); fi/$1/'
 mutate "M62 build: -I INPUT 1 becomes -A INPUT" 's/-I INPUT 1 -j/-A INPUT -j/'
+mutate "M67 build: TCP_LAN4 loop removed"       's/    for n in \$nets; do for p in \$TCP_LAN4;[^\n]*\n//'
+mutate "M68 build: TCP_LAN4 loop moved out of the v4 branch (v6 gets 8971)" 's/(    for n in \$nets; do for p in \$TCP_LAN4;[^\n]*\n)(    for n in \$nets; do \$f -A "\$C" -s "\$n" -p icmp)/$2/; s/(  if \[ "\$f" = v4 \]; then\n    for n in \$nets; do \$f -A "\$C" -s "\$n" -p icmp)/  for n in \$nets; do for p in \$TCP_LAN4; do \$f -A "\$C" -s "\$n" -p tcp --dport "\$p" -j ACCEPT; done; done\n$1/'
 exit "$bad"

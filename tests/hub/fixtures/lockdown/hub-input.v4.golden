@@ -10,6 +10,8 @@
 -A HUB-INPUT -s 192.0.2.0/24 -p udp --dport 5353 -j ACCEPT
 -A HUB-INPUT -s 192.0.2.0/24 -p udp --dport 1900 -j ACCEPT
 -A HUB-INPUT -s 192.0.2.0/24 -p udp --sport 1900 -j ACCEPT
+-A HUB-INPUT -s 192.0.2.0/24 -p tcp --dport 8971 -j ACCEPT
+-A HUB-INPUT -s 198.51.100.0/24 -p tcp --dport 8971 -j ACCEPT
 -A HUB-INPUT -s 192.0.2.0/24 -p icmp --icmp-type echo-request -j ACCEPT
 -A HUB-INPUT -s 198.51.100.0/24 -p icmp --icmp-type echo-request -j ACCEPT
 -A HUB-INPUT -p igmp -j ACCEPT

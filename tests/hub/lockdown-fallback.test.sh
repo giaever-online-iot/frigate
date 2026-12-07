@@ -17,6 +17,7 @@ run F1 "$T/hub-fw.sh" apply; check "F1 rc 0" 0 "$(rc F1)"
 before "F1 timer armed before the first rule" "$(S F1)/calls" '^systemd-run ' '^iptables -w -A HUB-INPUT'
 check "F1 v4 HUB-INPUT exactly as spec 7.2" "$(cat tests/hub/fixtures/lockdown/hub-input.v4.golden)" "$(grep '^-A HUB-INPUT ' "$(S F1)/xt.nft.4")"
 check "F1 v6 HUB-INPUT exactly as spec 7.2" "$(cat tests/hub/fixtures/lockdown/hub-input.v6.golden)" "$(grep '^-A HUB-INPUT ' "$(S F1)/xt.nft.6")"
+hasnt "F1 v6 chain has no 8971 rule (Q3: IPv4 home networks only)" '^-A HUB-INPUT .*8971' "$(S F1)/xt.nft.6"
 for f in 4 6; do check "F1 v$f jump is INPUT rule 1" '-A INPUT -j HUB-INPUT' "$(grep -m1 '^-A INPUT ' "$(S F1)/xt.nft.$f")"; done
 # F2 a write failure at any call, on a first apply and on a re-apply over the live chain: a live jump never drops before SSH
 for k in $(seq 0 40); do for mode in fresh reapply; do n=F2_${mode}_$k; prep "$n" "$mode"; echo "$k" > "$(S "$n")/xt.fail-after"
