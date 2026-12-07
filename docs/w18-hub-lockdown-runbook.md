@@ -2,7 +2,7 @@
 
 This runbook is the step list for locking down the hub: logins on its MQTT broker first, then the host firewall (the ufw snap under a lock-out guard), with the own-script fallback at the end. The commands come from the design spec, `docs/superpowers/specs/2026-11-13-hub-lockdown-design.md` (§7.5 and §8); the reasons are there (§3.5, D2, D6, D8, D14, D16, D18). Where this runbook differs from the spec's §8, it says so. The scripts it names live in `tests/hub/lockdown/`, and `tests/hub/lockdown-runbook.test.sh` lints this file.
 
-**Placeholders.** Every `<…>` is a placeholder: `<HUB_SSH>` (the maintainer's ssh destination for the hub), `<HUB_HOST>` (the hub's LAN address), `<LAN_CIDR_1>` (the hub's own network), `<LAN_CIDR_2>` (the Wi-Fi network), `<FRIGATE_HOST>`, `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_PROBE>` (and `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>` only if P2 says so), `<socket>` and `<target>` (the orchestrator's ssh master), `<scratch>` (a scratch directory outside any repo). **Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. Real values never go into this repo.
+**Placeholders.** Every `<…>` is a placeholder: `<HUB_SSH>` (the maintainer's ssh destination for the hub), `<HUB_HOST>` (the hub's LAN address), `<LAN_CIDR_1>` (the hub's own network), `<LAN_CIDR_2>` (the Wi-Fi network), `<FRIGATE_HOST>`, `<MQTT_USER_FRIGATE>`, `<MQTT_USER_HA>`, `<MQTT_USER_PROBE>` (and `<MQTT_USER_NODERED>`, `<MQTT_USER_ZWAVE>` only if P2 says so), `<MQTT_PASSWORD_PROBE>` (the probe's throwaway password, typed by the maintainer in B6 only), `<LAN6_CIDR>` (a routed IPv6 prefix, only if P1E finds one), `<socket>` and `<target>` (the orchestrator's ssh master), `<scratch>` (a scratch directory outside any repo), `<outfile>` (the inventory file name that P3 prints). The syntax placeholders in this text (`<cmd>`, `<file>`, `<local file>`, `<hub path>`, `<hex>`, `<f>`) stand for the obvious value. **Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. Real values never go into this repo.
 
 **Step IDs are upper case**, because the lint's step pattern is `[A-Z][A-Z0-9-]*`: `P1A`…`P1I` here are the spec's P1a…P1i, `P3S` is the summary half of P3, and `B7B` is the re-check after the probe is gone.
 
@@ -20,7 +20,7 @@ A STOP from H0 is the maintainer's to override, explicitly, for that step only. 
 
 Exit codes that are never a pass:
 
-- `tests/hub/ssh-exec.sh` exit 3: the orchestrator's master is gone. Stop. Do not open a new connection; ask the maintainer.
+- `tests/hub/ssh-exec.sh` exit 3: the orchestrator's master is gone. Stop. Do not open a new connection; ask the maintainer. The exception is right after U6's or F7's own `reboot`, where it is expected; the maintainer re-opens the master before the next orchestrator step.
 - `mqtt-auth.sh` and `mqtt-anon-check.sh` exit 130 (Ctrl-C) or 143 (TERM): the script was stopped and turned the terminal echo back on. Not passed: run the line again.
 - `mqtt-anon-check.sh`: only exit 0 passes. Exit 1 is FAIL-OPEN (RB-B now). Exit 2 is INCONCLUSIVE: the logged-in control did not arrive, the prompt got EOF, or `stty -echo` failed. Fix the cause and run it again; never proceed on 2.
 
@@ -38,7 +38,7 @@ The orchestrator's command form (it may export the two variables once per shell 
 ```sh
 M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ssh-exec.sh exec '<cmd>'
 ```
-`exec` runs `<cmd>` as root (`sudo -n sh -c`), so the `sudo` in front of a hub command is a no-op there. A Run block that holds single quotes is passed whole: `bash tests/hub/ssh-exec.sh exec "$(cat <file>)"` with the block saved in `<scratch>/<file>`, as H0 does with its script. Copies to the hub use `bash tests/hub/ssh-exec.sh put <local file> <hub path>`, which prints `PUT OK <hub path> sha256 <hex>` and leaves the file root-owned, mode 0600.
+`exec` runs `<cmd>` as root (`sudo -n sh -c`), so the `sudo` in front of a hub command is a no-op there. That shell has **no `set -e`**: a failed line does not stop the lines after it. So a Run block is passed whole (`bash tests/hub/ssh-exec.sh exec "$(cat <file>)"` with the block saved in `<scratch>/<file>`, as H0 does with its script) **only** when it is read-only, or when each line may run whatever the line before it did. Where a later line must not run after an earlier one failed, the block chains them with `&&` or a `||` guard, or it is split into numbered invocations with an explicit stop after each (U3). Run those one at a time and read each output before the next. Copies to the hub use `bash tests/hub/ssh-exec.sh put <local file> <hub path>`, which prints `PUT OK <hub path> sha256 <hex>` and leaves the file root-owned, mode 0600.
 
 The maintainer's command form, a new connection that bypasses any master:
 ```sh
@@ -187,7 +187,7 @@ Record:
 - **Which networks the existing rules cover.** Compare them with the P1F list. U0 adds what is missing for 8123.
 - **Every rule that is there now**, numbered, so U3's edit and any later rollback can be compared with it.
 
-> **Controller item (hub drift since 19 Nov):** the spec's picture of the hub's ufw (H11 and the §8.3 status table, H15, 13 Nov: "partial rules") is out of date. On 22 Nov, on the maintainer's instruction, the hub got the ufw snap with two allow rules for TCP 8971 (the Frigate UI), one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. Expect them in this step's `ufw status numbered`; they are not a stop. Spec §7.5 G ("only once Frigate runs on the hub") and U3's edit list assume 8971 is still closed. Before U3, the controller must reconcile these existing 8971 allows with §7.5: keep them as they are, or re-create them as part of the guarded U3 edit. The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Until the controller decides, this runbook gives no command that adds, changes or deletes an 8971 rule.
+> **Controller item (hub drift since 19 Nov):** the hub runs the ufw snap, which was already active per spec H11. On 22 Nov, on the maintainer's instruction, two allow rules for TCP 8971 (the Frigate UI) were added to it, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. The spec's rule picture (H11 and the §8.3 status table, H15, 13 Nov) does not have them. Expect them in this step's `ufw status numbered`; they are not a stop. Spec §7.5 G ("only once Frigate runs on the hub") and U3's edit list assume 8971 is still closed. Before U3, the controller must reconcile these existing 8971 allows with §7.5: keep them as they are, or re-create them as part of the guarded U3 edit. The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Until the controller decides, this runbook gives no command that adds, changes or deletes an 8971 rule.
 
 Rollback: none: read-only.
 
@@ -232,12 +232,17 @@ The orchestrator samples `ss` once a minute for 24 h over its existing master (r
 
 **Use a NEW outfile name on every run** (ruling R5): `hub-port-sample.sh` refuses an OUTFILE that already exists and is not empty (exit 2, before any hub call), so a re-run never mixes old samples with new ones. A timestamp in the name does it.
 
-Run (on the laptop, from the repo root, because the sampler calls `tests/hub/ssh-exec.sh` by that path; in the background: it takes 24 h):
+Run, on the laptop, from the repo root (the sampler calls `tests/hub/ssh-exec.sh` by that path):
+
+1. Pick a new name and record it as `<outfile>` (P3S needs it a day later):
 ```sh
-out=<scratch>/w18-sample-$(date -u +%Y%m%dT%H%M%SZ).txt; echo "$out"
-M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> sh tests/hub/lockdown/hub-port-sample.sh "$out" 1440 &
+echo <scratch>/w18-sample-$(date -u +%Y%m%dT%H%M%SZ).txt
 ```
-Keep the printed name for P3S.
+2. Start the sampler with the orchestrator harness's own background mode, which keeps it running across turns and reports when it exits. Not with a bare `&`: that dies with the shell and reports nothing.
+```sh
+M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> sh tests/hub/lockdown/hub-port-sample.sh <outfile> 1440
+```
+Exit 2 at the start (`already exists and is not empty`) means the name was used before: go back to 1.
 
 Rollback: none: read-only (on the hub; on the laptop, delete the outfile when W-18 is done).
 
@@ -245,9 +250,9 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ### P3S. [LAPTOP] Inventory summary
 
-Run, after P3 has finished, with the name P3 printed:
+Run, after P3 has finished, with the `<outfile>` that P3 recorded:
 ```sh
-sh tests/hub/lockdown/hub-port-summary.sh --redact "$out" 1440
+sh tests/hub/lockdown/hub-port-summary.sh --redact <outfile> 1440
 ```
 Expected: `coverage N/1440 (P%)`, `longest gap N samples`, then the peer table (`peer#N` instead of addresses, safe for a card) and one `port N NONE SEEN` line per port with no remote peer. Apply D13's rule to the result.
 
@@ -271,13 +276,14 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ### B0. [HUB] Back up the three broker files
 
-Run B0 **once**. A second run after B2 would overwrite the backups with changed files, and RB-B would then restore the changed state.
+Run B0 **once**. A second run after B2 would overwrite the backups with changed files, and RB-B would then restore the changed state. The first line refuses a second run by itself.
 
 Run:
 ```sh
-ls /var/snap/nanomq/current/*.pre-w18 2>/dev/null    # expected: nothing; if the copies exist, B0 already ran: do NOT run the next line
-cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.conf; do sudo cp -p "$f" "$f.pre-w18"; done
+[ ! -e /var/snap/nanomq/current/nanomq.conf.pre-w18 ] || { echo 'B0 already ran: backups kept, nothing copied'; exit 1; }
+cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.conf; do sudo cp -p "$f" "$f.pre-w18" || exit 1; done && sync && ls -l /var/snap/nanomq/current/*.pre-w18
 ```
+Expected: three `*.pre-w18` files. `B0 already ran` is not an error: the existing backups are the right ones. Keep them.
 
 Rollback: none: it only adds the three `*.pre-w18` copies, which RB-B needs; keep them.
 
@@ -287,7 +293,7 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 Run:
 ```sh
-cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.conf; do sudo cp -p "$f.pre-w18" "$f"; done && sudo snap restart nanomq
+cd /var/snap/nanomq/current && for f in nanomq.conf nanomq_pwd.conf nanomq_acl.conf; do sudo cp -p "$f.pre-w18" "$f" || exit 1; done && sudo snap restart nanomq
 ```
 This puts back the broker as it was before W-18: **anonymous access open again**. It is the safe state only in the sense that it is the known one; report it.
 
@@ -397,11 +403,10 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 Run:
 ```sh
-sudo sh /root/hub-fw/mqtt-auth.sh pwd-remove <MQTT_USER_PROBE>
-sudo sh /root/hub-fw/mqtt-auth.sh acl --frigate <MQTT_USER_FRIGATE> --ha <MQTT_USER_HA>
-sudo snap restart nanomq
+sudo sh /root/hub-fw/mqtt-auth.sh pwd-remove <MQTT_USER_PROBE> && sudo sh /root/hub-fw/mqtt-auth.sh acl --frigate <MQTT_USER_FRIGATE> --ha <MQTT_USER_HA> && sudo snap restart nanomq
 sudo sh /root/hub-fw/nanomq-conf-check.sh
 ```
+The first line restarts the broker only if both files were written. The conf check runs either way (it is read-only), so a half-done change shows up as a `FAIL`.
 (`acl` with the same `--nodered`/`--zwave` flags as B3, and the conf check with `--bind 0.0.0.0:1883` if Q1 = 2.) Expected: two `written: …` lines, then every check `ok` (exit 0). Any `FAIL`: RB-B now.
 
 Rollback: RB-B.
@@ -437,9 +442,9 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 ufw is already active. Keep S1 open throughout. U0 to U7 run in order; refreshes are held from U2 to U7.
 
-### U0. [HUB] Urgent allow rules, only if P1G found gaps
+### U0. [HUB] The SSH allow (every time), plus the 8123 rules P1G found missing
 
-Adding an allow rule cannot lock anyone out, so these run without the guard.
+Adding an allow rule cannot lock anyone out, so these run without the guard. The 22 line runs **every time**, even when P1G found no gap: the boot check's `ssh_live` (D18, P1I) looks for an any-source 22 allow, and until U3's `ssh-allow` that is the only one. The 8123 line runs only for the networks P1G found missing.
 
 Run:
 ```sh
@@ -466,13 +471,13 @@ bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-fw-shield.sh /root/hub-fw/
 bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-ufw-guard.service /etc/systemd/system/hub-ufw-guard.service
 bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-fw-shield.service /etc/systemd/system/hub-fw-shield.service
 bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-fw-lift.service /etc/systemd/system/hub-fw-lift.service
-bash tests/hub/ssh-exec.sh exec 'chmod 0644 /etc/systemd/system/hub-ufw-guard.service /etc/systemd/system/hub-fw-shield.service /etc/systemd/system/hub-fw-lift.service && systemctl daemon-reload && systemctl enable hub-ufw-guard.service hub-fw-shield.service hub-fw-lift.service && cp -a /var/snap/ufw/current/etc /root/hub-fw/ufw-etc.pre-w18 && sync && sh /root/hub-fw/ufw-guard.sh status'
+bash tests/hub/ssh-exec.sh exec 'chmod 0644 /etc/systemd/system/hub-ufw-guard.service /etc/systemd/system/hub-fw-shield.service /etc/systemd/system/hub-fw-lift.service && systemctl daemon-reload && systemctl enable hub-ufw-guard.service hub-fw-shield.service hub-fw-lift.service && if [ -e /root/hub-fw/ufw-etc.pre-w18 ]; then echo "ufw-etc.pre-w18 exists: kept, not copied again"; else cp -a /var/snap/ufw/current/etc /root/hub-fw/ufw-etc.pre-w18; fi && sync && sh /root/hub-fw/ufw-guard.sh status'
 ```
-Expected: five `PUT OK … sha256 …` lines, then the status: ufw status, the legacy policies, `base rules: loaded`, `ssh allow: …`, `shield v4: down`, `shield v6: down`, `armed marker: absent`. The `sync` (N8) puts the copy of ufw's config on disk before anything depends on it. Run the `cp -a` only once: on a re-run, an existing `ufw-etc.pre-w18` would get a nested `etc` instead of being replaced.
+Run the last line only after all five `PUT OK … sha256 …` lines. Expected from it: the status: ufw status, the legacy policies, `base rules: loaded`, `ssh allow: …`, `shield v4: down`, `shield v6: down`, `armed marker: absent`. The `sync` (N8) puts the copy of ufw's config on disk before anything depends on it. The copy is made once: on a re-run, the line keeps the existing `ufw-etc.pre-w18` (the config from before the first U1) instead of nesting a second `etc` inside it.
 
 Note: enabling the shield and lift units changes nothing now. The shield acts only at the next boot (U6), and the lift unit only after a boot.
 
-Rollback:
+Rollback: only before U3, with no revert timer armed (`systemctl is-active hub-ufw-revert.timer` says `inactive`). Once U3 has armed, the guard and its units are what reverts the hub: use U3's rollback or RB-U instead.
 ```sh
 bash tests/hub/ssh-exec.sh exec 'systemctl disable hub-ufw-guard.service hub-fw-shield.service hub-fw-lift.service && rm /etc/systemd/system/hub-ufw-guard.service /etc/systemd/system/hub-fw-shield.service /etc/systemd/system/hub-fw-lift.service /root/hub-fw/ufw-guard.sh /root/hub-fw/hub-fw-shield.sh && systemctl daemon-reload'
 ```
@@ -499,14 +504,16 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 Gate: run H0 first; STOP means stop.
 
-In S1. Run P1A again first, and put any new listener into §6.
+**Timing.** U3's `arm` starts a 600 s revert timer. U3 (b) to (e) **and all of U4** must happen inside those 600 s, with no pause for a new go in between. So the maintainer gets ready for U4 *before* giving the go for U3's arm: a device on each home network, a phone on Wi-Fi, and a laptop terminal for S2. The go for U3 covers going straight on to U4. If the window runs out, the timer reverts (the hub is then unfiltered; see Rollback) and U3 starts again from (a) after a new go.
 
 **The rule set (spec §7.5).** **Fill the placeholders before pasting. Never paste a line that still has `<…>` in it.** To the shell, `<LAN_CIDR_1>` is an input redirection, not an argument. It fails with `cannot open LAN_CIDR_1`, or, if such a file exists, it silently creates a different rule (a source-port rule from any address). Fill them on the laptop, for example with `sed -e 's#<LAN_CIDR_1>#…#g' -e 's#<LAN_CIDR_2>#…#g'` on a copy outside any repo, then check with `grep -c '<' copy` (expected `0`).
 
-Save the block below as `<scratch>/ufw-75.sh` on the laptop and keep only what this run needs: B; A with **exactly one** routed line uncommented (D16, per P1G: case A → `allow routed`, case B → `deny routed`); C; D (Q2 = 1); E only if Q3 = 1; F only if Q1 = 2; G only as the Controller item below decides. Every `<LAN_CIDR_n>` line is repeated once per network that P1F lists. If P1E found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`.
+Keep only what this run needs from the block below: the first line (the NOT ARMED guard, always); B; A with **exactly one** routed line uncommented (D16, per P1G: case A → `allow routed`, case B → `deny routed`); C; D (Q2 = 1); E only if Q3 = 1; F only if Q1 = 2; G only as the Controller item below decides. Every `<LAN_CIDR_n>` line is repeated once per network that P1F lists. If P1E found a routed IPv6 prefix, add the C, E and G lines again with `<LAN6_CIDR>`.
 ```sh
-# B. Always, FIRST (D5)
-sudo ufw allow 22/tcp comment 'W-18 ssh'
+systemctl is-active --quiet hub-ufw-revert.timer || { echo 'NOT ARMED: no edit made'; exit 1; }
+
+# B. Always, FIRST (D5). The 22 line stops the whole copy if it fails: no default is set without it
+sudo ufw allow 22/tcp comment 'W-18 ssh' || { echo 'ssh rule failed: stop'; exit 1; }
 sudo ufw allow 443/tcp comment 'W-18 https, owner steer'
 sudo ufw allow in on docker0 comment 'W-18 hub containers'
 sudo ufw allow in on br-+ comment 'W-18 hub containers'
@@ -545,35 +552,67 @@ sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 8971 comment 'W-18 Frigat
 sudo ufw allow proto tcp from fe80::/10 to any port 8971 comment 'W-18 Frigate UI v6'
 ```
 
-> **Controller item (hub drift since 19 Nov):** since 22 Nov, on the maintainer's instruction, the hub's ufw already holds two allow rules for TCP 8971 (the Frigate UI), one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. §7.5 G above ("only once Frigate runs on the hub") and this step's edit list assume 8971 is still closed. Before U3, the controller must reconcile the existing 8971 allows with §7.5: keep them as they are (and leave G's two IPv4 lines out of the copy), or re-create them as part of this guarded edit (G's two IPv4 lines in the copy: ufw answers `Skipping adding existing rule`, or `Rule updated` where only the comment differs). The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Never delete the existing 8971 allows in this step. V4's expectation for 8971 in U4 follows the decision: with the allows in place and nothing listening, 8971 answers `refused`, not a timeout. The fallback's `TCP_LAN` (F1) has no 8971 either.
+> **Controller item (hub drift since 19 Nov):** the hub runs the ufw snap, which was already active per spec H11. On 22 Nov, on the maintainer's instruction, two allow rules for TCP 8971 (the Frigate UI) were added to it, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. §7.5 G above ("only once Frigate runs on the hub") and this step's edit list assume 8971 is still closed. Before U3, the controller must reconcile the existing 8971 allows with §7.5: keep them as they are (and leave G's two IPv4 lines out of the copy), or re-create them as part of this guarded edit (G's two IPv4 lines in the copy: ufw answers `Skipping adding existing rule`, or `Rule updated` where only the comment differs). The IPv6 line of §7.5 G (8971 from `fe80::/10`) is still to decide. Never delete the existing 8971 allows in this step. V4's expectation for 8971 in U4 follows the decision: with the allows in place and nothing listening, 8971 answers `refused`, not a timeout. The fallback's `TCP_LAN` (F1) has no 8971 either.
 
 **Expected output of each `ufw` line:** `Rule added`, `Rule added (v6)`, `Rules updated` or `Rules updated (v6)` (the last two when ufw is inactive); `Skipping adding existing rule`; or `Rule updated` (the same rule existed with a different comment or action, and was replaced). Anything starting with `ERROR` is a fail. The existing rules that overlap C and D stay: a different form with the same effect is a harmless duplicate.
 
-Run, *if `sudo ufw status` says `active`* (the case now):
+Run, *if `sudo ufw status` says `active`* (the case now). These are **separate invocations, one at a time**. After each one, read its output; on its stop condition, go no further.
+
+(a) Laptop: save the kept lines as `<scratch>/ufw-75.sh`, fill every placeholder that the kept lines hold, and check (`…` = the real value from P1E/P1F, or the bench host for F):
 ```sh
-# laptop: fill and check the copy (… = the real network from P1F)
-sed -i -e 's#<LAN_CIDR_1>#…#g' -e 's#<LAN_CIDR_2>#…#g' <scratch>/ufw-75.sh
-grep -c '<' <scratch>/ufw-75.sh                                  # expected: 0
-# hub (S1), in this order:
-sudo ss -ltnup
-sudo sh /root/hub-fw/ufw-guard.sh arm                            # expected: "ARMED. …"; anything else: do NOT make the edit
-#   then, inside the 600 s window: the filled copy (orchestrator: bash tests/hub/ssh-exec.sh exec "$(cat <scratch>/ufw-75.sh)")
-sudo sh /root/hub-fw/ufw-guard.sh ssh-allow                      # D2: the SSH allow into before*.rules
-sudo ufw reload                                                  # loads the edited before*.rules now, under the timer
-sync
-sudo sh /root/hub-fw/ufw-guard.sh status | grep -E 'base rules|ssh allow'   # expected: "base rules: loaded", "ssh allow: loaded"
-sudo iptables-legacy -S ufw-before-input | grep -- '--dport 22'; sudo ip6tables-legacy -S ufw6-before-input | grep -- '--dport 22'   # expected: one line each
+sed -i -e 's#<LAN_CIDR_1>#…#g' -e 's#<LAN_CIDR_2>#…#g' -e 's#<FRIGATE_HOST>#…#g' -e 's#<LAN6_CIDR>#…#g' <scratch>/ufw-75.sh
+grep -c '<' <scratch>/ufw-75.sh                                  # expected: 0 (any other count: a placeholder is left; fix it)
+sh -n <scratch>/ufw-75.sh && head -1 <scratch>/ufw-75.sh         # expected: no error, then the NOT ARMED guard line
 ```
-If D17 applies (two interfaces in a home network), also, inside the window:
+Stop unless the count is `0` and the first line is the guard.
+
+(b) Hub (S1): re-read the listeners (any new one goes into §6 first), then arm:
 ```sh
-sudo sed -i -E 's@^(net/ipv4/conf/(all|default)/rp_filter=1)@#\1@' /var/snap/ufw/current/etc/ufw/sysctl.conf
-sudo systemctl restart systemd-sysctl
+sudo ss -ltnup
+sudo sh /root/hub-fw/ufw-guard.sh arm
+```
+Stop unless `arm` printed `ARMED. …`. Anything else: make no edit.
+
+(c) Hub (S1): the filled copy. Orchestrator form:
+```sh
+bash tests/hub/ssh-exec.sh exec "$(cat <scratch>/ufw-75.sh)"
+```
+`NOT ARMED: no edit made` means (b) did not arm or the timer already fired: stop. Read every `ufw` line's output: any `ERROR` means stop, and let the timer revert (or run Rollback now).
+
+(d) Hub (S1): the SSH allow into `before*.rules` (D2), then load the edited files now, under the timer (passed whole, like (c); each line stops the block on failure):
+```sh
+systemctl is-active --quiet hub-ufw-revert.timer || { echo 'NOT ARMED: no edit made'; exit 1; }
+sudo sh /root/hub-fw/ufw-guard.sh ssh-allow || { echo 'ssh-allow refused: stop, let the timer revert'; exit 1; }
+sudo ufw reload && sync
 ```
 If `ssh-allow` refuses (no anchor line, or the disk is not taking writes), stop and let the timer revert. `ufw reload` rewrites `ufw.conf` twice in place (N7): a power cut there fails open, and `confirm`'s persisted check refuses it.
 
-Run, *if `sudo ufw status` says `inactive`* (for example after a revert): run the filled copy first (it only writes files), check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`, then (S4):
+(d17) Only if D17 applies (two interfaces in a home network), still inside the window, passed whole:
 ```sh
-sudo sh /root/hub-fw/ufw-guard.sh ssh-allow
+systemctl is-active --quiet hub-ufw-revert.timer || { echo 'NOT ARMED: no edit made'; exit 1; }
+sudo sed -i -E 's@^(net/ipv4/conf/(all|default)/rp_filter=1)@#\1@' /var/snap/ufw/current/etc/ufw/sysctl.conf && sudo systemctl restart systemd-sysctl
+```
+
+(e) Hub (S1): the checks (read-only):
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh status | grep -E 'base rules|ssh allow'   # expected: "base rules: loaded", "ssh allow: loaded"
+sudo iptables-legacy -S ufw-before-input | grep -- '--dport 22'; sudo ip6tables-legacy -S ufw6-before-input | grep -- '--dport 22'   # expected: one line each
+```
+Any other result: stop, and let the timer revert. Otherwise go straight on to U4.
+
+Run, *if `sudo ufw status` says `inactive`* (for example after a revert). Nothing is loaded until `enable`, and `enable` arms its own timer, so the copy runs without `arm`. It gets an "inactive" guard in place of the NOT ARMED line:
+
+(i) Laptop: (a) as above, then:
+```sh
+{ printf '%s\n' "sudo ufw status | grep -qx 'Status: inactive' || { echo 'ufw is ACTIVE: use the armed path; no edit made'; exit 1; }"; sed 1d <scratch>/ufw-75.sh; } > <scratch>/ufw-75-inactive.sh
+```
+(ii) Hub: `bash tests/hub/ssh-exec.sh exec "$(cat <scratch>/ufw-75-inactive.sh)"`. Stop on `ufw is ACTIVE` or any `ERROR`.
+
+(iii) Hub: check the rules with `sudo ufw show added` and the defaults with `sudo grep POLICY /var/snap/ufw/current/etc/default/ufw`.
+
+(iv) Hub (S4), passed whole; the guard is ready for U4 from here, so the 600 s run from `ENABLED.`:
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh ssh-allow || { echo 'ssh-allow refused: NOT enabling'; exit 1; }
 sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
 A refusal from `ssh-allow` stops the step. Expected: `ENABLED. …`. If `ufw enable` fails, or its base rules did not load, the guard reverts on the spot: then use the fallback (F1).
@@ -582,20 +621,26 @@ Rollback: either case, **automatic after 600 s** (ufw disabled, policies per D16
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh revert
 ```
-**After a revert, the hub is unfiltered.** To go back to the maintainer's config as it was before U3 (the U1 copy), and re-enable it under the guard:
+**After a revert, the hub is unfiltered.** To go back to the maintainer's config as it was before U3 (the U1 copy), and re-enable it under the guard, run these three invocations one at a time:
+
+1. The revert, as above. Go on only after `reverted: …`.
+2. Swap the config back. The W-18 config is kept under a timestamped name, so a second use never nests one `etc` inside another:
 ```sh
-sudo sh /root/hub-fw/ufw-guard.sh revert
-sudo cp -a /root/hub-fw/ufw-etc.pre-w18 /var/snap/ufw/current/etc.new && sudo mv /var/snap/ufw/current/etc /var/snap/ufw/current/etc.w18 && sudo mv /var/snap/ufw/current/etc.new /var/snap/ufw/current/etc
-sudo sh /root/hub-fw/ufw-guard.sh ssh-allow
+cd /var/snap/ufw/current && [ ! -e etc.new ] && t=$(date -u +%Y%m%dT%H%M%SZ) && [ ! -e "etc.w18-$t" ] && sudo cp -a /root/hub-fw/ufw-etc.pre-w18 etc.new && sudo mv etc "etc.w18-$t" && sudo mv etc.new etc && sync && echo "restored; W-18 config kept as etc.w18-$t"
+```
+Stop unless it printed `restored; …`. A leftover `etc.new` from an earlier failed try is moved aside by hand first.
+3. Re-enable under the guard (passed whole):
+```sh
+sudo sh /root/hub-fw/ufw-guard.sh ssh-allow || { echo 'ssh-allow refused: NOT enabling'; exit 1; }
 sudo sh /root/hub-fw/ufw-guard.sh enable
 ```
-The restored pre-W-18 `before*.rules` lack the D2 line, so `ssh-allow` runs again before re-enabling (S4). `enable` sets `ENABLED=no` before it starts, so the restored `ENABLED=yes` cannot hide a failed start. Then confirm as in U4. `etc.w18` keeps the W-18 config for comparison.
+The restored pre-W-18 `before*.rules` lack the D2 line, so `ssh-allow` runs again before re-enabling (S4). `enable` sets `ENABLED=no` before it starts, so the restored `ENABLED=yes` cannot hide a failed start. Then confirm as in U4, inside the 600 s from `ENABLED.`.
 
 SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PASS fresh ssh`. (Inside the window this is also the first proof that a new connection gets in; on FAIL, do nothing and let the timer revert.)
 
 ### U4. [HUB, maintainer only] Check, then confirm
 
-All of this must fit inside the 10 minutes of the window.
+All of this must fit inside the 600 s that started at U3's `arm` (or at `ENABLED.` in U3's inactive case). There is no separate go for U4: the maintainer was ready before giving the go for U3, and goes straight on.
 
 Run:
 
@@ -670,6 +715,7 @@ Run:
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh arm && sudo reboot
 ```
+Through the orchestrator, the reboot ends its ssh master, so `tests/hub/ssh-exec.sh` returning **exit 3 here is expected**, not the stop-rule case. Step 2 is the maintainer's fresh session. The maintainer must re-open the orchestrator's master before U7 and before any later H0.
 2. After about 2 min, the maintainer opens a fresh session (`ssh -t -o ControlMaster=no -o ControlPath=none <HUB_SSH>`) and runs V6 first:
 ```sh
 sudo sh /root/hub-fw/ufw-guard.sh status
@@ -738,16 +784,24 @@ Only if the ufw path is abandoned (P1H, or a failed U3 enable). Keep S1 open thr
 
 First revert ufw and check it is off, then retire the shield and lift units: the fallback unit is already ordered before the network. Then fill the script's settings on the laptop, in a scratch copy (never in the repo): `LAN4` (every network from P1F), `DISC4` (`<LAN_CIDR_1>` only), `LAN6` (from P1E), and `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3.
 
-Run:
+Run, as separate invocations, one at a time:
+
+1. Hub: leave the ufw path. One chain, so nothing after a failed link runs:
 ```sh
-# hub:
-sudo sh /root/hub-fw/ufw-guard.sh revert
-sudo ufw status                                                    # expected: Status: inactive
-sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service
-# laptop (the orchestrator), outside any repo:
+sudo sh /root/hub-fw/ufw-guard.sh revert && sudo ufw status | grep -x 'Status: inactive' && sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service
+```
+Expected: `reverted: …`, `Status: inactive`, `shield lifted` (or nothing to lift), and the two units disabled. Stop if the chain stops.
+2. Laptop (the orchestrator), outside any repo: make the copy, then edit its settings block (`LAN4`, `DISC4`, `LAN6`, `TCP_LAN`, `TCP_HOST4`, `DISCOVERY`):
+```sh
 d=$(mktemp -d) && cp tests/hub/lockdown/hub-fw.sh "$d/hub-fw.sh" && echo "$d"
-#   edit the settings block of "$d/hub-fw.sh" (LAN4, DISC4, LAN6, TCP_LAN, TCP_HOST4, DISCOVERY), then:
-sh -n "$d/hub-fw.sh" && grep -c '<' "$d/hub-fw.sh"                 # expected: 0
+```
+3. Laptop: check the filled copy. The script's comments and its own placeholder guard hold `<` too, so this counts only the setting values, with their comments stripped:
+```sh
+sh -n "$d/hub-fw.sh" && grep -E '^(LAN4|DISC4|LAN6|TCP_HOST4)=' "$d/hub-fw.sh" | sed 's/[[:space:]]*#.*//' | grep -c '<'    # expected: 0
+```
+Any count above 0 means a setting still holds a placeholder: fix it. (`hub-fw.sh` itself also refuses to run with one left, exit 2.)
+4. Laptop: copy both files, staged in `/root/hub-fw/`:
+```sh
 bash tests/hub/ssh-exec.sh put "$d/hub-fw.sh" /root/hub-fw/hub-fw.sh
 bash tests/hub/ssh-exec.sh put tests/hub/lockdown/hub-firewall.service /root/hub-fw/hub-firewall.service
 ```
@@ -832,12 +886,10 @@ SSH check: `bash tests/hub/lockdown/ssh-fresh-check.sh <HUB_SSH>`; expected `PAS
 
 Run:
 ```sh
-sudo install -m 0644 /root/hub-fw/hub-firewall.service /etc/systemd/system/hub-firewall.service && sudo rm /root/hub-fw/hub-firewall.service
-sudo systemctl daemon-reload
-sudo touch /root/hub-fw/armed
-sudo systemctl enable hub-firewall.service
+sudo install -m 0644 /root/hub-fw/hub-firewall.service /etc/systemd/system/hub-firewall.service && sudo rm /root/hub-fw/hub-firewall.service && sudo systemctl daemon-reload && sudo touch /root/hub-fw/armed && sync && sudo systemctl enable hub-firewall.service
 systemctl is-enabled hub-firewall.service      # expected: enabled
 ```
+The first line is one chain: the unit is enabled only once the marker is on disk (`touch … && sync`, as U6 notes for the ufw marker).
 
 Rollback:
 ```sh
@@ -852,7 +904,7 @@ Run:
 ```sh
 sudo reboot
 ```
-After about 1–2 min, the maintainer opens a fresh session and runs V6 first, then confirms:
+As in U6: through the orchestrator, `ssh-exec.sh` exit 3 here is expected, and the maintainer re-opens the master before F8 or any later H0. After about 1–2 min, the maintainer opens a fresh session and runs V6 first, then confirms:
 ```sh
 sudo sh /root/hub-fw/hub-fw.sh status          # expected: the V2 picture, hub-fw-revert.timer listed
 sudo sh /root/hub-fw/hub-fw.sh confirm

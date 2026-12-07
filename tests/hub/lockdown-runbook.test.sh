@@ -19,8 +19,9 @@ check "R6 secret-handling commands only in maintainer-only steps" "" "$(awk '/^#
 # R6b (S11): a maintainer-only step never goes through the orchestrator's master; the card rule is written down
 check "R6b no ssh-exec in maintainer-only steps" "" "$(awk '/^### /{m=($0~/maintainer only/)} m&&/ssh-exec\.sh/{print NR}' "$R")"
 has "R6c the card rule" 'never from a Chim card or a `!` command' "$R"
-# R9 (S4): every enable is preceded by ssh-allow in its own step
-check "R9 every enable follows an ssh-allow in its step" "" "$(awk '/^### /{s=0} /ufw-guard\.sh ssh-allow/{s=1} /ufw-guard\.sh enable/&&!s{print NR}' "$R")"
+# R9 (S4): every enable is preceded by ssh-allow in its own code block (ruling R7: the fence resets, so a step with
+#   two enables needs an ssh-allow before each)
+check "R9 every enable follows an ssh-allow in its code block" "" "$(awk '/^### /{s=0} /^```/{s=0} /ufw-guard\.sh ssh-allow/{s=1} /ufw-guard\.sh enable/&&!s{print NR}' "$R")"
 # R7: hygiene: no private IPv4 literal, no email
 check "R7 no private IPv4" 0 "$(grep -cE '\b(10\.[0-9]+\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+)\b' "$R")"
 check "R7 no email" 0 "$(grep -cE '[A-Za-z0-9._-]+@[A-Za-z0-9-]+\.[A-Za-z]' "$R")"
