@@ -15,3 +15,6 @@ tests/__pycache__/
 # spike/probes, because ignoring does not stop the snap's dump parts from shipping files)
 __pycache__/
 *.pyc
+
+# local git worktrees (orchestrator convention)
+/.worktrees/
