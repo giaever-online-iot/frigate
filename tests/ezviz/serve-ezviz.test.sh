@@ -211,8 +211,8 @@ shift 4
 exec "$VENV/bin/python3.12" -I -B -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$E/pkg" ezviz_source.main "\$@"
 EOF
     chmod 755 "$s/opt/ezviz-py/bin/python3.12"
-    check "$1: private helper package = the real one with only the D2 deadline check disabled (12m)" "2 1" \
-      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$')"
+    check "$1: private helper package = the real one with only the D2 deadline check disabled, no file added or removed (12m)" "2 1 0" \
+      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^Only in ')"
     diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | sed 's/^/  diff ezviz_source: /'
   fi
   chmod 755 "$s/bin/go2rtc-run"
@@ -532,6 +532,7 @@ scen_11() {
 FILL_MAX=60; RECOVER_S=240
 scen_12() {
   local id=$1 mut=$2 E=$T/$1 L pg hp fp ts tc tst n0 n1 r0 r1 l0 l1 nstop iotn why pub evs2 b1 b2 info pred wc fill
+  local att tp tb1 tb2
   mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1
   pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
   wait_until 60 has_ev "$E" cam1 published; wait_until 10 listed "$E" cam1; sleep 2
@@ -544,15 +545,18 @@ scen_12() {
   check "$id: no output_end while ffmpeg was stopped (no premature stall, N7) [output_end since SIGSTOP=$nstop]" 0 "$nstop"
   if [ "$mut" = none ]; then
     wait_until "$RECOVER_S" has_ev "$E" cam1 published "$tc"
-    sleep 2; b1=$(brecv "$E" cam1); sleep 5; b2=$(brecv "$E" cam1)
+    sleep 2; tb1=$(now); b1=$(brecv "$E" cam1); sleep 5; tb2=$(now); b2=$(brecv "$E" cam1)
     why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts"); l1=$(st "$E" cam1 logins_ok)
     n1=$(glog "$E" | wc -l); r1=$(wc -l < "$E/run.1.log")
-    tst=$(lq first "$L" output_end "$ts"); pub=$(sub "$(lq first "$L" published "$tc")" "$ts")
+    tst=$(lq first "$L" output_end "$ts"); tp=$(lq first "$L" published "$tc"); pub=$(sub "$tp" "$ts")
+    att=$(lq first "$L" attempt "$ts")
     fill=$(sub "$(sub "${tst:-0}" 20)" "$tc")      # the last byte into the pipe = the stall record - OUTPUT_STALL_S
-    info="why=$why ledger since SIGSTOP: $evs2; logins $l0 -> $l1; bytes_recv $b1 -> $b2; published +$pub s after SIGSTOP; buffers+pipe full +$fill s after SIGCONT; re-arm armed lines in the run=$(armed_n "$E")"
+    info="why=$why ledger since SIGSTOP: $evs2; logins $l0 -> $l1; bytes_recv $b1 -> $b2 (sampled +$(sub "$tb1" "$tp") s and +$(sub "$tb2" "$tp") s after the new published); published +$pub s after SIGSTOP; buffers+pipe full +$fill s after SIGCONT; re-arm armed lines in the run=$(armed_n "$E")"
     check "12: the clip refills go2rtc's unread buffers within FILL_MAX=$FILL_MAX s of SIGCONT, as RECOVER_S assumes (S2) [fill=$fill s]" 1 "$([ -n "$tst" ] && le "$fill" "$FILL_MAX")"
     pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
     check "12 (W-27 test 7): the stall ends output_end why=stall, then exactly one more login and a new published, bytes flow again [$info]" 1 "$pred"
+    check "12: the next attempt waits until the ladder allows, >= 60 s after the stall end (spec §5 test 7) [output_end +$(sub "${tst:-0}" "$ts") s, first attempt +$(sub "${att:-0}" "$ts") s after SIGSTOP: $(sub "${att:-0}" "${tst:-0}") s later]" \
+      1 "$([ -n "$tst" ] && [ -n "$att" ] && ge "$(sub "$att" "$tst")" 60 || echo 0)"
     check "12: at most one new go2rtc log line at its default level [$((n1 - n0)): $(glog "$E" | tail -n +$((n0 + 1)) | cut -c1-160 | tr '\n' '|')]" 1 "$([ $((n1 - n0)) -le 1 ] && echo 1 || echo 0)"
     echo "evidence - 12: $info"
     echo "evidence - 12: the same window in go2rtc-run's stdout copy (run.1.log, which logs() adds to the count): +$((r1 - r0)) lines"
@@ -563,8 +567,8 @@ scen_12() {
     info="why=$why ledger since SIGSTOP: '${evs2}'; logins $l0 -> $l1; bytes_recv $b1 -> $b2; helper wchan=$wc"
     pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
     check "12m (W-27 mutant 7m): check 12's verdict is FAIL without the D2 deadline [$info]" 0 "$pred"
-    check "12m: the hub wedge on the laptop: helper blocked on its full pipe (poll or pipe write), bytes_recv frozen, ledger silent for $RECOVER_S s" "1 1 1" \
-      "$(blocked "$hp" && echo 1 || echo 0) $([ "$b1" = "$b2" ] && echo 1 || echo 0) $([ -z "$evs2" ] && echo 1 || echo 0)"
+    check "12m: the hub wedge on the laptop: helper blocked on its full pipe (poll or pipe write), bytes_recv frozen above 0 (the API answers), ledger silent for $RECOVER_S s [bytes_recv $b1 -> $b2]" "1 1 1" \
+      "$(blocked "$hp" && echo 1 || echo 0) $([ "${b1:-0}" -gt 0 ] && [ "$b1" = "$b2" ] && echo 1 || echo 0) $([ -z "$evs2" ] && echo 1 || echo 0)"
     echo "evidence - 12m: $info"
   fi
   local left lf; left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
@@ -609,11 +613,11 @@ for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m 10; do cat "$T/out.$s"; done
 # --- nothing of ours is left: no process names the temp dir (every go2rtc, helper, ffmpeg, fake and proxy does) ---
 for pg in $(cat "$T/pgs"); do kill -KILL -- "-$pg" 2>/dev/null; done; sleep 0.5
 check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -- "$T")"
-# M1: every check must have run (a scenario that aborts early leaves its checks out). 68 checks before this one:
+# M1: every check must have run (a scenario that aborts early leaves its checks out). 69 checks before this one:
 # 3 setup, A 9, 6 4, 6m 5, 8a 4, 8b 4, 9 4, 9m 5, 11 4, 11m 5, 10 4, cleanup 1,
-# 12 8 (mkenv 2, precondition, no-early, fill, recovery, log volume, teardown), 12m 8 (mkenv 2, package diff,
-# precondition, no-early, verdict, wedge, teardown).
-EXPECTED=68
+# 12 9 (mkenv 2, precondition, no-early, fill, recovery, ladder wait, log volume, teardown), 12m 8 (mkenv 2,
+# package diff, precondition, no-early, verdict, wedge, teardown).
+EXPECTED=69
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
