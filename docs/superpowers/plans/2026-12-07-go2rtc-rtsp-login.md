@@ -12,6 +12,8 @@
 
 **Revision 2** folds one independent plan review (verdict: revise; 14 should-fix, 13 nits, all taken). The bash libraries and suites of Tasks 3–6 (`lib-rtsp-probe`, `lib-rtsp-v12`, `rtsp-credentials`, the hook additions) were prototyped from this text in a scratch tree: every suite green, and mutants P1–P3, H1–H5, C1–C4 and V1–V7 each applied and killed. `tests/configure-ezviz.test.sh` was shown to go red (8 FAIL) when the hook sources `lib-rtsp.sh` without Task 4's one-line adaptation, and green with it. Tasks 1, 2 and 3's e2e suite were not prototyped.
 
+**Revision 3** folds the second plan review (A7 on the card, verdict approve_with_changes; its prototype diff A8). I1: the generator's RTSP policy moves from after step 7 to **step 6b, between step 6 and step 7**: placed after step 7, `tests/ezviz/serve-ezviz.test.sh` scenario 9m (whose `sed` cuts step 7 up to the write) deletes it and the run goes red; Task 2 gains a step that runs serve-ezviz on the laptop, and S3 names it. I2: Task 1 Step 3 carries the generator code (exact hunks, from A8 with the 6b placement and the docstring), and Task 2 Step 1 the test code that replaces rev 2's case table. M1: `rtsp_v12_gather` no longer hard-FAILs a pre-W-16 host without a non-loopback IPv4 address (probe answer `noaddr`, the verdict decides). M2: `tests/hub/make-config.test.sh` and `tests/hub/serve.test.sh` named as generator callers (U18; no change). M3: `rtsp-credentials` has no test seam; its root check is `id -u`, stubbed on PATH in the test. M4: `test_f` also asserts the new usage line, so it is red before the change. M5 (Task 7 wiring has no hermetic test) and M6 (local shellcheck is not CI's 0.11) are accepted and stated in Tasks 7 and 10. Checked from this text in scratch trees: Task 1 and Task 2 red then green, serve-ezviz on the laptop, the G and R mutants, and the M1/M3 changes (results in the hand-off report).
+
 ---
 
 ## 1. Updates since the spec (main `16e450d`, 2026-12-07) and how this plan handles each
@@ -22,7 +24,7 @@ The spec was written against `a39bfb0` and re-checked at `9000f91`. Every reposi
 |---|---|---|---|
 | U1 | Evidence base `a39bfb0`/`9000f91` | `origin/main` `16e450d` (PR #5 and W-15's PR #13 merged). Frigate **0.18.2** (`snap/snapcraft.yaml:3`), arm64 a release arch (`:81-83`), go2rtc **v1.9.14** for both arches, sha256-pinned (`:437-444`). | Unchanged facts; citations below are re-anchored on `16e450d`. The E4 `/api/config` leak (no `_redact_go2rtc_credentials` at 0.18.2) still motivates D4. |
 | U2 | C2/D8: the mode is the generator's **5th positional argument**; with 4 arguments it defaults to `auth`; the marker directory is an optional **6th** | The 5th positional argument is now W-23's **ezviz cameras dir** (`go2rtc-config-gen.py:20-22,164-171`; `go2rtc-run:17-22` passes it on every start). `test_main_argument_counts` pins 1, 4 and 7 argv items → exit 2. | **Call-shape adaptation, not a policy change:** the mode and the marker dir become named options, `--rtsp-access=<mode>` and `--marker-dir=<dir>`. Positional arguments stay 4 or 5. Without `--rtsp-access` the generator defaults to `auth` (the spec's 4-argument rule, kept). D8's binding parts (one option, read with `cfg_get`, passed to the generator) are unchanged. (PD2) |
-| U3 | Generator line refs `:120`, `:121-146`, `:148-158` | The generator is 331 lines: operator merge `:218-219`, api.listen force `:221-231`, defaults `:233-268`, ezviz streams (step 6) `:270-294`, forced API keys (step 7, D20) `:296-310`, write `:312-323`. | The RTSP policy runs after step 7, before the write. |
+| U3 | Generator line refs `:120`, `:121-146`, `:148-158` | The generator is 331 lines: operator merge `:218-219`, api.listen force `:221-231`, defaults `:233-268`, ezviz streams (step 6) `:270-294`, forced API keys (step 7, D20) `:296-310`, write `:312-323`. | The RTSP policy runs as **step 6b: after step 6, before step 7**. `tests/ezviz/serve-ezviz.test.sh` 9m cuts everything from `# --- 7.` up to `# --- 5. write` (`:190-191`); a policy after step 7 would be cut with it and the generator would exit 1 (plan review I1, proven red then green). |
 | U4 | C5: extend `tests/test_go2rtc_config_gen.py` (4-argument `run_main`) | 257 lines; helpers `run_main` (4 args) and `run_main5` (cameras dir); `test_no_dir_arg_is_unchanged` compares `streams` and `api` against a frozen pre-W-23 generator (`tests/fixtures/go2rtc-config-gen.main-9000f91.py`, blob-hash pinned). | New `run_rtsp` helper; the frozen-fixture test stays green because it compares only `streams` and `api`. The fixture is never edited. |
 | U5 | C1: `go2rtc-run` is the generator call plus the exec line | `go2rtc-run` is 37 lines: generator call `:17-22`, `/logs` tee setup `:33`, the W-23 `ezviz-rearm` background child `:36`, exec/tee line `:37`. `tests/go2rtc-run.test.sh` (W-23 T14) runs it against a stub `$SNAP` and pins "script + 5 args". | The bootstrap goes between `umask` and the generator call; `:33-37` are untouched. The existing test is extended; its "script + 5 args" check becomes "script + 5 args + 2 options" (an adaptation of W-23's assertion to the new shape, nothing else in it changes). |
 | U6 | W-11 D9 adds a `sed` stage on the exec line | W-11 is **not on main**; the exec line has no `sed`. | Unchanged rule: this plan never edits `:33-37`. |
@@ -37,7 +39,7 @@ The spec was written against `a39bfb0` and re-checked at `9000f91`. Every reposi
 | U15 | §4a/D3/C8/V10: twelve answer pairs, an install hook for option 2 | Decision 1 = option 1. | **Built:** option 1 only. **Not built:** `snap/hooks/install` (C8), the option-2 anonymous-LAN notice, the V10 variants for options 2–4. `RTSP_ACCESS_DEFAULT=auth` is the single constant (PD1). |
 | U16 | Main had no install hook | Still none (`snap/hooks/` = `configure`, `pre-refresh`). | Nothing to adapt (U15). |
 | U17 | V2–V14 on `m8-gate` | From this session the LXD socket is not accessible, so the VM's existence was **not verified**. | Task 10 checks it first and stops (reports blocked) if it is gone. |
-| U18 | (not in the spec) `tests/ezviz/serve-ezviz.test.sh:176-205` runs a private copy of `go2rtc-run` | It copies only `ezviz-source ezviz-rearm go2rtc-config-gen.py` into its stub `$SNAP` (`:181`) and `sed`-edits the generator call, anchored on the line `    "$SNAP_DATA/ezviz/cameras"` ending the command (`:188`). `tests/hub/serve.test.sh:51` calls the generator with 4 positional arguments. | The generator options go **before** the positional arguments, so the cameras-dir line still ends the command and the `sed` anchor holds; the `cp` line gains `lib-wait.sh lib-rtsp.sh` (Task 2). `serve.test.sh`'s 4-argument call gets `auth`, which is harmless over loopback; untouched. |
+| U18 | (not in the spec) `tests/ezviz/serve-ezviz.test.sh:176-205` runs a private copy of `go2rtc-run` | It copies only `ezviz-source ezviz-rearm go2rtc-config-gen.py` into its stub `$SNAP` (`:181`) and `sed`-edits the generator call, anchored on the line `    "$SNAP_DATA/ezviz/cameras"` ending the command (`:188`). `tests/hub/serve.test.sh:51` calls the generator with 4 positional arguments; `tests/hub/make-config.test.sh:114,187,249` calls it three times with 4 and 5. | The generator options go **before** the positional arguments, so the cameras-dir line still ends the command and the `sed` anchor holds; the `cp` line gains `lib-wait.sh lib-rtsp.sh` (Task 2). `serve.test.sh`'s and `make-config.test.sh`'s calls get `auth`, which is harmless over loopback; both untouched (the plan review ran both green on the T1+T2 code: 24 ok, 233 ok). |
 | U19 | Spec citations E3/E5/R10: `go2rtc-config-gen.py:48-51`, `:52-58`; `nginx.conf.in:259-265` | Moved only: `:57-60`, `:61-67` (the restricted-source bullet, "pending M9 T11 / W-16 (spec D13)", where D13 is **M9's** D13); the webrtc location now starts at `nginx.conf.in:265`. | No decision changes. R10's order holds: W-16 lands first, M9 T11 adapts. |
 
 ## 2. Plan decisions
@@ -166,7 +168,7 @@ Expected: `OK`, and each script exits 0. If any is red on a clean tree, stop and
 
 **Files:**
 - Create: `spike/bin/lib-rtsp.sh`
-- Modify: `spike/bin/go2rtc-config-gen.py` (docstring `:20-75`, constants after `:100`, `main()` `:164-171` and before the write `:312`)
+- Modify: `spike/bin/go2rtc-config-gen.py` (docstring `:20-75`, constants after `:100`, `main()` `:164-171`, the new step 6b between `:294` and `:296`, the write `:312-323`)
 - Test: `tests/test_go2rtc_config_gen.py` (new helper `run_rtsp`, new class `TestRtspPolicy`)
 - Create: `tests/w16.mutate.sh` (generator mutants)
 
@@ -190,7 +192,7 @@ Expected: `OK`, and each script exits 0. If any is red on a clean tree, stop and
 Validity (D7, SF3, nit 5, N3), per field, when the key is present with a non-`None` value:
 invalid if not a `str`; if `value.strip() == ""`; if it fullmatches `FRIGATE_PLACEHOLDER_RE = re.compile(r"\{FRIGATE_[A-Za-z0-9_]+\}")`; if it equals `SNAP_RTSP_PASSWORD_REF`; if it fullmatches `EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")` (empty default). A key that is absent or `None` is "unset". Both unset → no operator credentials (`cred_problems` returns `[]` and the caller sees `has_op == False`). Exactly one unset → the pair is invalid, and the unset key is the one named (a username with no password names `rtsp.password`). `cred_problems` loops `for key, value in (("rtsp.username", username), ("rtsp.password", password)):` (mutant G1 anchors on that line).
 
-Policy after the merge and step 7 (D7, D8, PD7):
+Policy as step 6b: after the merge and step 6, **before step 7** (D7, D8, PD7; I1):
 - `cfg["rtsp"]` not a dict, or its `listen` missing/`None` → WARN (normalise line) and `listen = DEFAULT_RTSP_LISTEN` (keeping a dict's other keys).
 - `loopback`: `rtsp["listen"] = FORCED_RTSP_LOOPBACK_LISTEN` (WARN only when the operator's own section set a `listen` that differs); leave credentials as merged; source `none`.
 - `auth`: valid operator pair (`if not problems and has_op:`) → keep, log `operator rtsp credentials in use`, source `operator` (plus the N3 WARN for `ref_keys`); invalid → WARN naming keys, set both to the snap credential, source `snap`; none → snap credential, source `snap`.
@@ -290,8 +292,10 @@ class TestRtspPolicy(unittest.TestCase):
     def test_f_bad_mode_and_options(self):                   # V1(f), PD2
         for extra in (["--rtsp-access=AUTH"], ["--rtsp-access=bogus"], ["--nope=1"],
                       ["--rtsp-access=auth", "--rtsp-access=open"]):
-            rc, d, *_ = run_rtsp(None, None, extra)
+            rc, d, t, err, *_ = run_rtsp(None, None, extra)
             self.assertEqual((rc, d), (2, None), extra)
+            # red before the change (M4): main's usage line does not name the options
+            self.assertIn("[--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]", err, extra)
 
     def test_g_no_option_is_auth(self):                      # V1(g)
         rc, d, t, err, src, *_ = run_rtsp(None, None)
@@ -371,7 +375,7 @@ class TestRtspPolicy(unittest.TestCase):
 - [ ] **Step 2: Run, see them fail**
 
 Run: `python3 -m unittest discover -s tests -p 'test_go2rtc_config_gen.py' 2>&1 | tail -5`
-Expected: FAILED (errors: `run_rtsp` gets exit 2 for the unknown `--marker-dir` option; `AttributeError: … listen_scope`; `FileNotFoundError … lib-rtsp.sh`). The pre-existing tests still pass.
+Expected: `FAILED (failures=2, errors=16)`: errors because `run_rtsp` gets exit 2 for the unknown `--marker-dir` option, `AttributeError: … listen_scope` and `FileNotFoundError … lib-rtsp.sh`; `test_f` fails on the usage line. The pre-existing tests still pass.
 
 - [ ] **Step 3: Implement.** Create `spike/bin/lib-rtsp.sh`:
 
@@ -388,7 +392,249 @@ rtsp_pw_usable() { [ -f "$1" ] && [ -r "$1" ] && grep -q '[^[:space:]]' "$1"; }
 rtsp_access_valid() { case "$1" in auth|loopback|open) return 0 ;; *) return 1 ;; esac; }
 ```
 
-Then the generator, per the Interfaces block: `parse_args` replaces the `len(sys.argv)` check at `:165-171` (usage line gains `[--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]`); `apply_rtsp_policy` and `listen_scope` are called after step 7; the write switches to `_Dumper`; after `os.replace` write the two markers (on `OSError` log `ERROR cannot write rtsp markers: <class>` and return 1). Docstring: the invocation line gains the options; MODEL gains "8. RTSP policy (W-16, D7/D8)" in four lines; the restricted-source DIVERGENCE bullet keeps its text.
+Then the generator. Apply exactly these hunks (`git apply`, from the build worktree root; they are against main's `spike/bin/go2rtc-config-gen.py`). The block header for step 6b must not contain `# --- 7.` or `# --- 5.` (serve-ezviz's 9m `sed` anchors), and the mutant anchors of Step 5 are lines of this code:
+
+```diff
+diff --git a/spike/bin/go2rtc-config-gen.py b/spike/bin/go2rtc-config-gen.py
+index c2c2a86..a465ddf 100644
+--- a/spike/bin/go2rtc-config-gen.py
++++ b/spike/bin/go2rtc-config-gen.py
+@@ -18,8 +18,10 @@ produced RTSP 404s — go2rtc had never heard of those streams. This generator r
+ upstream parity: config.yml's `go2rtc:` section now flows through to go2rtc.
+ 
+ Invoked by bin/go2rtc-run on EVERY start with:
+-    python3.11 go2rtc-config-gen.py <baseline.in> <config.yml> <SNAP> <output.yaml> \
+-        [<ezviz cameras dir>]
++    python3.11 go2rtc-config-gen.py --rtsp-access=<mode> --marker-dir=<dir> \
++        <baseline.in> <config.yml> <SNAP> <output.yaml> [<ezviz cameras dir>]
++(options may appear anywhere; without --rtsp-access the mode is auth, without --marker-dir
++the markers go beside the output).
+ 
+ MODEL (mirrors create_config.py's layering; divergences flagged DIVERGENCE below):
+   1. Start from the snap BASELINE (config/go2rtc.yaml.in: loopback api listen,
+@@ -45,6 +47,12 @@ MODEL (mirrors create_config.py's layering; divergences flagged DIVERGENCE below
+   7. API (D20), unconditional: api.local_auth=false and api.base_path="" are always set,
+      and /api/preload is appended to an operator api.allow_paths list that lacks it.
+      Each change of an operator value logs a warning naming the key, never the value.
++  6b. RTSP policy (W-16, D7/D8; runs before 7). auth: a valid operator rtsp username +
++     password pair is kept, anything else is replaced by username frigate and the quoted
++     placeholder "${GO2RTC_RTSP_PASSWORD}" (go2rtc resolves it from $CREDENTIALS_DIRECTORY).
++     loopback: listen forced to 127.0.0.1:8554. open: valid operator pair kept, invalid dropped.
++     After the write, rtsp-credentials.source (snap|operator|none) and rtsp-listen.scope
++     (loopback|off|lan) go to the marker dir, one word each.
+ 
+ Output is written under umask 077 (operator stream URLs may carry credentials) and its
+ contents are NEVER printed (config.yml embeds a camera secret on operator hosts).
+@@ -74,6 +82,7 @@ DIVERGENCES from create_config.py (deliberate, documented):
+     trips.
+ """
+ 
++import ipaddress
+ import os
+ import re
+ import stat
+@@ -99,6 +108,146 @@ STARTTIMEOUT_S = 30
+ 
+ CAMERA_FILE_RE = re.compile(r"[a-z0-9_]{1,32}\.conf")
+ 
++# W-16 (D7, D8; plan PD1): must equal spike/bin/lib-rtsp.sh (a test compares the text).
++DEFAULT_RTSP_ACCESS = "auth"
++RTSP_ACCESS_MODES = ("auth", "loopback", "open")
++SNAP_RTSP_USERNAME = "frigate"
++SNAP_RTSP_PASSWORD_NAME = "GO2RTC_RTSP_PASSWORD"
++SNAP_RTSP_PASSWORD_REF = "${GO2RTC_RTSP_PASSWORD}"
++FORCED_RTSP_LOOPBACK_LISTEN = "127.0.0.1:8554"
++DEFAULT_RTSP_LISTEN = ":8554"
++FRIGATE_PLACEHOLDER_RE = re.compile(r"\{FRIGATE_[A-Za-z0-9_]+\}")
++EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")
++REF_RE = re.compile(r"\$\{[^}]+\}")
++
++
++class QuotedStr(str):
++    """A str the dumper always emits double-quoted (the ${...} placeholder)."""
++
++
++class _Dumper(yaml.SafeDumper):
++    pass
++
++
++_Dumper.add_representer(
++    QuotedStr, lambda d, v: d.represent_scalar("tag:yaml.org,2002:str", str(v), style='"'))
++
++
++def parse_args(argv):
++    """(positional, mode, marker_dir) or None on a usage error."""
++    pos, mode, marker = [], None, None
++    for a in argv:
++        if a.startswith("--rtsp-access="):
++            if mode is not None:
++                return None
++            mode = a[len("--rtsp-access="):]
++            if mode not in RTSP_ACCESS_MODES:
++                return None
++        elif a.startswith("--marker-dir="):
++            if marker is not None:
++                return None
++            marker = a[len("--marker-dir="):]
++        elif a.startswith("--"):
++            return None
++        else:
++            pos.append(a)
++    if len(pos) not in (4, 5):
++        return None
++    return pos, (mode or DEFAULT_RTSP_ACCESS), marker
++
++
++def _invalid(value):
++    if not isinstance(value, str):
++        return True
++    if value.strip() == "":
++        return True
++    if FRIGATE_PLACEHOLDER_RE.fullmatch(value):
++        return True
++    if value == SNAP_RTSP_PASSWORD_REF:
++        return True
++    if EMPTY_DEFAULT_REF_RE.fullmatch(value):
++        return True
++    return False
++
++
++def cred_problems(username, password):
++    """Offending keys; [] when valid or when both are unset (D7, SF3, nit 5)."""
++    if username is None and password is None:
++        return []
++    problems = []
++    for key, value in (("rtsp.username", username), ("rtsp.password", password)):
++        if value is None or _invalid(value):
++            problems.append(key)
++    return problems
++
++
++def ref_keys(username, password):
++    return [k for k, v in (("rtsp.username", username), ("rtsp.password", password))
++            if isinstance(v, str) and not _invalid(v) and REF_RE.search(v)]
++
++
++def listen_scope(listen):
++    if not isinstance(listen, str):
++        return "lan"
++    if listen == "":
++        return "off"
++    host = listen.rsplit(":", 1)[0].strip("[]")
++    if host == "localhost":
++        return "loopback"
++    try:
++        if ipaddress.ip_address(host).is_loopback:
++            return "loopback"
++    except ValueError:
++        pass
++    return "lan"
++
++
++def apply_rtsp_policy(cfg, operator_rtsp, mode):
++    """D7/D8/PD7 on cfg["rtsp"]; returns the source word. Never logs a value."""
++    rtsp = cfg.get("rtsp")
++    if not isinstance(rtsp, dict) or rtsp.get("listen") is None:
++        log("WARNING operator go2rtc.rtsp is not a mapping, or has no listen; using listen "
++            + DEFAULT_RTSP_LISTEN)
++        rtsp = dict(rtsp) if isinstance(rtsp, dict) else {}
++        rtsp["listen"] = DEFAULT_RTSP_LISTEN
++    cfg["rtsp"] = rtsp
++    if mode == "loopback":
++        op_listen = operator_rtsp.get("listen") if isinstance(operator_rtsp, dict) else None
++        if op_listen is not None and op_listen != FORCED_RTSP_LOOPBACK_LISTEN:
++            log("WARNING operator go2rtc.rtsp.listen override ignored; forcing loopback "
++                + FORCED_RTSP_LOOPBACK_LISTEN + " (rtsp.access=loopback)")
++        rtsp["listen"] = FORCED_RTSP_LOOPBACK_LISTEN
++        return "none"
++    username, password = rtsp.get("username"), rtsp.get("password")
++    problems = cred_problems(username, password)
++    has_op = not (username is None and password is None)
++    if not problems and has_op:
++        log("operator rtsp credentials in use")
++        refs = ref_keys(username, password)
++        if refs:
++            log("WARNING operator go2rtc.rtsp %s is a ${...} reference; go2rtc serves it "
++                "literally if it does not resolve" % ", ".join(refs))
++        return "operator"
++    if mode == "open":
++        if problems:
++            log("WARNING operator go2rtc.rtsp credentials invalid (%s); removed "
++                "(rtsp.access=open: LAN RTSP is anonymous)" % ", ".join(problems))
++            for key in ("username", "password"): rtsp.pop(key, None)  # D7 open: drop invalid
++        return "none"
++    if problems:
++        log("WARNING operator go2rtc.rtsp credentials invalid (%s); using the snap credential"
++            % ", ".join(problems))
++    rtsp["username"] = SNAP_RTSP_USERNAME
++    rtsp["password"] = QuotedStr(SNAP_RTSP_PASSWORD_REF)
++    return "snap"
++
++
++def write_marker(path, word):
++    tmp = path + ".tmp"
++    with open(tmp, "w") as f:
++        f.write(word + "\n")
++    os.replace(tmp, path)
++
+ 
+ def resolve_ffmpeg_path(path: str, binary: str, snap: str) -> str:
+     """Resolve Frigate's top-level `ffmpeg.path` (alias or absolute dir) to a binary path.
+@@ -162,13 +311,16 @@ def list_camera_names(cameras_dir: str) -> list:
+ 
+ 
+ def main() -> int:
+-    if len(sys.argv) not in (5, 6):
++    parsed = parse_args(sys.argv[1:])
++    if parsed is None:
+         log("ERROR usage: go2rtc-config-gen.py <baseline.in> <config.yml> <SNAP> <output.yaml> "
+-            "[<ezviz cameras dir>]")
++            "[<ezviz cameras dir>] [--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]")
+         return 2
+-
+-    baseline_path, config_path, snap, output_path = sys.argv[1:5]
+-    cameras_dir = sys.argv[5] if len(sys.argv) == 6 else None
++    pos, mode, marker_dir = parsed
++    baseline_path, config_path, snap, output_path = pos[:4]
++    cameras_dir = pos[4] if len(pos) == 5 else None
++    if marker_dir is None:
++        marker_dir = os.path.dirname(output_path)
+ 
+     # --- 1. baseline (template) --------------------------------------------------------
+     # Missing baseline is an INTERNAL error (packaging bug) -> non-zero so go2rtc-run trips.
+@@ -293,6 +445,12 @@ def main() -> int:
+             cfg["streams"] = streams
+             cfg["preload"] = preload
+ 
++    # --- 6b. RTSP policy (W-16, D7/D8). It runs BEFORE step 7 on purpose: the serve-ezviz 9m
++    # mutation cuts step 7 up to the write, and the policy must survive that cut. ------------
++    source = apply_rtsp_policy(cfg, operator_g2r.get("rtsp"), mode)
++    rtsp = cfg["rtsp"]
++    scope = listen_scope(rtsp.get("listen"))
++
+     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
+     api = cfg["api"]
+     if api.get("local_auth") not in (None, False):
+@@ -316,11 +474,17 @@ def main() -> int:
+         # truncated config on the next read.
+         tmp = output_path + ".tmp"
+         with open(tmp, "w") as f:
+-            yaml.safe_dump(cfg, f, default_flow_style=False, sort_keys=True)
++            yaml.dump(cfg, f, Dumper=_Dumper, default_flow_style=False, sort_keys=True)
+         os.replace(tmp, output_path)
+     except OSError as e:
+         log("ERROR cannot write %s: %s" % (output_path, e.__class__.__name__))
+         return 1
++    try:
++        write_marker(os.path.join(marker_dir, "rtsp-credentials.source"), source)
++        write_marker(os.path.join(marker_dir, "rtsp-listen.scope"), scope)
++    except OSError as e:
++        log("ERROR cannot write rtsp markers: %s" % e.__class__.__name__)
++        return 1
+ 
+     log("wrote %s (%d stream(s), api loopback-sealed)"
+         % (output_path, len(cfg.get("streams") or {})))
+```
 
 - [ ] **Step 4: Run, see them pass**
 
@@ -467,64 +713,153 @@ git commit -m "feat(go2rtc): RTSP login policy in the config generator — snap 
 - Consumes: `lib-wait.sh` `cfg_get`; `lib-rtsp.sh` (Task 1); generator options (Task 1).
 - Produces: `$SNAP_COMMON/credentials/` (0700, **every mode**, PD3), `GO2RTC_RTSP_PASSWORD` (0600, `auth` only), `$SNAP_DATA/rtsp-access.applied` (one word), `CREDENTIALS_DIRECTORY` in go2rtc's environment, the D3 and D6 lines.
 
-- [ ] **Step 1: Write the failing tests.** In `tests/go2rtc-run.test.sh`:
-  - the stub tree carries the two libraries: `cp spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$S/bin/"`;
-  - the python3.11 stub answers the password call (and logs it) and models the generator's markers:
+- [ ] **Step 1: Write the failing tests.** Apply this change to `tests/go2rtc-run.test.sh` (`git apply`). It adds the libraries and a `snapctl` stub to the stub tree, makes the python3.11 stub answer the password call and write the markers, moves the argv checks to the options-first shape (U18), and adds the cases a1–a8 (bootstrap, restart, scope/source notice, hand-written CRLF file, empty/whitespace file, a directory in the way, a failing password call) and m1–m4 (loopback, open, a bad value, unset). R9 is killed by a7's "nothing moved into it" and "no pw call" checks.
 
-```sh
-#!/bin/sh
-# -I -c: go2rtc-run's password call; log it, print a fixed 32-char token without a newline.
-if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
-  echo pw >> "$SNAP_DATA/pw.calls"; [ -n "${STUB_PW_FAIL:-}" ] && exit 1
-  printf '%s' QZSTUBTOKEN0123456789abcdefghijk; exit 0
-fi
-printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
-for a in "$@"; do case "$a" in --marker-dir=*) md=${a#--marker-dir=} ;; esac; done
-if [ -n "${md:-}" ]; then echo "${STUB_SCOPE:-lan}" > "$md/rtsp-listen.scope"; echo "${STUB_SOURCE:-snap}" > "$md/rtsp-credentials.source"; fi
-exit 0
+```diff
+diff --git a/tests/go2rtc-run.test.sh b/tests/go2rtc-run.test.sh
+index 9593567..ad840d7 100644
+--- a/tests/go2rtc-run.test.sh
++++ b/tests/go2rtc-run.test.sh
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env bash
+ # bin/go2rtc-run against a stub $SNAP tree (no real snap, no real go2rtc): the generator gets the
+ # cameras dir as its 5th argument, ezviz-rearm starts before go2rtc, its output lands in the go2rtc
+-# log, and go2rtc is exec'd (same PID as the script). W-23 T14 (D19).
++# log, and go2rtc is exec'd (same PID as the script). W-23 T14 (D19). W-16 T2: credential bootstrap.
+ # Run: bash tests/go2rtc-run.test.sh   (exit 0 = all checks ok)
+ set -uo pipefail
+ cd "$(dirname "$0")/.." || exit 1
+@@ -10,11 +10,25 @@ fail=0; T=$(mktemp -d)
+ trap 'rm -rf "$T"' EXIT
+ check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 [want $2 got $3]"; fail=1; fi; }
+ 
+-S=$T/snap; D=$T/data
+-mkdir -p "$S/usr/bin" "$S/bin" "$S/config" "$S/usr/local/go2rtc/bin" "$D/config"
++S=$T/snap; D=$T/data; C=$T/common
++mkdir -p "$S/usr/bin" "$S/bin" "$S/config" "$S/usr/local/go2rtc/bin" "$D/config" "$C" "$T/path"
++cp spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$S/bin/"
+ cat > "$S/usr/bin/python3.11" <<'STUB'
+ #!/bin/sh
++# -I -c: go2rtc-run's password call; log it, print a fixed 32-char token without a newline.
++if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
++  echo pw >> "$SNAP_DATA/pw.calls"; [ -n "${STUB_PW_FAIL:-}" ] && exit 1
++  printf '%s' QZSTUBTOKEN0123456789abcdefghijk; exit 0
++fi
+ printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
++for a in "$@"; do case "$a" in --marker-dir=*) md=${a#--marker-dir=} ;; esac; done
++if [ -n "${md:-}" ]; then echo "${STUB_SCOPE:-lan}" > "$md/rtsp-listen.scope"; echo "${STUB_SOURCE:-snap}" > "$md/rtsp-credentials.source"; fi
++exit 0
++STUB
++cat > "$T/path/snapctl" <<'STUB'
++#!/bin/sh
++[ "$*" = "get rtsp.access" ] && [ -n "${STUB_ACCESS:-}" ] && printf '%s\n' "$STUB_ACCESS"
++exit 0
+ STUB
+ cat > "$S/bin/ezviz-rearm" <<'STUB'
+ #!/bin/sh
+@@ -24,23 +38,91 @@ STUB
+ cat > "$S/usr/local/go2rtc/bin/go2rtc" <<'STUB'
+ #!/bin/sh
+ echo "$$" > "$SNAP_DATA/go2rtc.pid"
++printf '%s' "${CREDENTIALS_DIRECTORY:-unset}" > "$SNAP_DATA/g2r.credsdir"
+ # rearm is a background child: give it up to 2 s to have run (never, if it is started after this exec)
+ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$SNAP_DATA/rearm.marker" ] && break; sleep 0.1; done
+ if [ -f "$SNAP_DATA/rearm.marker" ]; then echo yes > "$SNAP_DATA/rearm-before-go2rtc"; fi
+ echo "GO2RTC-LINE"
+ STUB
+-chmod +x "$S/usr/bin/python3.11" "$S/bin/ezviz-rearm" "$S/usr/local/go2rtc/bin/go2rtc"
++chmod +x "$S/usr/bin/python3.11" "$S/bin/ezviz-rearm" "$S/usr/local/go2rtc/bin/go2rtc" "$T/path/snapctl"
+ : > "$S/bin/go2rtc-config-gen.py"
+ 
+-SNAP=$S SNAP_DATA=$D bash -c 'echo "$$" > "$SNAP_DATA/script.pid"; exec "$0"' "$RUN" > "$T/out" 2>&1
++PATH="$T/path:$PATH" SNAP=$S SNAP_DATA=$D SNAP_COMMON=$C bash -c 'echo "$$" > "$SNAP_DATA/script.pid"; exec "$0"' "$RUN" > "$T/out" 2>&1
+ check "go2rtc-run exits 0" 0 $?
+ sleep 0.5  # the tee processes drain asynchronously
+ 
+-check "generator got script + 5 args" 6 "$(sed -n 1p "$D/gen.argv")"
+-check "generator 5th arg is the cameras dir" "$D/ezviz/cameras" "$(sed -n 7p "$D/gen.argv")"
+-check "generator 4th arg unchanged" "$D/go2rtc.yaml" "$(sed -n 6p "$D/gen.argv")"
++check "generator got script + 2 options + 5 args" 8 "$(sed -n 1p "$D/gen.argv")"
++check "generator option 1" "--rtsp-access=auth" "$(sed -n 3p "$D/gen.argv")"
++check "generator option 2" "--marker-dir=$D" "$(sed -n 4p "$D/gen.argv")"
++check "generator 5th arg is the cameras dir" "$D/ezviz/cameras" "$(sed -n 9p "$D/gen.argv")"
++check "generator 4th arg unchanged" "$D/go2rtc.yaml" "$(sed -n 8p "$D/gen.argv")"
+ check "ezviz-rearm started before go2rtc exec" yes "$(cat "$D/rearm-before-go2rtc" 2>/dev/null || echo no)"
+ check "rearm output in go2rtc-logs/current" 1 "$(grep -c '^REARM-LINE$' "$D/go2rtc-logs/current")"
+ check "go2rtc output in go2rtc-logs/current" 1 "$(grep -c '^GO2RTC-LINE$' "$D/go2rtc-logs/current")"
+ check "go2rtc is exec'd (same PID as the script)" "$(cat "$D/script.pid")" "$(cat "$D/go2rtc.pid")"
++
++# runcase NAME [VAR=value...]: one run with fresh $SNAP_DATA/$SNAP_COMMON under $T/NAME, unless KEEP=<name> reuses
++# that case's dirs. PRE (eval'd) seeds state; $D and $C are set for it. rc in $T/NAME.rc, output in $T/NAME.out.
++runcase() {
++  local n=$1; shift; local base=$T/${KEEP:-$n}; D=$base/data; C=$base/common
++  mkdir -p "$D/config" "$C"; rm -f "$D/go2rtc.pid" "$D/gen.argv" "$D/rtsp-access.applied" "$D/pw.calls"
++  [ -n "${PRE:-}" ] && eval "$PRE"
++  env PATH="$T/path:$PATH" SNAP="$S" SNAP_DATA="$D" SNAP_COMMON="$C" "$@" bash "$RUN" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"
++  sleep 0.3
++}
++PWF() { printf '%s' "$C/credentials/GO2RTC_RTSP_PASSWORD"; }
++D3='^go2rtc-run: RTSP login now required for LAN clients; see .sudo frigate.rtsp-credentials.$'
++D6='^go2rtc-run: ERROR rtsp credentials unavailable; refusing to start$'
++RC() { cat "$T/$1.rc"; }
++NPW() { if [ -f "$D/pw.calls" ]; then wc -l < "$D/pw.calls"; else echo 0; fi; }
++EX() { [ -e "$1" ] && echo yes || echo no; }
++
++runcase a1
++check "a1: rc 0" 0 "$(RC a1)"
++check "a1: cred dir 700" 700 "$(stat -c %a "$C/credentials")"
++check "a1: password file 600" 600 "$(stat -c %a "$(PWF)")"
++check "a1: 32 bytes" 32 "$(wc -c < "$(PWF)")"
++check "a1: content = stub token" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"
++check "a1: D3 once" 1 "$(grep -c "$D3" "$T/a1.out")"
++check "a1: applied auth" auth "$(cat "$D/rtsp-access.applied")"
++check "a1: CREDENTIALS_DIRECTORY" "$C/credentials" "$(cat "$D/g2r.credsdir")"
++check "a1: secret not in output" 0 "$(grep -F -c -f "$(PWF)" "$T/a1.out")"
++PRE='cp "$(PWF)" "$T/a1.pw"' KEEP=a1 runcase a2
++check "a2: password unchanged" same "$(cmp -s "$(PWF)" "$T/a1.pw" && echo same || echo changed)"
++check "a2: D3 count 0" 0 "$(grep -c "$D3" "$T/a2.out")"
++check "a2: no pw call" 0 "$(NPW)"
++runcase a3 STUB_SCOPE=loopback
++check "a3: file created" yes "$(EX "$(PWF)")"; check "a3: D3 count 0" 0 "$(grep -c "$D3" "$T/a3.out")"
++runcase a4 STUB_SOURCE=operator
++check "a4: D3 count 0" 0 "$(grep -c "$D3" "$T/a4.out")"
++for v in 'QZHAND\n' 'QZHAND\r\n'; do
++  PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"; cp \"\$(PWF)\" \"\$T/a5.want\"" runcase a5
++  check "a5 ($v): content unchanged" same "$(cmp -s "$(PWF)" "$T/a5.want" && echo same || echo changed)"
++  check "a5 ($v): no pw call" 0 "$(NPW)"; check "a5 ($v): D3 count 0" 0 "$(grep -c "$D3" "$T/a5.out")"
++done
++for v in '' '  \n'; do
++  PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"" runcase a6
++  check "a6 ('$v'): regenerated" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"; check "a6 ('$v'): rc 0" 0 "$(RC a6)"
++done
++PRE='mkdir -p "$(PWF)"' runcase a7
++check "a7: rc 1" 1 "$(RC a7)"; check "a7: D6" 1 "$(grep -c "$D6" "$T/a7.out")"
++check "a7: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a7: no applied (N6)" no "$(EX "$D/rtsp-access.applied")"
++check "a7: still a directory" yes "$([ -d "$(PWF)" ] && echo yes || echo no)"
++check "a7: nothing moved into it" 0 "$(ls -A "$(PWF)" | wc -l)"; check "a7: no pw call" 0 "$(NPW)"
++runcase a8 STUB_PW_FAIL=1
++check "a8: rc 1" 1 "$(RC a8)"; check "a8: D6" 1 "$(grep -c "$D6" "$T/a8.out")"
++check "a8: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a8: no tmp" no "$(EX "$(PWF).tmp")"
++runcase m1 STUB_ACCESS=loopback
++check "m1: rc 0" 0 "$(RC m1)"; check "m1: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
++check "m1: no password file" no "$(EX "$(PWF)")"; check "m1: applied" loopback "$(cat "$D/rtsp-access.applied")"
++check "m1: gen option" "--rtsp-access=loopback" "$(sed -n 3p "$D/gen.argv")"
++runcase m2 STUB_ACCESS=open
++check "m2: rc 0" 0 "$(RC m2)"; check "m2: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
++check "m2: no password file" no "$(EX "$(PWF)")"; check "m2: applied" open "$(cat "$D/rtsp-access.applied")"
++check "m2: gen option" "--rtsp-access=open" "$(sed -n 3p "$D/gen.argv")"
++runcase m3 STUB_ACCESS=bogus
++check "m3: rc 1" 1 "$(RC m3)"; check "m3: message" 1 "$(grep -cF 'go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start' "$T/m3.out")"
++check "m3: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "m3: no gen.argv" no "$(EX "$D/gen.argv")"
++runcase m4
++check "m4: gen option auth" "--rtsp-access=auth" "$(sed -n 3p "$D/gen.argv")"
+ exit "$fail"
 ```
-
-  - a stub `snapctl` in `$T/path`: `get rtsp.access` prints `$STUB_ACCESS` when it is set, else nothing; exit 0;
-  - the go2rtc stub also runs `printf '%s' "${CREDENTIALS_DIRECTORY:-unset}" > "$SNAP_DATA/g2r.credsdir"`;
-  - every run gets `SNAP_COMMON=$C` and `PATH=$T/path:$PATH`;
-  - the existing argv checks become (options first, U18): `"generator got script + 2 options + 5 args" 8` (line 1), `"generator option 1" "--rtsp-access=auth"` (line 3), `"generator option 2" "--marker-dir=$D"` (line 4), `"generator 4th arg unchanged" "$D/go2rtc.yaml"` (line 8), `"generator 5th arg is the cameras dir" "$D/ezviz/cameras"` (line 9). The rearm, tee and exec checks are unchanged.
-
-  Then a helper and the cases:
-
-```bash
-# runcase NAME [VAR=value...]: one run with fresh $SNAP_DATA/$SNAP_COMMON under $T/NAME, unless KEEP=<name> reuses
-# that case's dirs. PRE (eval'd) seeds state; $D and $C are set for it. rc in $T/NAME.rc, output in $T/NAME.out.
-runcase() {
-  local n=$1; shift; local base=$T/${KEEP:-$n}; D=$base/data; C=$base/common
-  mkdir -p "$D/config" "$C"; rm -f "$D/go2rtc.pid" "$D/gen.argv" "$D/rtsp-access.applied" "$D/pw.calls"
-  [ -n "${PRE:-}" ] && eval "$PRE"
-  env PATH="$T/path:$PATH" SNAP="$S" SNAP_DATA="$D" SNAP_COMMON="$C" "$@" bash "$RUN" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"
-  sleep 0.3
-}
-PWF() { printf '%s' "$C/credentials/GO2RTC_RTSP_PASSWORD"; }
-D3='^go2rtc-run: RTSP login now required for LAN clients; see .sudo frigate.rtsp-credentials.$'
-D6='^go2rtc-run: ERROR rtsp credentials unavailable; refusing to start$'
-```
-
-| Case | Setup | Expected (each a `check`) |
-|---|---|---|
-| `a1` fresh auth | — | rc 0; `stat -c %a "$C/credentials"` = `700`; `stat -c %a "$(PWF)"` = `600`; `wc -c < "$(PWF)"` = `32`; content = the stub token; `grep -c "$D3"` = 1; `rtsp-access.applied` = `auth`; `g2r.credsdir` = `$C/credentials`; `grep -F -c -f "$(PWF)" "$T/a1.out"` = 0 |
-| `a2` restart | `KEEP=a1`, `PRE='cp "$(PWF)" "$T/a1.pw"'` | `cmp` with `$T/a1.pw` succeeds; D3 count 0; no `pw.calls` |
-| `a3` loopback scope | `STUB_SCOPE=loopback` | file created; D3 count 0 |
-| `a4` operator source | `STUB_SOURCE=operator` | D3 count 0 |
-| `a5` hand-written file | `PRE='mkdir -p "$C/credentials"; printf "QZHAND\n" > "$(PWF)"'`, then the same with `"QZHAND\r\n"` | content unchanged (Review Focus 2); no `pw.calls`; D3 count 0 |
-| `a6` empty / whitespace | `PRE` writes an empty file, then one holding `"  \n"` | content = the stub token; rc 0 |
-| `a7` directory in place | `PRE='mkdir -p "$(PWF)"'` | rc 1; `grep -c "$D6"` = 1; no `go2rtc.pid`; no `rtsp-access.applied` (N6); still a directory; `ls -A "$(PWF)" \| wc -l` = 0 (nothing moved into it); no `pw.calls` |
-| `a8` password call fails | `STUB_PW_FAIL=1` | rc 1; D6 count 1; no `go2rtc.pid`; no `$(PWF).tmp` |
-| `m1` loopback mode | `STUB_ACCESS=loopback` | rc 0; `stat -c %a "$C/credentials"` = `700` (**SF4**); no password file; applied = `loopback`; `gen.argv` line 3 = `--rtsp-access=loopback` |
-| `m2` open mode | `STUB_ACCESS=open` | as m1 with `open` |
-| `m3` bad value | `STUB_ACCESS=bogus` | rc 1; output has `go2rtc-run: ERROR rtsp.access is not auth\|loopback\|open; refusing to start`; no `go2rtc.pid`; no `gen.argv` |
-| `m4` unset | — | `gen.argv` line 3 = `--rtsp-access=auth` |
 
 - [ ] **Step 2: Run, see it fail**
 
 Run: `bash tests/go2rtc-run.test.sh`
-Expected: exit 1; `FAIL - generator got script + 2 options + 5 args [want 8 got 6]` and FAIL lines in every new case.
+Expected: exit 1, 34 FAIL lines, among them `FAIL - generator got script + 2 options + 5 args [want 8 got 6]`.
 
 - [ ] **Step 3: Implement.** Replace `go2rtc-run:15-22` with the block below (the header comment gains one paragraph on the credential model, D4–D6), and add `lib-wait.sh lib-rtsp.sh` to `tests/ezviz/serve-ezviz.test.sh:181`'s `cp` line:
 
@@ -571,7 +906,12 @@ Confinement: the block uses only `mkdir chmod mv rm grep`, bash builtins and the
 - [ ] **Step 4: Run, see it pass**
 
 Run: `bash tests/go2rtc-run.test.sh`
-Expected: every line `ok`, exit 0. Then, on the laptop where the evidence snap exists: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/serve-ezviz.test.sh` → exit 0 (it SKIPs where the evidence snap is absent; record which).
+Expected: 61 lines `ok`, exit 0.
+
+- [ ] **Step 4b: serve-ezviz on the laptop (I1).** CI SKIPs this suite (no evidence snap there), so it is run here, on the laptop, where `~/.cache/frigate-m7c-evidence/amd64/frigate_0.18.2_amd64.snap` exists:
+
+Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash <repo>/.worktrees/w16-build/tests/ezviz/serve-ezviz.test.sh`
+Expected: `serve-ezviz.test: 53 ok, 0 FAIL`, including `ok   - 9m: … [api_refused=1 armed=0 attempts=0]`. A SKIP here is a stop (report it): the suite exists to catch exactly I1. A 9m FAIL with `go2rtc-logs/current: No such file` means the RTSP policy has moved after step 7.
 
 - [ ] **Step 5: Mutants.** Append to `tests/w16.mutate.sh` (and add `go2rtc-run` to the baseline loop):
 
@@ -971,7 +1311,7 @@ git commit -m "feat(snap): rtsp.access option — validate, restart go2rtc only 
 
 **Interfaces:**
 - Consumes: `lib-rtsp.sh`; markers (Tasks 1, 2); the password file.
-- Produces: the D10 output below (F4, nit 6). `W16_EUID` is a test seam only (overrides `$EUID`); the README does not mention it.
+- Produces: the D10 output below (F4, nit 6). No test seam in shipped code (M3, W-23's C15 rule): the root check is `id -u`, and the test puts a stub `id` first on PATH.
 
 | State | stdout | stderr | rc |
 |---|---|---|---|
@@ -995,13 +1335,14 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fail=0; T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
 check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 [want $2 got $3]"; fail=1; fi; }
-mkdir -p "$T/snap/bin"; cp spike/bin/lib-rtsp.sh "$T/snap/bin/"
-# rc NAME SCOPE SOURCE PW [EUID]: markers ("-" = no file), password file content ("-" = none, "DIR" = a directory)
+mkdir -p "$T/snap/bin" "$T/idbin"; cp spike/bin/lib-rtsp.sh "$T/snap/bin/"
+printf '#!/bin/sh\n[ "$1" = -u ] && { echo "${STUB_UID:-0}"; exit 0; }\nexec /usr/bin/id "$@"\n' > "$T/idbin/id"; chmod +x "$T/idbin/id"
+# case_ NAME SCOPE SOURCE PW [UID]: markers ("-" = no file), password file content ("-" = none, "DIR" = a directory)
 case_() {
   local n=$1 d=$T/$1; mkdir -p "$d/data" "$d/common/credentials"
   [ "$2" = - ] || echo "$2" > "$d/data/rtsp-listen.scope"; [ "$3" = - ] || echo "$3" > "$d/data/rtsp-credentials.source"
   case "$4" in -) ;; DIR) mkdir "$d/common/credentials/GO2RTC_RTSP_PASSWORD" ;; *) printf '%b' "$4" > "$d/common/credentials/GO2RTC_RTSP_PASSWORD" ;; esac
-  SNAP=$T/snap SNAP_DATA=$d/data SNAP_COMMON=$d/common W16_EUID=${5:-0} bash spike/bin/rtsp-credentials > "$d/out" 2> "$d/err"; echo $? > "$d/rc"
+  PATH="$T/idbin:$PATH" SNAP=$T/snap SNAP_DATA=$d/data SNAP_COMMON=$d/common STUB_UID=${5:-0} bash spike/bin/rtsp-credentials > "$d/out" 2> "$d/err"; echo $? > "$d/rc"
 }
 O() { cat "$T/$1/out"; }; E() { cat "$T/$1/err"; }; RC() { cat "$T/$1/rc"; }
 case_ nonroot lan snap 'QZPW' 1000
@@ -1042,10 +1383,10 @@ exit "$fail"
 #!/bin/bash
 # W-16 D10: print go2rtc's RTSP login, or why none is needed. Root only (the files are root 0600).
 # It reads the markers go2rtc-run and the generator wrote at go2rtc's last start, not `snapctl get`: they say what go2rtc
-# is actually running with. W16_EUID is a test seam (tests/rtsp-credentials.test.sh).
+# is actually running with.
 set -u
 . "$SNAP/bin/lib-rtsp.sh"
-[ "${W16_EUID:-$EUID}" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 SCOPE_F=$SNAP_DATA/rtsp-listen.scope; SRC_F=$SNAP_DATA/rtsp-credentials.source
 if [ ! -e "$SCOPE_F" ] || [ ! -e "$SRC_F" ]; then echo "go2rtc has not started on this revision" >&2; exit 1; fi
 SCOPE=""; SOURCE=""; read -r SCOPE < "$SCOPE_F"; read -r SOURCE < "$SRC_F"
@@ -1085,7 +1426,7 @@ and the app entry:
 ```bash
 C=spike/bin/rtsp-credentials
 mutate "C1 loopback scope not recognised" $C 's/  loopback\) echo "RTSP is bound/  loopbackX) echo "RTSP is bound/' rtsp-credentials
-mutate "C2 non-root allowed"            $C 's/\[ "\$\{W16_EUID:-\$EUID\}" -eq 0 \] \|\|/true ||/' rtsp-credentials
+mutate "C2 non-root allowed"            $C 's/\[ "\$\(id -u\)" -eq 0 \] \|\|/true ||/' rtsp-credentials
 mutate "C3 missing markers exit 0"      $C 's/go2rtc has not started on this revision" >&2; exit 1/go2rtc has not started on this revision" >&2; exit 0/' rtsp-credentials
 mutate "C4 CR kept"                     $C 's/PW=\$\{PW%\$\x27\\r\x27\}/:/' rtsp-credentials
 ```
@@ -1111,7 +1452,7 @@ git commit -m "feat(snap): frigate.rtsp-credentials — print the RTSP login or 
 - Consumes: `tests/lib-rtsp-probe.sh` (`rtsp_req`, `rtsp_lan_addr`); the caller sources both.
 - Produces:
   - `rtsp_v12_verdict APPLIED SCOPE SOURCE CRED_DIR HAS_APP PROBE` → one line `KIND<TAB>message`, rc 0. Marker args are the word or `-` (missing); `CRED_DIR`/`HAS_APP` are `1`/`0`; `PROBE` is `rtsp_req`'s answer. `KIND` ∈ `PASS FAIL SKIP OPEN`.
-  - `rtsp_v12_gather` → reads the host (read-only: three marker files, one directory test, one file test, one probe) and prints `rtsp_v12_verdict`'s line. Roots and port are overridable for tests: `W16_ROOT` (prefix for `/var/snap` and `/snap`, default empty) and `W16_RTSP_PORT` (default 8554). Needs root to read the 0600 markers. Used by Task 7 (smoke), Task 8 (refresh script) and S5 (the hub, through `ssh-exec.sh`; bash only: `bash timeout ip sed head`).
+  - `rtsp_v12_gather` → reads the host (read-only: three marker files, one directory test, one file test, one probe) and prints `rtsp_v12_verdict`'s line. Without a non-loopback IPv4 address it does not probe and passes `PROBE=noaddr` (M1): a pre-W-16 host stays `SKIP`. Roots and port are overridable for tests: `W16_ROOT` (prefix for `/var/snap` and `/snap`, default empty) and `W16_RTSP_PORT` (default 8554). Needs root to read the 0600 markers. Used by Task 7 (smoke), Task 8 (refresh script) and S5 (the hub, through `ssh-exec.sh`; bash only: `bash timeout ip sed head`).
 
 Rows, in order (A6's labels verbatim in rows 1–3; row 4 added by the plan review, finding 10):
 
@@ -1145,6 +1486,8 @@ check "1 never started"        'FAIL|rtsp V12: go2rtc never started (markers mis
 check "1 beats 2"              'FAIL|rtsp V12: go2rtc never started (markers missing on a revision that ships rtsp-credentials)' "$(v auth - snap 1 1 401)"
 check "2 revert"               'FAIL|rtsp V12: pre-W-16 after revert (markers missing, /var/snap/frigate/common/credentials present)' "$(v - - - 1 0 200)"
 check "3 PRE-W16"              'SKIP|rtsp V12: PRE-W16 (installed revision predates W-16); anonymous LAN DESCRIBE answered 200' "$(v - - - 0 0 200)"
+check "3 PRE-W16 without a LAN address (M1)" 'SKIP|rtsp V12: PRE-W16 (installed revision predates W-16); anonymous LAN DESCRIBE answered noaddr' "$(v - - - 0 0 noaddr)"
+check "7/8 lan snap without a LAN address -> FAIL" FAIL "$(v auth lan snap 1 1 noaddr | cut -d'|' -f1)"
 for m in "- lan snap" "auth - snap" "auth lan -"; do
   # shellcheck disable=SC2086  # word-split on purpose
   check "3 any single missing marker ($m)" SKIP "$(v $m 0 0 200 | cut -d'|' -f1)"
@@ -1177,6 +1520,9 @@ while True:
   check "gather: loopback + closed port -> PASS" 'PASS|rtsp V12: loopback (scope loopback, LAN connect refused)' "$(W16_ROOT=$R W16_RTSP_PORT=$CLOSED rtsp_v12_gather | tr '\t' '|')"
   rm -f "$R/var/snap/frigate/current/rtsp-listen.scope" "$R/snap/frigate/current/bin/rtsp-credentials"
   check "gather: missing marker, no app, cred dir -> revert FAIL" FAIL "$(W16_ROOT=$R W16_RTSP_PORT=$CLOSED rtsp_v12_gather | cut -f1)"
+  rmdir "$R/var/snap/frigate/common/credentials"; mkdir -p "$T/ipnone"
+  printf '#!/bin/sh\necho "1.1.1.1 dev lo src 127.0.0.1 uid 0"\n' > "$T/ipnone/ip"; chmod +x "$T/ipnone/ip"
+  check "gather: pre-W-16 host without a LAN address -> SKIP (M1)" SKIP "$(PATH="$T/ipnone:$PATH" W16_ROOT=$R W16_RTSP_PORT=$CLOSED rtsp_v12_gather | cut -f1)"
 else
   echo "SKIP - lib-rtsp-v12.test: gather cases need a non-loopback IPv4 address"
 fi
@@ -1215,11 +1561,16 @@ rtsp_v12_gather() {
   src=$(_w16_marker "$r/var/snap/frigate/current/rtsp-credentials.source")
   [ -d "$r/var/snap/frigate/common/credentials" ] && cred=1
   [ -e "$r/snap/frigate/current/bin/rtsp-credentials" ] && app=1
-  lan=$(rtsp_lan_addr) || { printf 'FAIL\trtsp V12: no non-loopback IPv4 address to probe from (a loopback probe cannot show a login)\n'; return 0; }
-  case "$s" in
-    loopback|off) p=$(rtsp_req OPTIONS "$lan" "$port" /) ;;
-    *)            p=$(rtsp_req DESCRIBE "$lan" "$port" /test) ;;
-  esac
+  # M1: no non-loopback IPv4 -> probe answer "noaddr"; rows 1-4 need no probe (a pre-W-16 host stays SKIP), and
+  # rows 6/8 FAIL on it (a loopback probe cannot show a login).
+  if lan=$(rtsp_lan_addr); then
+    case "$s" in
+      loopback|off) p=$(rtsp_req OPTIONS "$lan" "$port" /) ;;
+      *)            p=$(rtsp_req DESCRIBE "$lan" "$port" /test) ;;
+    esac
+  else
+    p=noaddr
+  fi
   rtsp_v12_verdict "$a" "$s" "$src" "$cred" "$app" "$p"
 }
 ```
@@ -1258,7 +1609,7 @@ git commit -m "test(smoke): V12 verdict and gather — SF4 pre-W-16 branches, st
 **Interfaces:**
 - Consumes: Tasks 3 and 6 (`rtsp_req`, `rtsp_token_file`, `rtsp_lan_addr`, `rtsp_v12_gather`, `rtsp_pw_usable` via `/snap/frigate/current/bin/lib-rtsp.sh`); `nginx_settle`; `m9_wait_api`; `check`/`pass_`/`fail_`.
 
-The gate's decision logic lives in the libraries mutated in Tasks 3 and 6 (`rtsp_req`, `rtsp_v12_verdict`, `rtsp_v12_gather`). This task is wiring: it has no hermetic test, because it needs an installed snap, and no mutants of its own. It is verified only by the Task 10 VM run, where every `w16:` line must appear with its expected result on the W-16 artifact; V12's wiring is also exercised by Task 8 on a real refresh and revert.
+The gate's decision logic lives in the libraries mutated in Tasks 3 and 6 (`rtsp_req`, `rtsp_v12_verdict`, `rtsp_v12_gather`). This task is wiring: it has no hermetic test, because it needs an installed snap, and no mutants of its own. It is verified only by the Task 10 VM run, where every `w16:` line must appear with its expected result on the W-16 artifact; V12's wiring is also exercised by Task 8 on a real refresh and revert. (Plan review M5, accepted: a stub-gather unit test of the 6-line `case` was offered as optional and is not added.)
 
 - [ ] **Step 1: V12 (both modes, read-only).** After `:1163`:
 
@@ -1484,7 +1835,7 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock bash -c '
   python3 -m unittest discover -s tests/arm64-vm -p "test_*.py"'
 ```
 
-Expected: exit 0. `go2rtc-auth.test.sh` prints no SKIP. Record the tail in `docs/w16-findings.md`.
+Expected: exit 0. `go2rtc-auth.test.sh` prints no SKIP. Record the tail and `shellcheck --version` in `docs/w16-findings.md`. CI runs shellcheck **0.11** (ubuntu-26.04); a clean run under an older local shellcheck is not CI evidence (plan review M6, accepted): S1, the CI run on the PR head, is.
 
 - [ ] **Step 2: Mutation run** → `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/w16.mutate.sh`. Expected: 41 `killed`, 0 `SURVIVED`, 0 `NOT APPLIED`, exit 0. Record the list, and the E-G6 run's E7 FAIL lines (V14's mutation proof).
 
@@ -1541,7 +1892,7 @@ The card has no acceptance steps, so a plan slot cannot re-tag any. The controll
 |---|---|---|
 | S1 | Agent: CI `lint-test` green on the PR head, including `go2rtc-auth.test.sh` with no SKIP | agent |
 | S2 | Agent: `tests/w16.mutate.sh` — every mutant killed (count and list in the report) | agent |
-| S3 | Agent: full gate in the gate VM on the W-16 artifact: `ALL PASS`, every `w16:` line PASS, 0 unexpected denials | agent |
+| S3 | Agent: full gate in the gate VM on the W-16 artifact: `ALL PASS`, every `w16:` line PASS, 0 unexpected denials; and `tests/ezviz/serve-ezviz.test.sh` on the laptop (CI SKIPs it): `53 ok, 0 FAIL` (plan review I1) | agent |
 | S4 | Agent: `tests/w16-refresh.sh` in the gate VM: exit 0, including the `PRE-W16` and `pre-W-16 after revert` V12 results; nvr-safe in the VM on the W-16 install: `PASS: rtsp V12: 401 (scope lan, source snap)` | agent |
 | S5 | Agent: on the hub, once it runs the W-16 revision and with the maintainer's go for the run: the bash-only V12 gather through `tests/hub/ssh-exec.sh` prints `PASS rtsp V12: loopback (scope loopback, LAN connect refused)`, and `tests/hub/ha-check.sh --stage after` passes (Task 11 Step 4) | agent |
 | S6 | Agent: on the hub, `sudo frigate.rtsp-credentials` prints `RTSP is bound to loopback; no LAN credential needed` | agent |
