@@ -15,7 +15,7 @@ suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
     *)     (cd "$1" && bash "tests/$2.test.sh") ;;
   esac
 }
-for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth configure-rtsp rtsp-credentials; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth configure-rtsp rtsp-credentials lib-rtsp-v12; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
 mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
   local name=$1 file=$2 sub=$3; shift 3
   local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
@@ -66,4 +66,12 @@ mutate "C1 loopback scope not recognised" $C 's/  loopback\) echo "RTSP is bound
 mutate "C2 non-root allowed"            $C 's/\[ "\$\(id -u\)" -eq 0 \] \|\|/true ||/' rtsp-credentials
 mutate "C3 missing markers exit 0"      $C 's/go2rtc has not started on this revision" >&2; exit 1/go2rtc has not started on this revision" >&2; exit 0/' rtsp-credentials
 mutate "C4 CR kept"                     $C 's/PW=\$\{PW%\$\x27\\r\x27\}/:/' rtsp-credentials
+V=tests/lib-rtsp-v12.sh
+mutate "V1 SF4: PRE-W16 is a hard FAIL"   $V 's/printf \x27SKIP\\trtsp V12: PRE-W16/printf \x27FAIL\\trtsp V12: PRE-W16/' lib-rtsp-v12
+mutate "V2 revert not caught"             $V 's/printf \x27FAIL\\trtsp V12: pre-W-16 after revert \(markers missing/printf \x27SKIP\\trtsp V12: pre-W-16 after revert (markers missing/' lib-rtsp-v12
+mutate "V3 never-started not caught"      $V 's/printf \x27FAIL\\trtsp V12: go2rtc never started/printf \x27SKIP\\trtsp V12: go2rtc never started/' lib-rtsp-v12
+mutate "V4 loopback scope accepts 401"    $V 's/loopback\/\*\/refused\/\*\|off\/\*\/refused\/\*\)/loopback\/*\/refused\/*|off\/*\/refused\/*|loopback\/*\/401\/*)/' lib-rtsp-v12
+mutate "V5 lan accepts 200"               $V 's/lan\/snap\/401\/\*\|lan\/operator\/401\/\*\)/lan\/snap\/401\/*|lan\/operator\/401\/*|lan\/snap\/200\/*)/' lib-rtsp-v12
+mutate "V6 any anonymous LAN is OPEN"     $V 's/lan\/none\/\*\/open\)/lan\/none\/*)/' lib-rtsp-v12
+mutate "V7 stale markers accepted"        $V 's/if \[ "\$app" = 0 \]; then printf/if false; then printf/' lib-rtsp-v12
 exit "$bad"
