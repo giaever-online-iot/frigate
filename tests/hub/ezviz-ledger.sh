@@ -6,6 +6,8 @@
 # each camera's bytes with the repo's own ezviz_source.ledger.parse (spike/ezviz; stdlib only) and decides
 # `latched` with policy.decide(records, now, latch_file=...), so the torn-line rule and the T-END latch row are the
 # helper's own code, never a second parser here.
+# ends=<class>:<n>,...: an end record that carries a string `why` counts as <ev>+<why> (output_end+stall:1,
+# session_end+no_video:1) next to the plain classes (W-27 D8); a non-string why counts as the plain class.
 # open=<P1|P2|P3|-> is the phase of a session with no end record yet (policy.phase_of_open_session); `latched`
 # already counts it as policy.decide will at the camera's next start (an open P2 adds one to the latch row).
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ezviz-ledger.sh [--since <epoch>]
@@ -71,7 +73,8 @@ for name in order:
     att = sorted(r["t"] for r in recs if r["ev"] == "attempt")
     mx = max((sum(1 for b in att if a <= b < a + 3600) for a in att), default=0)
     n = lambda ev, t0=float("-inf"): sum(1 for r in recs if r["ev"] == ev and r["t"] >= t0)
-    ends = collections.Counter(r["ev"] for r in recs if r["ev"] in C.END_EVENTS)
+    ends = collections.Counter(r["ev"] + ("+" + r["why"] if isinstance(r.get("why"), str) else "")
+                               for r in recs if r["ev"] in C.END_EVENTS)
     last = "none"
     if recs:
         ts = datetime.datetime.fromtimestamp(recs[-1]["t"], datetime.timezone.utc)

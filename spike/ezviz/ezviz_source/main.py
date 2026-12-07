@@ -26,6 +26,7 @@ class Helper:
         self.name, self.url = name, url
         self.phase, self.attempt_t, self.lp = "P0", None, None
         self.cam, self.sess, self.out = None, None, None
+        self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
 
     # --- records -----------------------------------------------------------------------------------------
     def _append(self, ev: str, *, dur=None) -> None:
@@ -62,11 +63,13 @@ class Helper:
             self.sess = camera.CameraSession(self.cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S,
                                              on_login_ok=self.on_login_ok)
             reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
+            last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
             with self.sess:
                 for body in self.sess.packets():
                     for nal, ts in reasm.push_ts(body):
                         for au, idr, au_ts in aus.push_ts(nal, ts):   # C16: is_idr; T21: the AU's RTP ts
                             self.out.write_au(au, idr, au_ts)
+                            last_au = time.monotonic()
                     if self.phase == "P2" and self.out.published_due():
                         self._published()
                     now = time.monotonic()
@@ -74,7 +77,13 @@ class Helper:
                         last_ka = now
                         if self.sess.keepalive_failed():     # a method; sampled before __exit__
                             raise _SessionEnd()
+                        if self.phase == "P3" and now - last_au >= C.NO_VIDEO_S:      # W-27 D3
+                            self.why = ("session_end", "no_video")
+                            raise _SessionEnd()
             raise _SessionEnd()                              # the packet iterator ended
+        except output.OutputStalled:                         # W-27 D2: before its base class FfmpegExited
+            self.why = ("output_end", "stall")
+            return "output_end", C.EXIT_TEMP                 # W-27 D2 stall
         except output.FfmpegExited:
             signals.wait_for_sigterm(C.FFMPEG_EXIT_GRACE_S)  # a SIGTERM in this second decides (H5b)
             return "output_end", C.EXIT_TEMP
@@ -94,6 +103,10 @@ class Helper:
         that lands while the library is still unwinding the login failure, before classify() returns, is
         classed as E4 net_fail by main(); that window is accepted (the next wrong-code login latches)."""
         return (ev, code) if ev == "auth_fail" else (SIG_EV[self.phase], C.EXIT_STOP)
+
+    def _why(self, ev: str):
+        """W-27 D5: the watchdog's why, only on the end it chose (a SIGTERM's stop carries none)."""
+        return self.why[1] if self.why is not None and self.why[0] == ev else None
 
     def _close(self) -> None:
         """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
@@ -115,14 +128,17 @@ class Helper:
                         signals.mark_ended()
                         t = time.time()
                         with ledger.Ledger(self.lp) as L:
-                            L.append({"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)})
+                            r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}
+                            if self._why(ev) is not None:
+                                r["why"] = self._why(ev)
+                            L.append(r)
                             if ev == "auth_fail":            # E2: the latch, in the same section (P9)
                                 gate.write_latch(paths.state_dir(), self.name)
                                 L.append({"t": t, "ev": "latch", "dur": None})
                     break
                 except signals.Terminating:                  # R2-N9: raised at most once (L1), before the section
                     ev, code = self._term(ev, code)
-            gate.say(self.name, ev)
+            gate.say(self.name, f"{ev} {self._why(ev)}" if self._why(ev) else ev)
             if self.out is not None:                         # R2-N3: ffmpeg after the record, inside the alarm budget
                 rem = signal.getitimer(signal.ITIMER_REAL)[0]    # alarm(4) and ITIMER_REAL share the timer
                 wait = 2.0 if rem == 0 else min(2.0, max(0.0, rem - 0.5))

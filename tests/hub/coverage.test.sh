@@ -44,5 +44,13 @@ PRE='echo $((E + 86400)) > "$T/$n/st/clock"' COVERAGE_CLOCK=1 ANS=$(ans "$(seg 0
 check "window just over: read, exit 0" 0 "$(rc ow)"
 PRE='touch "$T/$n/st/gone"' run f -- --since $E; check "master gone: exit 3" 3 "$(rc f)"
 run g -- --since $E --hours 0; check "--hours 0: exit 2" 2 "$(rc g)"
+# W-27 F6 (spec §5 test 9): a 24 h window of 10 s segments for both cameras (> 128 KiB, MAX_ARG_STRLEN)
+big() { python3 -I -c 'import sys; e = int(sys.argv[1]); print(",".join("[%d,%d]" % (e + i, e + i + 10) for i in range(0, 86400, 10)))' "$E"; }
+# the answer goes to the fixture file through PRE: an ANS this big would itself overflow the env of run's `env` exec
+PRE='ans "$(big)" "$(big)" > "$T/$n/st/answer"' run h -- --since $E
+check "24 h of 10 s segments (answer $(wc -c < "$T/h/st/answer") bytes > 131072): exit 0" 0 "$(rc h)"
+check "24 h list is above MAX_ARG_STRLEN (131072 bytes), so the case cannot quietly shrink (plan rev 2, N2)" 1 "$([ "$(wc -c < "$T/h/st/answer")" -gt 131072 ] && echo 1 || echo 0)"
+check "24 h list: cam1 100.00 %" "coverage cam1: 100.00 %" "$(O h | head -n 1)"
+check "24 h list: no argv/env overflow" 0 "$(O h | grep -c 'Argument list too long')"
 [ "$fail" = 0 ] && echo "coverage.test: all ok" || echo "coverage.test: FAILURES"
 exit "$fail"

@@ -1,5 +1,6 @@
 """Shared test fixtures: temp SNAP trees, canary camera files, the gate runner, the helper process harness."""
 import _path
+import atexit
 import json
 import os
 import shutil
@@ -16,6 +17,36 @@ from ezviz_source import ledger as _ledger
 
 GOOD = "host=192.0.2.11\nport=8000\nserial=TESTCAM-0001\nlogin=QZFAKECODEA\n"
 CANARIES = ("192.0.2.11", "TESTCAM-0001", "QZFAKECODEA")
+
+SNAP_FILE = Path(os.environ.get("M7C_AMD64_SNAP") or Path.home() / ".cache/frigate-m7c-evidence/amd64/frigate_0.18.2_amd64.snap")
+_TOOLS = {}
+
+
+def real_ffmpeg() -> str:
+    """$W23_REAL_FFMPEG, else the snap's ffmpeg (n8.1.1, in usr/lib/ffmpeg/8.0) unsquashed from the local amd64 snap
+    file, else PATH, else skip. The unsquash dir is removed at process exit (atexit), not by a module cleanup: another
+    module's doModuleCleanups must not delete it (W-27 D11)."""
+    if "ff" in _TOOLS and not os.access(_TOOLS["ff"], os.X_OK): del _TOOLS["ff"]   # D11 re-check
+    if "ff" in _TOOLS:
+        return _TOOLS["ff"]
+    env = os.environ.get("W23_REAL_FFMPEG")
+    if env and os.access(env, os.X_OK):
+        _TOOLS["ff"], _TOOLS["src"] = env, "W23_REAL_FFMPEG"
+    elif SNAP_FILE.is_file() and shutil.which("unsquashfs"):
+        d = tempfile.mkdtemp(prefix="w23-probe-ff-")
+        atexit.register(shutil.rmtree, d, True)
+        subprocess.run(["unsquashfs", "-q", "-n", "-d", d + "/r", str(SNAP_FILE), "usr/lib/ffmpeg/8.0/bin/ffmpeg"],
+                       capture_output=True, timeout=600)
+        ff = d + "/r/usr/lib/ffmpeg/8.0/bin/ffmpeg"
+        if os.access(ff, os.X_OK):
+            _TOOLS["ff"], _TOOLS["src"] = ff, "snap file 8.0"
+    if "ff" not in _TOOLS and shutil.which("ffmpeg"):
+        _TOOLS["ff"], _TOOLS["src"] = shutil.which("ffmpeg"), "PATH"
+    if "ff" not in _TOOLS:
+        raise unittest.SkipTest("no real ffmpeg: set W23_REAL_FFMPEG, provide the amd64 snap file, or install ffmpeg")
+    ver = subprocess.run([_TOOLS["ff"], "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
+    sys.stderr.write("probe tests: ffmpeg from %s: %s\n" % (_TOOLS["src"], ver))
+    return _TOOLS["ff"]
 
 
 def tmpdir(case=None, **kw) -> Path:
@@ -200,6 +231,15 @@ def shift_ledger(tmp, seconds: float, name: str = "cam1") -> None:
 
 def evs(recs: list) -> list:
     return [r["ev"] for r in recs]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"  # a zombie is gone
+    except (ProcessLookupError, FileNotFoundError):
+        return False
 
 
 class Helper:

@@ -75,30 +75,42 @@ class HelperS1(HelperCase):
         runs = {}
         h = Helper(self.tmp / "auth", "cam1", ["--reject"])
         h.wait_exit(30)
-        runs["auth_fail"] = (h, [])
+        runs[("auth_fail", None)] = (h, [])
         h = Helper(self.tmp / "net", "cam1", None)
         h.wait_exit(30)
-        runs["net_fail"] = (h, [])
+        runs[("net_fail", None)] = (h, [])
         h = Helper(self.tmp / "send", "cam1", ["--close-after-s", "1"])
         h.wait_ev("login_ok", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(30)
-        runs["session_end"] = (h, env)
+        runs[("session_end", None)] = (h, env)
         h = Helper(self.tmp / "oend", "cam1", [], ffmpeg_knobs={"exit_after_s": 2})
         h.wait_ev("login_ok", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(30)
-        runs["output_end"] = (h, env)
+        runs[("output_end", None)] = (h, env)
         h = Helper(self.tmp / "stop", "cam1", [])
         h.wait_ev("published", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.term()
         h.wait_exit(10)
-        runs["stop"] = (h, env)
+        runs[("stop", None)] = (h, env)
+        h = Helper(self.tmp / "stall", "cam1", [], ffmpeg_knobs={"stop_read_after_s": 3})
+        h.wait_ev("login_ok", 30)
+        env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
+        h.wait_exit(45)
+        runs[("output_end", "stall")] = (h, env)
+        h = Helper(self.tmp / "novideo", "cam1", ["--no-video-after-s", "8"])
+        h.wait_ev("published", 30)
+        env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
+        h.wait_exit(45)
+        runs[("session_end", "no_video")] = (h, env)
 
         for want, (h, environs) in runs.items():
-            ends = [e for e in evs(h.ledger()) if e != "latch"]         # auth_fail is followed by its latch (E2)
-            self.assertEqual(ends[-1], want, h.stderr)                   # every class was driven
+            ends = [r for r in h.ledger() if r["ev"] != "latch"]         # auth_fail is followed by its latch (E2)
+            self.assertEqual((ends[-1]["ev"], ends[-1].get("why")), want, h.stderr)   # every class was driven
+            if want[1]:
+                self.assertIn(f"ezviz-source cam1: {want[0]} {want[1]}\n", h.stderr)
             self.assertTrue(h.cmdline)
             hostport = f"{LOOPBACK}:{h.cam_port}".encode()
             sources = {"stdout": h.stdout.encode(), "stderr": h.stderr.encode(),
