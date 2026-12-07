@@ -8,9 +8,11 @@ usage() { echo "usage: $0 OUTFILE [MINUTES]" >&2; exit 2; }
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 out=$1; n=${2:-1440}
 case "$n" in ''|*[!0-9]*) usage ;; esac
+# R5: never append to a used file; a re-run would fill the coverage quota with old samples.
+[ -s "$out" ] && { echo "hub-port-sample: $out already exists and is not empty; use a new OUTFILE" >&2; exit 2; }
 EXEC=${HUBFW_HUB_EXEC:-tests/hub/ssh-exec.sh}; NAP=${HUBFW_SAMPLE_SLEEP:-60}
 ports='22 443 1880 1883 3000 8083 8091 8123 8971 18555'
-tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT
+tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 i=0
 while [ "$i" -lt "$n" ]; do
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -27,5 +29,5 @@ while [ "$i" -lt "$n" ]; do
         else cls = "remote"
         print ts, lp, cls, rh }' "$tmp" >> "$out"
   fi
-  i=$((i + 1)); [ "$i" -lt "$n" ] && sleep "$NAP"
+  i=$((i + 1)); if [ "$i" -lt "$n" ]; then sleep "$NAP"; fi
 done

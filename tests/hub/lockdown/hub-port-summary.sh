@@ -15,6 +15,7 @@ awk -v want="$2" -v red="$red" -v ports='22 443 1880 1883 3000 8083 8091 8123 89
     miss = want - tot; if (miss > gap) gap = miss
     pct = int(ok * 100 / want)
     printf "coverage %d/%d (%d%%)\nlongest gap %d samples\n", ok, want, pct, gap
+    if (tot > want) { print "INVALID: more samples than expected: stale or reused file"; exit 1 }
     if (ok * 100 < 95 * want) { print "INVALID: coverage below 95%: no conclusion about peers"; exit 1 }
     for (k in c) { split(k, a, " "); peer = (red == "yes") ? "peer#" id[a[2]] : a[2]; printf "%d %s %s\n", c[k], a[1], peer | "sort -k1,1nr -k2,2n" }
     close("sort -k1,1nr -k2,2n")

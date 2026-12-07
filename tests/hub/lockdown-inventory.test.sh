@@ -25,4 +25,17 @@ has "Y5 the 20 samples that never ran are the longest gap" '^longest gap 20 samp
 dash "$SU" --redact "$T/Y1/out" 20 > "$T/Y3.sum"; hasnt "Y3 redact: no IPv4" '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$T/Y3.sum"; hasnt "Y3 redact: no IPv6" ':[0-9a-f]*:' "$T/Y3.sum"
 has "Y3 redact: peer#1" ' peer#1$' "$T/Y3.sum"
 dash "$SU" "$T/Y1/out" 0 > /dev/null 2>&1; check "Y6 expected 0 is a usage error" 2 $?
+# R5 fixes: over-full/stale files, used OUTFILE, 95% boundary, exact ssh-exec arguments
+cat "$T/Y1/out" "$T/Y1/out" > "$T/Y7.out"; dash "$SU" "$T/Y7.out" 20 > "$T/Y7.sum"; check "Y7 40 samples against 20 expected: rc 1" 1 $?
+has "Y7 says why" '^INVALID: more samples than expected: stale or reused file$' "$T/Y7.sum"; hasnt "Y7 no peer table" '^[0-9]+ [0-9]+ ' "$T/Y7.sum"
+hb() { local i; for i in $(seq 1 "$1"); do echo "2026-01-01T00:00:00Z SAMPLE rc=0"; done; for i in $(seq 1 "$2"); do echo "2026-01-01T00:00:00Z SAMPLE rc=3"; done; }
+hb 19 1 > "$T/Y8.out"; dash "$SU" "$T/Y8.out" 20 > /dev/null; check "Y8 19/20 is valid: rc 0" 0 $?
+hb 18 2 > "$T/Y9.out"; dash "$SU" "$T/Y9.out" 20 > /dev/null; check "Y9 18/20 is invalid: rc 1" 1 $?
+mkdir -p "$T/B"; : > "$T/B/script"; echo "0:$F/ss.sample.txt" >> "$T/B/script"
+ST="$T/B" HUBFW_HUB_EXEC=$PWD/tests/hub/fixtures/lockdown-stub/exec/ssh-exec.sh HUBFW_SAMPLE_SLEEP=0 dash "$SA" "$T/B/out" 1; check "B1 first run into a new OUTFILE: rc 0" 0 $?
+cp "$T/B/out" "$T/B/out.keep"
+ST="$T/B" HUBFW_HUB_EXEC=$PWD/tests/hub/fixtures/lockdown-stub/exec/ssh-exec.sh HUBFW_SAMPLE_SLEEP=0 dash "$SA" "$T/B/out" 1 2> /dev/null; check "B2 second run into a used OUTFILE: rc 2" 2 $?
+check "B3 the refused run made no hub call" 1 "$(wc -l < "$T/B/calls")"; cmp -s "$T/B/out" "$T/B/out.keep"; check "B4 the used OUTFILE is untouched" 0 $?
+check "E1 every sample is exactly one plain ss exec" "exec exec ss -Htn state established" "$(sort -u "$T/V1/calls")"
+check "E2 one exec per sample" 20 "$(wc -l < "$T/Y1/calls")"
 exit "$fail"
