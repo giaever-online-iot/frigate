@@ -136,10 +136,10 @@ Single unit suites (`python3 -m unittest …`, one `bash tests/<x>.test.sh`) run
 - [ ] **Step 1: Create it from this plan branch** (it carries the spec and this plan):
 
 ```bash
-cd /home/joachimmgg/Development/giaever-online-iot/frigate
+cd <repo>
 git fetch origin
 git worktree add -b feat/w16-rtsp-login .worktrees/w16-build plan/w16-rtsp-login
-cd /home/joachimmgg/Development/giaever-online-iot/frigate/.worktrees/w16-build
+cd <repo>/.worktrees/w16-build
 git log --oneline -1 origin/main   # record it in the task report
 ```
 
@@ -1028,7 +1028,7 @@ git commit -m "docs: network exposure, the rtsp.access option and the RTSP login
 - [ ] **Step 1: Every CI suite**, as CI runs them:
 
 ```bash
-cd /home/joachimmgg/Development/giaever-online-iot/frigate/.worktrees/w16-build
+cd <repo>/.worktrees/w16-build
 flock -w 3600 /tmp/claude-1000/chim-suites.lock bash -c '
   set -e
   shellcheck --severity=warning -x -e SC2148,SC2034,SC2164 spike/bin/* snap/hooks/* tests/*.sh tests/hub/*.sh tests/ezviz/*.sh
@@ -1081,6 +1081,6 @@ The card has no acceptance steps, so a plan slot cannot re-tag any. The controll
 | S2 | Agent: `tests/w16.mutate.sh` — every mutant killed (count and list in the report) | agent |
 | S3 | Agent: full gate in the gate VM on the W-16 artifact: `ALL PASS`, every `w16:` line PASS, 0 unexpected denials | agent |
 | S4 | Agent: `tests/w16-refresh.sh` in the gate VM: exit 0, including the `PRE-W16` and `pre-W-16 after revert` V12 results | agent |
-| S5 | Agent: nvr-safe on the hub once it runs the W-16 revision (with his go for the run): `PASS: rtsp V12: loopback`, harmlessness PASS | agent |
+| S5 | Agent: nvr-safe on the hub once it runs the W-16 revision (with the maintainer's go for the run): `PASS: rtsp V12: loopback`, harmlessness PASS | agent |
 | S6 | Agent: on the hub, `sudo frigate.rtsp-credentials` prints `RTSP is bound to loopback; no LAN credential needed` | agent |
-| S7 | Him: Home Assistant on the hub still plays both cameras' live video after the hub runs the W-16 revision | yours (his eyes) |
+| S7 | Maintainer (a «Him:» step on the card): Home Assistant on the hub still plays both cameras' live video after the hub runs the W-16 revision | yours (the maintainer's eyes) |
