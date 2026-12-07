@@ -53,5 +53,8 @@ check "R12e every V4 expectation naming 8971 says refused while nothing listens"
 check "R12e no V4 line leaves 8971 to a Controller item or says it times out" 0 "$(grep -E '^Expected on every network|^Expected.*8971' "$R" | grep -cE 'Controller item|8971[^.;]*times out')"
 check "R12f F1 intro paragraph names TCP_LAN4" 1 "$(awk '/^### /{f=($0~/^### F1\. /)} f&&/^First revert ufw/' "$R" | grep -c 'TCP_LAN4' | awk '{print ($1>0)}')"
 check "R12f F1 step 2 settings list names TCP_LAN4 after TCP_LAN" 1 "$(awk '/^### /{f=($0~/^### F1\. /)} f&&/^2\. Laptop/' "$R" | grep -c '`TCP_LAN`, `TCP_LAN4`, `TCP_HOST4`' | awk '{print ($1>0)}')"
+# R13 (Q5): a home network beyond the two the maintainer named gets 8971 only on his word: P1F stops and asks, before U3 or F1
+check "R13a P1F: STOP and ask about 8971 when it finds more than the two home networks" 1 "$(awk '/^### /{f=($0~/^### P1F\. /)} f' "$R" | grep -E '\*\*STOP' | grep -E 'more than the two' | grep -E '8971' | grep -cE 'U3.*F1|F1.*U3' | awk '{print ($1>0)}')"
+check "R13b the stop rule lists the new-network 8971 question" 1 "$(awk '/^## /{f=($0~/^## Stop rule$/)} f' "$R" | grep -E 'more than the two' | grep -c 8971 | awk '{print ($1>0)}')"
 check "R12f change-later (fallback) lists TCP_LAN4" 1 "$(awk '/^## /{f=($0~/^## Changing a hole later \(fallback\)/)} f' "$R" | grep -c 'TCP_LAN4' | awk '{print ($1>0)}')"
 exit "$fail"

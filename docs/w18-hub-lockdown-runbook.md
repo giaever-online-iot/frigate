@@ -14,6 +14,7 @@ Do not start or continue a HUB change step when:
 - the fresh SSH check fails (`FAIL fresh ssh`);
 - a step's check fails (run its rollback, then stop);
 - the hub rebooted since the step started (U6's own reboot and F7's own reboot are the planned exceptions);
+- P1F found more than the two home networks and the maintainer has not yet said whether the Frigate UI (8971) should be reachable from the new one (P1F; this blocks U3 and F1);
 - the maintainer has not said go for **this** step. The one exception is U4, which has no go of its own: the U3 go covers it, and it runs inside U3's 600 s window.
 
 A STOP from H0 is the maintainer's to override, explicitly, for that step only. That includes S8's `journal-unreadable` and `volatile-journal(…)`, and `journal-query-failed` (ruling R6: a journal query that failed), which all mean H0 cannot see the power or disk history it checks. Before overriding any of them, the recommendation is to fix the power supply first: undervoltage on this hub is a new fact, and a firewall change on a hub that browns out is how a half-written rule file happens.
@@ -165,6 +166,8 @@ Run:
 ip -4 route show scope link dev "$(ip -4 route show default | awk '{print $5; exit}')"
 ```
 The other networks (`<LAN_CIDR_2>` for the Wi-Fi the laptop and phones use, plus any guest or IoT network) cannot be seen from the hub: get them from the router's LAN/DHCP settings or from the maintainer. Never assume a single network. Write the list down (outside the repo): each network gets its own C and E lines in §7.5, and its own V4 run. Discovery (D) is for `<LAN_CIDR_1>` only.
+
+**STOP if the list has more than the two home networks the maintainer named** (`<LAN_CIDR_1>` and `<LAN_CIDR_2>`): ask the maintainer whether the Frigate UI (TCP 8971) should be reachable from the new network, and do it before U3 (the guarded ufw edit) and before F1 (the fallback copy). The ufw path has no 8971 rule for a new network, but the fallback's `TCP_LAN4` would open 8971 to every `LAN4` network, and `LAN4` also carries 8123 and the other LAN holes, so the new network cannot simply be left out of it. This runbook gives no command for that case: tell the controller the maintainer's answer, and the controller decides how the fallback handles it (spec D19, point 4).
 
 Rollback: none: read-only.
 
@@ -547,7 +550,7 @@ sudo ufw allow proto tcp from <LAN_CIDR_2> to any port 18555 comment 'W-18 HA We
 sudo ufw allow proto tcp from <FRIGATE_HOST> to any port 1883 comment 'W-18 interim bench MQTT'
 ```
 
-> **Frigate UI, TCP 8971 (decided):** the two existing IPv4 8971 allows (from `<LAN_CIDR_1>` and `<LAN_CIDR_2>`, added on the maintainer's instruction on 22 Nov) are kept as they are. Never delete the two existing 8971 allows in this step or in any rollback; the copy above has no 8971 line (section G is not in it), so nothing here adds, changes or re-creates one. There is no IPv6 8971 rule. V4's expectation for 8971 in U4: with the allows in place and nothing listening on the hub yet, 8971 answers `refused`, not a timeout; it answers `succeeded` once Frigate runs there. The fallback's `TCP_LAN4` (F1) holds 8971 from every `LAN4` network, IPv4 only: today the same two home networks (for a third network, see spec D19).
+> **Frigate UI, TCP 8971 (decided):** the two existing IPv4 8971 allows (from `<LAN_CIDR_1>` and `<LAN_CIDR_2>`, added on the maintainer's instruction on 22 Nov) are kept as they are. Never delete the two existing 8971 allows in this step or in any rollback; the copy above has no 8971 line (section G is not in it), so nothing here adds, changes or re-creates one. There is no IPv6 8971 rule. V4's expectation for 8971 in U4: with the allows in place and nothing listening on the hub yet, 8971 answers `refused`, not a timeout; it answers `succeeded` once Frigate runs there. The fallback's `TCP_LAN4` (F1) holds 8971 from every `LAN4` network, IPv4 only: today the same two home networks (a third network: the P1F stop, spec D19 point 4).
 
 **Expected output of each `ufw` line:** `Rule added`, `Rule added (v6)`, `Rules updated` or `Rules updated (v6)` (the last two when ufw is inactive); `Skipping adding existing rule`; or `Rule updated` (the same rule existed with a different comment or action, and was replaced). Anything starting with `ERROR` is a fail. The existing rules that overlap C and D stay: a different form with the same effect is a harmless duplicate.
 
