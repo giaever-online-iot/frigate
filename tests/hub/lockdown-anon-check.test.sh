@@ -23,4 +23,22 @@ env PATH="$STUBS:$PATH" ST="$T/K1" dash "$X" --user hu --topic 'frigate/#' < /de
 has "K8 the anonymous publish carries no login" '^nanomq.cli pub user=ANON pwgiven=no$' "$T/K1/calls"
 sleep 0.5; alive=0; for p in $(cat "$T"/K*/sub.pids 2>/dev/null); do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
 check "K7 no subscriber left running" 0 "$alive"
+# R3 (controller ruling): INT/TERM must END the script (130/143), never go on and read (and echo) the next typed line, and leave no subscriber behind
+SECRET=visibleSecret$PW
+sigk() { # NAME INT|TERM prompt|settle: the signal arrives at the password prompt, or while the subscribers wait out the settle
+  local n=$1 how=$2 when=$3 st=$T/$1 topic=homeassistant/w18-sig-$1 run cmd; mkdir -p "$st"; echo secure > "$st/mode"; echo "hu:$PW" > "$st/users"
+  run="env PATH='$STUBS:$PATH' ST='$st' HUBFW_SETTLE=4 dash '$X' --user hu --topic $topic"
+  if [ "$how" = INT ]; then cmd="trap : INT; $run; echo \"rc=\$?\""; else cmd="$run & p=\$!; sleep $([ "$when" = prompt ] && echo 1.5 || echo 2); kill -TERM \$p; wait \$p; echo \"rc=\$?\""; fi
+  { sleep 1; if [ "$when" = settle ]; then printf '%s\n' "$PW"; sleep 0.5; fi; if [ "$how" = INT ]; then printf '\003\n'; fi; sleep 1; printf '%s\n' "$SECRET"; sleep 3; } |
+    script -qec "$cmd" /dev/null > "$T/$n.out" 2>&1
+  sed -n 's/.*rc=\([0-9]*\).*/\1/p' "$T/$n.out" | tail -1 > "$T/$n.rc"
+  sleep 0.5; stray=$(pgrep -fc "nanomq.cli sub .*$topic"); stray=${stray:-0}
+  check "$n rc $([ "$how" = INT ] && echo 130 || echo 143) at the $when" "$([ "$how" = INT ] && echo 130 || echo 143)" "$(rc "$n")"
+  if [ "$when" = prompt ]; then hasnt "$n secret never shown" "$SECRET" "$T/$n.out"; fi   # at the settle echo is legitimately back on and dash defers the trap until its foreground sleep ends
+  hasnt "$n never PASS after the signal" '^PASS' "$T/$n.out"
+  check "$n no subscriber left running" 0 "$stray"; }
+sigk R1 INT prompt
+sigk R2 TERM prompt
+sigk R3 INT settle
+sigk R4 TERM settle
 exit "$fail"

@@ -18,12 +18,14 @@ case "$TOPIC" in ''|*[!A-Za-z0-9/_-]*) usage ;; esac          # a plain topic: n
 ( true < /dev/tty ) 2>/dev/null ||   # a subshell: in dash a failed redirection on `:` exits the script
     { echo "mqtt-anon-check: needs the maintainer's own terminal (the password is typed, never piped)" >&2; exit 2; }
 set +x
+a=""; b=""; tmp=""   # set before the trap: the cleanup runs on EXIT only; INT/TERM exit (a handler that returns would let the script read the next line with echo on)
+trap 'stty echo < /dev/tty 2>/dev/null; [ -z "$a" ] || kill "$a" 2>/dev/null; [ -z "$b" ] || kill "$b" 2>/dev/null; [ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
+stty -echo < /dev/tty || { echo "mqtt-anon-check: could not turn echo off: nothing read" >&2; exit 1; }
 printf 'password for %s: ' "$USR" > /dev/tty
-stty -echo < /dev/tty; trap 'stty echo < /dev/tty 2>/dev/null' EXIT INT TERM
 IFS= read -r pw < /dev/tty; stty echo < /dev/tty; printf '\n' > /dev/tty
 nonce=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 tmp=$(mktemp -d) || exit 2
-trap 'stty echo < /dev/tty 2>/dev/null; kill "$a" "$b" 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
 timeout 15 "$CLI" sub -h "$H" -p "$P" -u "$USR" -P "$pw" -t "$TOPIC" > "$tmp/auth.sub" 2>&1 & a=$!   # the positive control
 timeout 15 "$CLI" sub -h "$H" -p "$P" -t "$TOPIC" > "$tmp/anon.sub" 2>&1 & b=$!                      # an anonymous reader
 sleep "$SETTLE"

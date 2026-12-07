@@ -10,7 +10,8 @@ mutate() { cp "$S" "$M/a.sh"; perl -0pi -e "$2" "$M/a.sh"
   else echo "killed      - $1 ($(grep -c '^FAIL' "$M/out") checks red)"; fi; }
 mutate "M25 no positive control"            's/if ! grep -q "w18-auth-\$nonce" "\$tmp\/auth\.sub"; then/if false; then/'
 mutate "M26 no anonymous publish"           's/^timeout 5 "\$CLI" pub -h "\$H" -p "\$P" -t "\$TOPIC" -m "w18-anon-\$nonce"[^\n]*\n//m'
-mutate "M46 echo left on"                   's/stty -echo < \/dev\/tty; //'
+mutate "M46 echo left on"                   's/^stty -echo < \/dev\/tty[^\n]*\n//m'
 mutate "M47 no anonymous reader (N5)"       's/if grep -q "w18-auth-\$nonce" "\$tmp\/anon\.sub"; then/if false; then/'
 mutate "M48 no wrong-password leg"          's/if grep -q "w18-wrongpw-\$nonce" "\$tmp\/auth\.sub" "\$tmp\/anon\.sub"; then/if false; then/'
+mutate "M49 INT/TERM handler returns (R3)"  's/trap \x27exit 130\x27 INT; trap \x27exit 143\x27 TERM/trap \x27stty echo < \/dev\/tty 2>\/dev\/null\x27 INT TERM/'
 exit "$bad"
