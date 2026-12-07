@@ -43,4 +43,7 @@ mutate "M24 helper source not checked"         's/    want "g2\.\$c\.helper" 1 /
 mutate "M25 python: any exec counts as helper" 's/v\.startswith\("exec:"\) and \("\/bin\/ezviz-source %s " % c\) in v/v.startswith("exec:")/'
 mutate "M26 python: only the url form read"    's/for k in \("url", "source"\):/for k in ("url",):/'
 mutate "M27 python: any camera's helper counts" 's/\("\/bin\/ezviz-source %s " % c\) in v/"\/bin\/ezviz-source " in v/'
+mutate "M28 master gone during the python read not exit 3" 's/(RAW=\$\([^\n]*\n)\[ "\$rc" = 3 \] && gone\n/$1/'
+mutate "M29 a third (write) hub command" 's/(# --- 2\. Frigate and go2rtc)/"\$EXEC" exec \x27: > \/dev\/null\x27 < \/dev\/null > \/dev\/null\n$1/'
+mutate "M30 python prints the raw mqtt host" 's/print\("mqtt\.host_loopback=" \+ b\(m\.get\("host"\) == "127\.0\.0\.1"\)\)/print("mqtt.host_loopback=" + b(m.get("host") == "127.0.0.1")); print("mqtt.host=" + str(m.get("host")))/'
 exit "$bad"

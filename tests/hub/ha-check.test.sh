@@ -75,7 +75,8 @@ has "gate: placeholder state is INFO" "INFO camera cam1: in Frigate's go2rtc.str
 has "gate: odd camera name counted, not shown" "INFO 1 camera(s) with a name outside" "$(R g_ok)"
 hasnt "gate: odd camera name never printed" "bad;name" "$T/out.g_ok"
 has "gate: facts file holds the accepted lines" "mqtt.enabled=0" "$T/ev.g_ok/facts.txt"
-has "gate: two hub commands were run" "snap run --shell frigate.frigate" "$T/st.g_ok/cmds"
+printf '%s\n' 'ss -ltnH' 'snap run --shell frigate.frigate -c '"'"'"$SNAP/usr/bin/python3.11" -I -'"'" > "$T/cmds.expect"
+cmp -s "$T/cmds.expect" "$T/st.g_ok/cmds"; check "gate: exactly the two read-only hub commands, in order" 0 $?
 
 run g_8554 gate "$T/ss.8554any"; check "gate: 8554 on any address -> 1" 1 "$rc"
 has "gate: 8554 FAIL names G5" "FAIL listen 8554 is 'any', want loopback only: G5" "$(R g_8554)"
@@ -133,7 +134,7 @@ has "after: mqtt host PASS" "PASS mqtt host 127.0.0.1" "$(R a_ok)"
 mk a_place "$MQ_ON" '{"cam1": []}' cam2 5.0 "$GS_OK"
 run a_place after "$T/ss.ok"; check "after: cam2 placeholder missing -> 1" 1 "$rc"
 has "after: placeholder FAIL" "FAIL camera cam2: not a key of Frigate's go2rtc.streams" "$(R a_place)"
-for t in "host:d['host'] = 'localhost':FAIL mqtt host is not 127.0.0.1" \
+for t in "host:d['host'] = '192.0.2.88':FAIL mqtt host is not 127.0.0.1" \
          "pw:del d['password']:FAIL mqtt password not set" \
          "user:del d['user']:FAIL mqtt user not set" \
          "port:d['port'] = 1884:FAIL mqtt port is not 1883" \
@@ -153,6 +154,10 @@ bash "$HC" --stage gate --cams cam-1 > /dev/null 2>&1; check "bad --cams -> 2" 2
 mkdir -p "$T/st.gone"; : > "$T/st.gone/gone"
 run gone gate "$T/ss.ok"; check "master gone -> 3" 3 "$rc"
 has "master gone is loud" "the ssh master is gone" "$T/out.gone"
+cp -r "$T/www/g_ok" "$T/www/die"
+mkdir -p "$T/st.die"; echo 1 > "$T/st.die/die-after"
+run die gate "$T/ss.ok"; check "master dies after ss -> 3" 3 "$rc"
+has "master dies after ss is loud" "the ssh master is gone" "$T/out.die"
 
 # --- no canary anywhere it could leak ---
 for c in QZHAUSERCANARY QZCAMCANARY QZEXTRACANARY 192.0.2.; do
