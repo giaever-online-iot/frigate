@@ -11,7 +11,7 @@ DISC4='<LAN_CIDR_1>'   # the hub's own network only: multicast discovery is not 
 LAN6='fe80::/10'       # add the LAN's IPv6 prefix if it has one: 'fe80::/10 <LAN6_CIDR>'
 TCP_ANY='22 443'       # any source
 TCP_LAN='8123'         # LAN only; add 18555 if Q3 = open
-TCP_LAN4='8971'        # IPv4 LAN only (LAN4), never IPv6: Frigate UI (W-18 Q3)
+TCP_LAN4='8971'        # IPv4 LAN only (LAN4), never IPv6: Frigate UI (spec D19)
 TCP_HOST4=''           # 'port/addr' pairs, e.g. '1883/<FRIGATE_HOST>' (interim, Q1 = 2)
 DISCOVERY='yes'        # Q2: mDNS 5353 + SSDP 1900 from the LAN
 REVERT_SECONDS=600
