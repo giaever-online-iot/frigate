@@ -40,9 +40,9 @@ EOF
 out=$(printf '%s\n' "$REMOTE_PY" | "$EXEC" exec 'snap run --shell frigate.frigate -c "\"\$SNAP/usr/bin/python3.11\" -I -"' 2>&1); rc=$?
 [ "$rc" = 3 ] && { echo "coverage: MASTER GONE; nothing was read" >&2; exit 3; }
 read -r -d '' PY <<'EOF'
-import json, os, sys
+import json, sys
 s, e = float(sys.argv[1]), float(sys.argv[2]); bad = 0; seen = set()
-for line in os.environ["OUT"].splitlines():
+for line in sys.stdin.read().splitlines():
     try:
         d = json.loads(line)
     except ValueError:
@@ -68,4 +68,4 @@ for cam in sorted({"cam1", "cam2"} - seen):
     print(f"coverage {cam}: unreadable"); bad = 1
 sys.exit(1 if bad else 0)
 EOF
-OUT=$out python3 -I -c "$PY" "$SINCE" "$END"
+printf '%s\n' "$out" | python3 -I -c "$PY" "$SINCE" "$END"
