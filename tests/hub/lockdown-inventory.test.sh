@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1; . tests/hub/lockdown-lib.sh; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-SA=tests/hub/lockdown/hub-port-sample.sh; SU=${SUM:-tests/hub/lockdown/hub-port-summary.sh}; F=$PWD/tests/hub/fixtures/lockdown
+SA=${SAMP:-tests/hub/lockdown/hub-port-sample.sh}; SU=${SUM:-tests/hub/lockdown/hub-port-summary.sh}; F=$PWD/tests/hub/fixtures/lockdown
 samp() { local n=$1 k=$2; mkdir -p "$T/$n"; : > "$T/$n/script"; shift 2; for l in "$@"; do echo "$l" >> "$T/$n/script"; done
   ST="$T/$n" HUBFW_HUB_EXEC=$PWD/tests/hub/fixtures/lockdown-stub/exec/ssh-exec.sh HUBFW_SAMPLE_SLEEP=0 dash "$SA" "$T/$n/out" "$k"; echo $? > "$T/$n.rc"; }
 lint "$SA"; lint "$SU"

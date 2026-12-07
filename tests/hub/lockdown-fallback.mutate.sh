@@ -11,4 +11,10 @@ mutate() { cp "$S" "$M/f.sh"; perl -0pi -e "$2" "$M/f.sh"
 mutate "M17 a DROP before the SSH accept" 's/(  for p in \$TCP_ANY;)/  \$f -A "\$C" -j DROP\n$1/'
 mutate "M18 build before arm (N2)"        's/(    arm \|\| \{[^\n]*\n)((?:[^\n]*\n){2})(    build v4; build v6\n)/$3$1$2/'
 mutate "M19 off flushes INPUT"            's/while \$f -D INPUT -j "\$C" 2>\/dev\/null; do :; done/\$f -F INPUT/'
+mutate "M57 apply: second timer check removed"  's/    sleep 1\n    systemctl is-active[^\n]*\n/    sleep 1\n/'
+mutate "M58 apply: second timer check does not stop" 's/(systemctl is-active --quiet hub-fw-revert\.timer \|\| \{ echo "hub-fw: revert timer did not start: NOT applying" >&2); exit 1; \}/$1; }/'
+mutate "M59 confirm: timer check removed"       's/(confirm\(\) \{\n)  systemctl is-active[^\n]*\n[^\n]*\n/$1/'
+mutate "M60 confirm: per-family jump check removed" 's/  for f in v4 v6; do \$f -C INPUT -j "\$C" \|\|\n[^\n]*; done\n//'
+mutate "M61 boot: marker gate removed"          's/if \[ -e "\$DIR\/armed" \]; then (arm \|\| echo "hub-fw: arming failed at boot" >&2); fi/$1/'
+mutate "M62 build: -I INPUT 1 becomes -A INPUT" 's/-I INPUT 1 -j/-A INPUT -j/'
 exit "$bad"

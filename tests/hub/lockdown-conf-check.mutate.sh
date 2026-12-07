@@ -12,4 +12,6 @@ mutate "M23 a commented include counts"   's/  \/\^\[\[:space:\]\]\*#\/ \{ next 
 mutate "M24 an empty list passes"         's/if \[ "\$\{n:-0\}" -lt 1 \]; then/if false; then/'
 mutate "M44 stock entries pass"           's/elif \[ "\$\{other:-0\}" -gt 0 \]; then/elif false; then/'
 mutate "M45 the final deny is not needed" 's/if \[ "\$last" = .\{"permit": "deny"\}. \]; then/if true; then/'
+mutate "M55 allow_anonymous not checked"  's/\[ "\$\(fact .auth\\\.allow_anonymous.\)" = false \]/true/'
+mutate "M56 no_match not checked"         's/\[ "\$\(fact .auth\\\.no_match.\)" = deny \]/true/'
 exit "$bad"

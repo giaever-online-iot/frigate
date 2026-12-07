@@ -1,2 +1,3 @@
 #!/bin/sh
 echo "sleep $*" >> "$ST/calls"
+if [ -e "$ST/sleep.kills-timer" ]; then rm -f "$ST/timer.active"; fi   # knob: the revert timer started, then died during the pause

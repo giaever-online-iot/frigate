@@ -25,6 +25,10 @@ for k in $(seq 0 40); do for mode in fresh reapply; do n=F2_${mode}_$k; prep "$n
 prep F3; touch "$(S F3)/systemd-run.fails"; run F3 "$T/hub-fw.sh" apply
 check "F3 rc 1" 1 "$(rc F3)"; has "F3 says NOT applying" 'NOT applying' "$T/F3.err"
 for f in 4 6; do check "F3 v$f nothing built" 0 "$(grep -c HUB-INPUT "$(S F3)/xt.nft.$f")"; done
+# F3b the timer starts, then is gone after the 1 s pause (second is-active check): NOT applying, nothing built
+prep F3b; touch "$(S F3b)/sleep.kills-timer"; run F3b "$T/hub-fw.sh" apply
+check "F3b rc 1" 1 "$(rc F3b)"; has "F3b says NOT applying" 'NOT applying' "$T/F3b.err"
+for f in 4 6; do check "F3b v$f nothing built" 0 "$(grep -c HUB-INPUT "$(S F3b)/xt.nft.$f")"; done
 # F4 off removes only ours
 run F1 "$T/hub-fw.sh" off; check "F4 off rc 0" 0 "$(rc F1)"
 for f in 4 6; do check "F4 v$f no HUB-INPUT" 0 "$(grep -c HUB-INPUT "$(S F1)/xt.nft.$f")"; has "F4 v$f Docker's INPUT rule kept" '^-A INPUT -i docker0 -j DOCKER-PRE$' "$(S F1)/xt.nft.$f"; done
