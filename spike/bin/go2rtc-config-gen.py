@@ -119,6 +119,8 @@ DEFAULT_RTSP_LISTEN = ":8554"
 FRIGATE_PLACEHOLDER_RE = re.compile(r"\{FRIGATE_[A-Za-z0-9_]+\}")
 EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")
 REF_RE = re.compile(r"\$\{[^}]+\}")
+GO2RTC_REF_RE = re.compile(r"\$\{([^}{]+)\}")   # go2rtc v1.9.14 pkg/creds ReplaceVars
+CRED_VALUE_RE = re.compile(r"[A-Za-z0-9_-]+")    # R31-I2a / R33: one line, URL- and YAML-safe
 
 
 class QuotedStr(str):
@@ -223,10 +225,7 @@ def apply_rtsp_policy(cfg, operator_rtsp, mode):
     has_op = not (username is None and password is None)
     if not problems and has_op:
         log("operator rtsp credentials in use")
-        refs = ref_keys(username, password)
-        for key in ("username", "password"):
-            if "rtsp." + key in refs:
-                rtsp[key] = QuotedStr(rtsp[key])  # R31-I2d: a ${...} value is never a plain scalar
+        refs = ref_keys(username, password)   # R31-I2d: quote_refs (step 6c) emits them double-quoted
         if refs:
             log("WARNING operator go2rtc.rtsp %s is a ${...} reference; go2rtc serves it "
                 "literally if it does not resolve" % ", ".join(refs))
@@ -243,6 +242,32 @@ def apply_rtsp_policy(cfg, operator_rtsp, mode):
     rtsp["username"] = SNAP_RTSP_USERNAME
     rtsp["password"] = QuotedStr(SNAP_RTSP_PASSWORD_REF)
     return "snap"
+
+
+def ref_names(node):
+    """Every ${NAME} / ${NAME:default} name in the str keys and values, split as go2rtc splits (first ":" at i > 0)."""
+    names = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            names |= ref_names(k) | ref_names(v)
+    elif isinstance(node, list):
+        for v in node:
+            names |= ref_names(v)
+    elif isinstance(node, str):
+        for key in GO2RTC_REF_RE.findall(node):
+            i = key.find(":")
+            names.add(key[:i] if i > 0 else key)
+    return names
+
+
+def quote_refs(node):
+    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted."""
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+    for k, v in list(items):
+        if isinstance(v, str) and "${" in v:
+            node[k] = QuotedStr(v)
+        else:
+            quote_refs(v)
 
 
 def write_marker(path, word):
@@ -453,6 +478,19 @@ def main() -> int:
     source = apply_rtsp_policy(cfg, operator_g2r.get("rtsp"), mode)
     rtsp = cfg["rtsp"]
     scope = listen_scope(rtsp.get("listen"))
+
+    # --- 6c. ${...} references (W-16 R33/R34). go2rtc substitutes ${NAME} into this file's TEXT before parsing it, from
+    # its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its process
+    # environment (snapd's, not operator input: out of scope). A value that breaks the YAML makes go2rtc run on its
+    # defaults (an anonymous API and RTSP on every interface), so a referenced env: value must be one line of
+    # [A-Za-z0-9_-] (R33), and every str value holding a reference is emitted double-quoted, where that alphabet is
+    # always safe (R34). Before step 7 so serve-ezviz's 9m cut keeps it. Values are never logged. -------------------
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    for name in sorted(ref_names(cfg)):
+        if name in env and not (isinstance(env[name], str) and CRED_VALUE_RE.fullmatch(env[name])):
+            log("ERROR go2rtc env %s referenced as ${%s} is not one line of A-Z a-z 0-9 - _; refusing" % (name, name))
+            return 1
+    quote_refs(cfg)
 
     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
     api = cfg["api"]

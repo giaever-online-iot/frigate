@@ -142,6 +142,37 @@ for c in 'o1 auth ${OPPW} bad"x' 'o2 open ${OPPW} bad"x' 'o3 loopback ${OPPW:dfl
        check "$n: content not printed" 0 "$(grep -c 'bad"x\|lines' "$T/$n.out")" ;;
   esac
 done
+# refcase NAME MODE YAML FILE CONTENT WANT: go2rtc.yaml = YAML; $CRED_DIR/FILE = CONTENT (printf %b; "DIR" = a directory)
+# and GOOD = a valid value; WANT = "start" or the exact refusal line.
+refcase() {
+  local n=$1 mode=$2 yaml=$3 file=$4 val=$5 want=$6
+  if [ "$val" = DIR ]; then PRE="mkdir -p \"\$C/credentials/$file\""; else printf '%b' "$val" > "$T/$n.seed"
+    PRE="mkdir -p \"\$C/credentials\"; cp \"\$T/$n.seed\" \"\$C/credentials/$file\""; fi
+  PRE="$PRE; printf goodValue_2 > \"\$C/credentials/GOOD\"" runcase "$n" STUB_ACCESS="$mode" "STUB_G2R_YAML=$yaml"
+  if [ "$want" = start ]; then
+    check "$n ($mode): rc 0" 0 "$(RC "$n")"; check "$n: go2rtc exec'd" yes "$(EX "$D/go2rtc.pid")"
+  else
+    check "$n ($mode): rc 1" 1 "$(RC "$n")"; check "$n: the refusal line" 1 "$(grep -cxF "$want" "$T/$n.out")"
+    check "$n: go2rtc not exec'd" no "$(EX "$D/go2rtc.pid")"; check "$n: no applied marker" no "$(EX "$D/rtsp-access.applied")"
+    check "$n: content not printed" 0 "$(grep -c 'bad"x' "$T/$n.out")"
+  fi
+}
+L_OPPW='go2rtc-run: ERROR credential file OPPW is not one line of A-Z a-z 0-9 - _; refusing to start'
+# R32: the generator's YAML dump folds a long double-quoted value past column 80, here inside the reference (this is the
+# real generator's shape, tests/test_go2rtc_config_gen.py pins it); go2rtc's ${...} match spans the newline, so must the scan.
+FOLD='  cam1: "exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:${OPPW:no password\
+    \ set}@192.0.2.10:554/ch1 -c copy -f rtsp {output}"'
+refcase f1 auth "$FOLD" OPPW 'bad"x' "$L_OPPW"
+refcase f2 open "$FOLD" OPPW goodValue_1 start
+# R36: every reference is checked, not only the first; the name is cut at the FIRST ":"; a directory refuses (go2rtc would
+# substitute ""); a leading ":" keeps the whole name, as go2rtc does (i > 0).
+refcase f3 auth '  a: "${GOOD}"
+  b: "${OPPW:a:b}"' OPPW 'bad"x' "$L_OPPW"
+refcase f4 open '  password: "${OPPW}"' OPPW DIR "$L_OPPW"
+refcase f5 open '  x: "${:x}"' :x 'bad"x' 'go2rtc-run: ERROR credential file :x is not one line of A-Z a-z 0-9 - _; refusing to start'
+# R35: go2rtc reads filepath.Join(dir, NAME), which cleans the path; a name with "/" is refused whatever the files hold.
+refcase f6 auth '  password: "${nodir/../OPPW}"' OPPW 'bad"x' 'go2rtc-run: ERROR credential reference nodir/../OPPW is not a plain name; refusing to start'
+refcase f7 open '  password: "${OPPW/}"' OPPW goodValue_1 'go2rtc-run: ERROR credential reference OPPW/ is not a plain name; refusing to start'
 PRE='mkdir -p "$(PWF)"' runcase a7
 check "a7: rc 1" 1 "$(RC a7)"; check "a7: D6" 1 "$(grep -c "$D6" "$T/a7.out")"
 check "a7: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "a7: no applied (N6)" no "$(EX "$D/rtsp-access.applied")"

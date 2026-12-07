@@ -414,6 +414,42 @@ class TestRtspPolicy(unittest.TestCase):
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", "QZOPPASS6"), "auth")   # a literal stays as the dumper likes it
         self.assertIn("  password: QZOPPASS6", t.splitlines())
 
+    def test_r34_every_reference_value_quoted(self):        # R34: the whole tree, not only rtsp credentials
+        cfg = ('go2rtc:\n  streams:\n    cam1: ["${X}", "rtsp://h/${Y:d}/s"]\n    cam2: "${Z}"\n'
+               '  webrtc:\n    candidates: ["${CAND}:8555"]\n')
+        rc, d, t, err, *_ = run_rtsp(cfg, "auth")
+        lines = t.splitlines()
+        for want in ('  - "${X}"', '  - "rtsp://h/${Y:d}/s"', '  cam2: "${Z}"', '  - "${CAND}:8555"'):
+            self.assertIn(want, lines)
+        self.assertEqual(d["streams"]["cam1"], ["${X}", "rtsp://h/${Y:d}/s"])   # same values once parsed
+        self.assertIn("  test: exec:/snap/frigate/x1/usr/lib/ffmpeg/8.0/bin/ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=15",
+                      lines)   # a value without ${ keeps today's style
+
+    def test_r32_long_reference_is_folded(self):            # R32: the shape tests/go2rtc-run.test.sh f1 scans
+        v = ("exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:${OPPW:no password set}"
+             "@192.0.2.10:554/ch1 -c copy -f rtsp {output}")
+        rc, d, t, err, *_ = run_rtsp('go2rtc:\n  streams:\n    cam1: "%s"\n' % v, "auth")
+        self.assertIn('  cam1: "exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:${OPPW:no password\\\n'
+                      '    \\ set}@192.0.2.10:554/ch1 -c copy -f rtsp {output}"\n', t)
+        self.assertEqual(d["streams"]["cam1"], v)
+
+    def test_r33_referenced_env_values_checked(self):      # R33: go2rtc's own env: section
+        ERR = "go2rtc-config-gen: ERROR go2rtc env CAM_PW referenced as ${CAM_PW} is not one line of A-Z a-z 0-9 - _; refusing"
+        for env, ref in (("'p\"w'", "${CAM_PW}"), ("'p\\w'", "${CAM_PW:dflt}"), ("'ab: cd'", "${CAM_PW}"),
+                         ('"two\\nlines"', "${CAM_PW}"), ("''", "${CAM_PW}"), ("1234", "${CAM_PW}")):
+            for where in ("  rtsp:\n    username: op\n    password: \"%s\"\n", "  streams:\n    cam1: \"rtsp://u:%s@h/s\"\n"):
+                cfg = "go2rtc:\n  env:\n    CAM_PW: %s\n" % env + where % ref
+                rc, d, t, err, src, *_ = run_rtsp(cfg, "open")
+                self.assertEqual((rc, t, src), (1, None, None), cfg)
+                self.assertIn(ERR, err.splitlines(), cfg)
+                for secret in ('p"w', "p\\w", "ab: cd", "two", "1234"):
+                    self.assertNotIn(secret, err, cfg)
+        for cfg in ("go2rtc:\n  env:\n    CAM_PW: good-Pw_1\n  streams:\n    cam1: \"rtsp://u:${CAM_PW}@h/s\"\n",
+                    "go2rtc:\n  env:\n    OTHER: 'p\"w'\n  streams:\n    cam1: \"rtsp://u:${CAM_PW}@h/s\"\n"):
+            rc, d, t, err, *_ = run_rtsp(cfg, "open")
+            self.assertEqual(rc, 0, cfg)            # a good value, or an unreferenced bad one, is left alone
+            self.assertNotIn("ERROR", err, cfg)
+
     def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")
         self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))

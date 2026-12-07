@@ -92,7 +92,9 @@ if start hub auth "127.0.0.1:RP"; then   # W-15: Home Assistant on the hub reads
 fi
 # E12 (R31-I2): the REAL go2rtc-run, the real generator (host python3) and the real go2rtc in a stub $SNAP tree. A
 # credential file go2rtc would substitute into broken YAML must stop go2rtc-run before go2rtc runs (go2rtc starts on
-# its defaults then: an anonymous API on *:1984 and RTSP on *:8554). runreal NAME MODE PWCONTENT|- [OPPWCONTENT]
+# its defaults then: an anonymous API on *:1984 and RTSP on *:8554). runreal NAME MODE PWCONTENT|- [OPPWCONTENT [fold]]
+# OPPWCONTENT: config.yml references ${OPPW} as the rtsp password, or with "fold" inside a stream long enough for the
+# generator's dump to fold the reference over two lines (R32).
 runreal() {
   local r=$T/$1/run p i; local s=$r/snap
   mkdir -p "$s/bin" "$s/config" "$s/usr/bin" "$s/usr/local/go2rtc/bin" "$r/data/config" "$r/common/credentials" "$r/path"
@@ -102,7 +104,8 @@ runreal() {
   printf '#!/bin/sh\n[ "$*" = "get rtsp.access" ] && echo %s\nexit 0\n' "$2" > "$r/path/snapctl"
   chmod 755 "$s/bin/go2rtc-run" "$s/usr/bin/python3.11" "$s/bin/ezviz-rearm" "$r/path/snapctl"
   printf 'go2rtc:\n  rtsp:\n    listen: "127.0.0.1:%s"\n%s\n  webrtc:\n    listen: "127.0.0.1:%s"\n    candidates: []\n' "$(freeport)" \
-    "$([ -z "${4:-}" ] || printf '    username: op\n    password: "%s"\n' '${OPPW}')" "$(freeport)" > "$r/data/config/config.yml"
+    "$(if [ "${5:-}" = fold ]; then printf '  streams:\n    cam1: "exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:%s@192.0.2.10:554/ch1 -c copy -f rtsp {output}"\n' '${OPPW:no password set}'
+       elif [ -n "${4:-}" ]; then printf '    username: op\n    password: "%s"\n' '${OPPW}'; fi)" "$(freeport)" > "$r/data/config/config.yml"
   [ "$3" = - ] || printf '%s' "$3" > "$r/common/credentials/GO2RTC_RTSP_PASSWORD"
   [ -z "${4:-}" ] || printf '%s' "$4" > "$r/common/credentials/OPPW"
   PATH="$r/path:$PATH" SNAP=$s SNAP_DATA=$r/data SNAP_COMMON=$r/common bash "$s/bin/go2rtc-run" > "$r/out" 2>&1 &
@@ -120,4 +123,9 @@ runreal opq open - 'bad"x'
 check "E12 open, \${OPPW} file with a quote: go2rtc-run exited" no "$ALIVE"; check "E12 open, \${OPPW} with a quote: rc 1" 1 "$RRC"
 check "E12 open, \${OPPW} with a quote: the R31-I2c line" 1 "$(grep -cx 'go2rtc-run: ERROR credential file OPPW is not one line of A-Z a-z 0-9 - _; refusing to start' "$ROUT")"
 check "E12 open, \${OPPW} with a quote: no go2rtc process" 0 "$NG2R"; check "E12 open, \${OPPW} with a quote: no go2rtc log" absent-or-empty "$GLOG"
+runreal fold auth - 'bad"x' fold
+check "E12 auth, \${OPPW:…} folded by the generator: the reference spans two lines in go2rtc.yaml" 1 "$(grep -c '${OPPW:no password\\$' "$T/fold/run/data/go2rtc.yaml")"
+check "E12 auth, folded \${OPPW:…} with a quote: go2rtc-run exited" no "$ALIVE"; check "E12 auth, folded \${OPPW:…}: rc 1" 1 "$RRC"
+check "E12 auth, folded \${OPPW:…}: the R31-I2c line" 1 "$(grep -cx 'go2rtc-run: ERROR credential file OPPW is not one line of A-Z a-z 0-9 - _; refusing to start' "$ROUT")"
+check "E12 auth, folded \${OPPW:…}: no go2rtc process" 0 "$NG2R"; check "E12 auth, folded \${OPPW:…}: no go2rtc log" absent-or-empty "$GLOG"
 exit "$fail"

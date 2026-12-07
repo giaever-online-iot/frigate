@@ -28,7 +28,7 @@ mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
 }
 G=spike/bin/go2rtc-config-gen.py
 mutate "G1 validity tests the username only"   $G 's/for key, value in \(\("rtsp\.username", username\), \("rtsp\.password", password\)\)/for key, value in (("rtsp.username", username),)/' gen
-mutate "G2 placeholder unquoted"               $G 's/QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/SNAP_RTSP_PASSWORD_REF/' gen
+mutate "G2 placeholder unquoted"               $G 's/QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/SNAP_RTSP_PASSWORD_REF/; s/    quote_refs\(cfg\)\n//' gen   # R34: quote_refs quotes it too
 mutate "G3 loopback force dropped"             $G 's/rtsp\["listen"\] = FORCED_RTSP_LOOPBACK_LISTEN/pass/' gen
 mutate "G4 FRIGATE placeholder accepted"       $G 's/FRIGATE_PLACEHOLDER_RE\.fullmatch\(value\)/False/' gen
 mutate "G5 invalid kept in open"               $G 's/for key in \("username", "password"\): rtsp\.pop\(key, None\)  # D7 open: drop invalid/pass  # D7 open: drop invalid/' gen
@@ -92,9 +92,19 @@ mutate "H8 hook ignores starting != applied"    $H 's/\{ \[ "\$W" = "\$S" \] && 
 L=spike/bin/lib-rtsp.sh
 mutate "I2-1 accept any non-empty file"         $L 's/rtsp_pw_usable\(\) \{ rtsp_cred_ok "\$1" 16; \}/rtsp_pw_usable() { [ -f "\$1" ] \&\& [ -r "\$1" ] \&\& grep -q \x27[^[:space:]]\x27 "\$1"; }/' go2rtc-run
 mutate "I2-2 operator refs not checked"         $R 's/if \[ -n "\$REF" \] && \[ -e "\$CRED_DIR\/\$REF" \] && ! rtsp_cred_ok/if false \&\& ! rtsp_cred_ok/' go2rtc-run
-mutate "I2-3 operator ref unquoted"             $G 's/rtsp\[key\] = QuotedStr\(rtsp\[key\]\)/pass/' gen
+mutate "I2-3 operator ref unquoted"             $G 's/    quote_refs\(cfg\)\n/    quote_refs({k: v for k, v in cfg.items() if k != "rtsp"})\n/' gen   # R34 moved I2d into quote_refs
 mutate "I2-4 min length 1 for the snap password" $L 's/rtsp_cred_ok "\$1" 16/rtsp_cred_ok "\$1" 1/' go2rtc-run
 mutate "I2-5 ref default part kept in the name" $R 's/\*\) REF=\$\{REF%%:\*\} ;;/*) ;;/' go2rtc-run
 mutate "I2-6 second line accepted"              $L 's/\[ "\$\(grep -ac \x27\x27 "\$1"\)" = 1 \] && //' go2rtc-run
 mutate "I2-7 invalid file told to restart"      $C 's/if \[ -f "\$PWF" \] && ! rtsp_pw_blank "\$PWF"; then/if false; then/' rtsp-credentials
+# W-16 fix wave 2, FW3 fix round 1 (R32-R36) and the FW1 follow-up (H9).
+mutate "R32 scan line by line"                  $R 's/tr \x27\\n\x27 \x27 \x27 < "\$SNAP_DATA\/go2rtc\.yaml" \| grep -o (\x27[^\x27]*\x27)/grep -o $1 "\$SNAP_DATA\/go2rtc.yaml"/' go2rtc-run
+mutate "R33 env values not checked"             $G 's/if name in env and not/if False and not/' gen
+mutate "R34 only rtsp creds quoted"             $G 's/    quote_refs\(cfg\)\n/    quote_refs(cfg["rtsp"])\n/' gen
+mutate "R35 path-shaped name accepted"          $R 's/case "\$REF" in \*\/\*\)/case "\$REF" in NEVER)/' go2rtc-run
+mutate "R36a only the first reference checked" $R 's/(grep -o \x27[^\x27]*\x27)\)/$1 | head -1)/' go2rtc-run
+mutate "R36b -f instead of -e (directory skipped)" $R 's/\[ -e "\$CRED_DIR\/\$REF" \]/[ -f "\$CRED_DIR\/\$REF" ]/' go2rtc-run
+mutate "R36c name cut at the last colon"        $R 's/REF=\$\{REF%%:\*\}/REF=\${REF%:*}/' go2rtc-run
+mutate "R36d leading colon split like any other" $R 's/""\|:\*\) ;;/"") ;;/' go2rtc-run
+mutate "H9 hook skips when starting == applied, ignoring requested" $H 's/\[ "\$W" = "\$S" \] &&/true \&\&/' configure-rtsp
 exit "$bad"

@@ -60,6 +60,8 @@ dchk "show-credentials command" 'sudo frigate.rtsp-credentials'
 dchk "reset-failed recovery line" 'sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc'
 dchk "new-password line" 'sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc'
 dchk "valid credential file line (R31-I2a)" 'one line of letters, digits, `-` and `_`; the snap'"'"'s own password at least 16 characters; anything else makes go2rtc refuse to start'
+dchk "refusal lines named (R37)" '`go2rtc-run: ERROR credential file NAME is not one line …` or `go2rtc-run: ERROR credential reference NAME is not a plain name …`'
+dchk "env refusal named (R37)" '`go2rtc-config-gen: ERROR go2rtc env NAME …`'
 dchk "HA template" '{{ live.streams.values() | first }}'
 check "README: no 'programs on this machine never do' overclaim" 0 "$(grep -cF -- 'programs on this machine never do' "$R")"
 exit "$fail"
