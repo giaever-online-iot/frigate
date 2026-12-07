@@ -41,4 +41,14 @@ b=$(blk apps rtsp-credentials)
 check "app: command" 1 "$(printf '%s\n' "$b" | grep -cx '    command: bin/rtsp-credentials')"
 check "app: no plugs/daemon/extensions" 0 "$(printf '%s\n' "$b" | grep -cE 'plugs|daemon|extensions')"
 check "script executable" yes "$([ -x spike/bin/rtsp-credentials ] && echo yes || echo no)"
+# Docs (W-16 T9, fixed strings; R12)
+R=README.md
+dchk() { check "README: $1" 1 "$(grep -cF -- "$2" "$R" | sed 's/^[1-9][0-9]*$/1/')"; }
+dchk "rtsp.access options row" '| `rtsp.access` |'
+dchk "Network exposure heading" '## Network exposure'
+dchk "show-credentials command" 'sudo frigate.rtsp-credentials'
+dchk "reset-failed recovery line" 'sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc'
+dchk "new-password line" 'sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc'
+dchk "HA template" '{{ live.streams.values() | first }}'
+check "README: no 'programs on this machine never do' overclaim" 0 "$(grep -cF -- 'programs on this machine never do' "$R")"
 exit "$fail"

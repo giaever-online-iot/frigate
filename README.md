@@ -259,6 +259,7 @@ get`:
 | `tls.cert-profile` | `rsa-4096` | `rsa-4096` \| `ecdsa-p256` | Self-signed certificate type generated on first start (when no cert exists yet). `ecdsa-p256` generates much faster than the RSA-4096 default. |
 | `certsync.interval` | `60` | `10`–`3600` (seconds) | How often the `certsync` daemon checks for a changed TLS certificate on disk and reloads nginx. |
 | `detector` | unset (auto) | `ov` \| `coral` \| `cpu` | Which object detector Frigate is configured to use. **Applied at config render time only** — the first time Frigate starts, or after you delete `config.yml` and restart (see "Camera setup" above). Setting this on an already-configured install has no effect until you regenerate the config. |
+| `rtsp.access` | `auth` | `auth` \| `loopback` \| `open` | Who may use the camera restream on port 8554. `auth`: LAN clients need the snap's login (`sudo frigate.rtsp-credentials`); `loopback`: only this machine; `open`: anyone on the LAN, no login. Changing it restarts go2rtc (a few seconds' gap in recordings). `snap unset` returns to `auth`. See "Network exposure". |
 
 Example:
 
@@ -276,6 +277,37 @@ renders `cpu`, logging this line to the journal:
 Set `detector=coral` explicitly (and delete/regenerate `config.yml`) to use a
 Coral USB Accelerator instead — see the accelerator matrix below for the full setup
 procedure.
+
+## Network exposure
+
+| Port | Bound to | Who can use it |
+|---|---|---|
+| `8971` (`ports.https`) | all addresses | Frigate web UI and API; Frigate login required |
+| `8554` | all addresses (`rtsp.access=loopback`: this machine only) | go2rtc RTSP restream. With `rtsp.access=auth` (the default) LAN clients need the RTSP login; clients that connect to `127.0.0.1` (or `localhost`) never do (go2rtc exempts by the client's address, not by machine) |
+| `8555` | all addresses | WebRTC media, after a signalling exchange through the logged-in web UI |
+| `1984`, `5000`, `5001` | `127.0.0.1` only | go2rtc API and Frigate's internal API |
+
+**The RTSP login.** Since this revision go2rtc asks every LAN client of port 8554 for a username and password. The snap generates the password on first start and keeps it in `/var/snap/frigate/common/credentials/` (root only), never in `config.yml`. Show it with:
+
+    sudo frigate.rtsp-credentials
+
+The login is Basic authentication over plain RTSP: it keeps other LAN users out, but anyone who can capture traffic on your LAN can read it and the video. If nothing on your LAN needs RTSP, `sudo snap set frigate rtsp.access=loopback` is the stronger choice.
+
+**After upgrading:** an RTSP client on another machine that used to connect without a login now gets `401 Unauthorized` until you give it the login. Frigate itself, and any program that connects to `127.0.0.1:8554`, keeps working unchanged. A program on this machine that connects to the machine's LAN address is treated like a LAN client and needs the login too. go2rtc logs `go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'` once.
+
+**Home Assistant.** If its Frigate integration reaches Frigate at `127.0.0.1` (Home Assistant on the same machine), nothing changes: it reads `rtsp://127.0.0.1:8554/...`, which needs no login. If it reaches Frigate at a LAN address (another machine, or the same machine configured with its LAN address), set the Frigate integration's **RTSP URL Template** (advanced mode) to the `ha-template:` line that `sudo frigate.rtsp-credentials` prints, with `<frigate-host>` replaced by this machine's address:
+
+    rtsp://frigate:<password>@<frigate-host>:8554/{{ live.streams.values() | first }}
+
+The integration uses the template only for cameras whose stream it has already found. `rtsp.access=loopback` stops RTSP live video in a Home Assistant that does not connect over `127.0.0.1`.
+
+**Your own login instead.** A `go2rtc: rtsp: {username: ..., password: ...}` block in `config.yml` (both set, not empty, not the `{FRIGATE_...}` form, which this snap does not substitute) replaces the snap's login; `sudo frigate.rtsp-credentials` then says so. Note that Frigate shows that password to every logged-in Frigate user through its API. After editing it, run `sudo snap restart frigate.go2rtc`: Frigate's own restart does not regenerate go2rtc's configuration. An `rtsp.listen` of a single LAN address, or an empty one, stops Frigate's own camera inputs, which read `rtsp://127.0.0.1:8554`.
+
+**New password:** `sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc`, then update every LAN client.
+
+**If go2rtc will not start** and its journal says `go2rtc-run: ERROR rtsp credentials unavailable; refusing to start`, the password file is not usable (for example it is a directory, or cannot be written). Fix the cause, then run `sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc` (a plain restart is refused for a short while after repeated failures).
+
+**Reverting** to an older revision (`snap revert frigate`) brings back the old, login-free restream; the password file stays and is used again when you refresh forward. Hold refreshes (`sudo snap refresh --hold frigate`) if you want to stay on the older revision.
 
 ## Upgrading to 0.18
 
