@@ -182,7 +182,7 @@ class RealDemuxer(unittest.TestCase):
     monotonic PTS that equal the unwrapped RTP ts across a 32-bit wrap, and the clip decodes with 0 errors."""
 
     def test_real_ffmpeg_reads_monotonic_pts_across_the_wrap(self):
-        from test_probe import real_ffmpeg
+        from fixtures import real_ffmpeg
         import fakecam
         ff = real_ffmpeg()
         tmp = fixtures.tmpdir(self)

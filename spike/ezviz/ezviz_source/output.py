@@ -5,16 +5,21 @@ camera's RTP timestamp (mpegts.py: unwrapped, re-based on a jump) and ffmpeg rea
 HEVC and lets ffmpeg stamp by arrival time."""
 import ctypes
 import os
+import select
 import signal
 import subprocess
 import time
 
 from . import mpegts
-from .constants import PUBLISH_HOLD_S, TIMESTAMP_MODE
+from .constants import OUTPUT_STALL_S, PUBLISH_HOLD_S, TIMESTAMP_MODE
 
 
 class FfmpegExited(Exception):
     pass
+
+
+class OutputStalled(FfmpegExited):
+    """ffmpeg is alive but has taken no byte for OUTPUT_STALL_S (W-27 D2)."""
 
 
 def child_argv(ffmpeg: str, url: str, mode: str) -> list:
@@ -59,6 +64,9 @@ class Output:
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       env=child_env(), preexec_fn=_make_pdeathsig(os.getpid()), close_fds=True, bufsize=0)
         self.pid = self._proc.pid
+        os.set_blocking(self._proc.stdin.fileno(), False)    # the helper's end only: write_au polls with a deadline
+        self._poll = select.poll()
+        self._poll.register(self._proc.stdin.fileno(), select.POLLOUT)
 
     def write_au(self, au: bytes, is_idr: bool, ts=None) -> None:
         """`ts`: the access unit's RTP timestamp, required in "rtp" mode (the clock starts at the first IDR
@@ -73,14 +81,22 @@ class Output:
         if self._mux is not None:
             au = self._mux.mux(au, self._clock.pts(ts), is_idr)
         view = memoryview(au)
-        try:
-            while len(view):
+        deadline = time.monotonic() + OUTPUT_STALL_S
+        while len(view):
+            try:
                 n = self._proc.stdin.write(view)
-                if not n:
-                    raise FfmpegExited("ffmpeg stdin accepted no bytes")
-                view = view[n:]
-        except (BrokenPipeError, ValueError, OSError) as e:
-            raise FfmpegExited("ffmpeg stdin closed") from e
+            except (BrokenPipeError, ValueError, OSError) as e:
+                raise FfmpegExited("ffmpeg stdin closed") from e
+            if n is None:                                      # O_NONBLOCK: the pipe is full (N2)
+                left = deadline - time.monotonic()
+                if left <= 0:                                  # D2 deadline
+                    raise OutputStalled("no byte accepted for %d s" % OUTPUT_STALL_S)
+                self._poll.poll(left * 1000)                   # a SIGTERM's Terminating still interrupts this (D17)
+                continue
+            if not n:
+                raise FfmpegExited("ffmpeg stdin accepted no bytes")
+            view = view[n:]
+            deadline = time.monotonic() + OUTPUT_STALL_S       # progress restarts the clock (D2)
         if first:
             self._first_idr = self._now()
 

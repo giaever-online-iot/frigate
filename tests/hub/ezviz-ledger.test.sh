@@ -61,5 +61,11 @@ check "two P2 ends and an open P2: open=P2 latched=1, exit 1" "1 1" "$(rc op) $(
 check "no open session: open=-" 1 "$(O op | grep -c '^ledger cam2: .* open=- latched=0 ')"
 PRE="{ L 0 attempt; echo '== cam2'; L 9 stop; } > $S/cam1.ledger" run m --
 check "a ledger line that looks like a header: malformed answer, no counts, exit 1" "1 0" "$(rc m) $(O m | grep -c '^ledger ')"
+# W-27 D8: an end that carries a why counts as <ev>+<why> next to the plain classes
+LW() { printf '{"t":%s,"ev":"%s","dur":null,"why":%s}\n' "$(( E + $1 ))" "$2" "$3"; }   # LW <offset> <ev> <why json>
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 output_end '\"stall\"'; L 3100 attempt; L 3102 login_ok; L 3110 published; } > $S/cam1.ledger" run w1 --
+check "a stall is counted as output_end+stall" 1 "$(O w1 | grep -c 'ends=output_end+stall:1 ')"
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 session_end 7; } > $S/cam1.ledger" run w2 --
+check "a non-string why counts as the plain class, no crash (Review Focus 5)" "0 1" "$(rc w2) $(O w2 | grep -c 'ends=session_end:1 ')"
 [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
 exit "$fail"

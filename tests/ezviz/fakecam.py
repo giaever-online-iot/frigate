@@ -157,7 +157,7 @@ class Server:
     def __init__(self, code: str, es, *, port: int = 0, stats_path=None, reject: bool = False,
                  silent_before_challenge: bool = False, silent_after_login: bool = False, close_after_s=None,
                  stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
-                 desc_stream_type=None, real_shape: bool = False):
+                 desc_stream_type=None, real_shape: bool = False, no_video_after_s=None):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -169,8 +169,9 @@ class Server:
         self.ledger_at_accept, self.fps = ledger_at_accept, fps
         self.desc_stream_type = desc_stream_type      # None: no 0x45 descriptors (the legacy PT 96 route)
         self.real_shape = real_shape
+        self.no_video_after_s = no_video_after_s      # W-27: from here on only the audio-like PT-104 frame is sent
         self._stats = {"connects": 0, "logins_ok": 0, "logins_rejected": 0, "keepalives": 0, "media_sessions": 0,
-                       "attempt_on_disk_at_accept": []}
+                       "attempt_on_disk_at_accept": [], "no_video_at": None}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._sessions = set()
@@ -341,6 +342,16 @@ class Server:
                     return
                 if self.stall_after_s is not None and elapsed >= self.stall_after_s:
                     return                           # silent, socket left open
+                if self.no_video_after_s is not None and elapsed >= self.no_video_after_s:
+                    with self._lock:
+                        first = self._stats["no_video_at"] is None
+                        if first:
+                            self._stats["no_video_at"] = time.time()
+                            self._write_stats_locked()
+                    sock.sendall(media_frame(k, k * 320, True, b"\xd5" * 160, pt=104))   # audio-like only
+                    k += 1
+                    self._stop.wait(max(0.0, t0 + k / self.fps - time.monotonic()))
+                    continue
                 if self.real_shape:
                     out, seq = self._real_shape_picture(k, seq)
                     sock.sendall(out)
@@ -386,6 +397,8 @@ def main(argv=None) -> int:
     ap.add_argument("--ledger-at-accept")
     ap.add_argument("--real-shape", action="store_true",
                     help="the real camera's shape: hevc announced on PT 15 by PT-112 packets, video on PT 96, audio PT 104")
+    ap.add_argument("--no-video-after-s", type=float,
+                    help="from N s after the media session starts, send only the audio-like PT-104 frame")
     ap.add_argument("--desc-stream-type", type=lambda v: int(v, 0),
                     help="send a 0x45 descriptor (this stream type, PT 96) on each picture's first packet")
     a = ap.parse_args(argv)
@@ -395,7 +408,8 @@ def main(argv=None) -> int:
     srv = Server(a.code, a.es, port=a.port, stats_path=a.stats, reject=a.reject,
                  silent_before_challenge=a.silent_before_challenge, silent_after_login=a.silent_after_login,
                  close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, no_media=a.no_media,
-                 ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape)
+                 ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
+                 no_video_after_s=a.no_video_after_s)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")
