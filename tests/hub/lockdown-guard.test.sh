@@ -18,7 +18,9 @@ new_hub() { local H=$T/$1; mkdir -p "$H/st" "$H/fw" "$H/etc/ufw" "$H/proc"; chmo
 genv() { local H=$T/$1; echo PATH="$STUBS:$PATH" ST="$H/st" HUBFW_DIR="$H/fw" HUBFW_UFW="$STUBS/ufw" HUBFW_UFW_ETC="$H/etc" HUBFW_PROC="$H/proc" \
   HUBFW_PID="${PID:-990}" HUBFW_SELF="$(realpath "$G")" HUBFW_SHIELD="$STUBS/hub-fw-shield.sh"; }
 # (the mutation script copies the guard to "$M/ufw-guard.sh", so the basename, and every 'ufw-guard\.sh revert$' check, still hold)
+# shellcheck disable=SC2046  # genv prints KEY=VALUE words with no spaces (mktemp paths, stub paths); word splitting is the intent
 g()    { local n=$1; shift; env $(genv "$n") timeout 30 dash "$G" "$@" > "$T/$n.out" 2> "$T/$n.err"; echo $? > "$T/$n.rc"; }
+# shellcheck disable=SC2046  # same: genv output is space-free KEY=VALUE words
 fire() { env $(genv "$1") sh -c "$(cat "$T/$1/st/timer.cmd")" > "$T/$1.fire" 2>&1; }
 rc()   { cat "$T/$1.rc"; }; S() { echo "$T/$1/st"; }
 uactive() { [ -e "$(S "$1")/ufw.enabled" ] && echo active || echo inactive; }
