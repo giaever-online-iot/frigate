@@ -24,14 +24,24 @@ case_ loopop loopback operator -; check "loopback wins over operator (scope firs
 case_ off off none -;       check "off line" "RTSP listener is off" "$(O off)"
 case_ op lan operator -;    check "operator line" "RTSP login: the operator's credentials in config.yml (go2rtc.rtsp) are in use" "$(O op)"
 case_ none lan none -;      check "none line" "no RTSP credential is in use; LAN clients connect without a login (rtsp.access=open)" "$(O none)"
-case_ snap lan snap 'QZPWTOKEN'
+case_ snap lan snap 'QZPWTOKEN0123456789\n'
 check "snap: 3 lines" 3 "$(O snap | wc -l)"
 check "snap: line 1" "username: frigate" "$(O snap | sed -n 1p)"
-check "snap: line 2" "password: QZPWTOKEN" "$(O snap | sed -n 2p)"
-check "snap: line 3" 'ha-template: rtsp://frigate:QZPWTOKEN@<frigate-host>:8554/{{ live.streams.values() | first }}' "$(O snap | sed -n 3p)"
-case_ crlf lan snap 'QZPWCR\r\n'; check "CRLF file: no CR printed (Review Focus 2)" 0 "$(O crlf | grep -c $'\r')"; check "CRLF file: value" "password: QZPWCR" "$(O crlf | sed -n 2p)"
+check "snap: line 2" "password: QZPWTOKEN0123456789" "$(O snap | sed -n 2p)"
+check "snap: line 3" 'ha-template: rtsp://frigate:QZPWTOKEN0123456789@<frigate-host>:8554/{{ live.streams.values() | first }}' "$(O snap | sed -n 3p)"
+case_ nonl lan snap 'QZPWTOKEN0123456789'; check "no trailing newline: value" "password: QZPWTOKEN0123456789" "$(O nonl | sed -n 2p)"
+# R31-I2a/b: a non-blank file go2rtc-run would refuse (here CRLF, a quote): nothing printed, and the owner is told to
+# remove it, not that a restart fixes it.
+INV="the RTSP password file is not one line of A-Z a-z 0-9 - _ (16 or more); remove it and restart go2rtc to generate a new one"
+case_ crlf lan snap 'QZPWTOKEN0123456789\r\n'; check "CRLF file: rc 1" 1 "$(RC crlf)"; check "CRLF file: stdout empty" 0 "$(wc -c < "$T/crlf/out")"
+check "CRLF file: message" "$INV" "$(E crlf)"
+case_ quote lan snap 'QZPW"TOKEN0123456789'; check "quote: rc 1" 1 "$(RC quote)"; check "quote: stdout empty" 0 "$(wc -c < "$T/quote/out")"
+check "quote: message" "$INV" "$(E quote)"
+case_ short lan snap 'QZPWTOKEN012345'; check "15 characters: rc 1" 1 "$(RC short)"; check "15 characters: message" "$INV" "$(E short)"
+case_ nopw lan snap -; check "missing file: rc 1" 1 "$(RC nopw)"; check "missing file: message" "the RTSP password file is missing or unusable; restart go2rtc" "$(E nopw)"
 case_ dir lan snap DIR;    check "directory: rc 1" 1 "$(RC dir)"; check "directory: message" "the RTSP password file is missing or unusable; restart go2rtc" "$(E dir)"
 case_ blank lan snap '  \n'; check "whitespace-only: rc 1" 1 "$(RC blank)"
+check "whitespace-only: message (a restart regenerates it)" "the RTSP password file is missing or unusable; restart go2rtc" "$(E blank)"
 case_ odd lan bogus -;     check "unexpected source: rc 1" 1 "$(RC odd)"; check "unexpected: message" "unexpected marker value; restart go2rtc" "$(E odd)"
 case_ odd2 wan snap 'QZPW'; check "unexpected scope: rc 1" 1 "$(RC odd2)"
 # Packaging (same block helper as tests/w23-packaging.test.sh)
@@ -49,6 +59,7 @@ dchk "Network exposure heading" '## Network exposure'
 dchk "show-credentials command" 'sudo frigate.rtsp-credentials'
 dchk "reset-failed recovery line" 'sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc'
 dchk "new-password line" 'sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc'
+dchk "valid credential file line (R31-I2a)" 'one line of letters, digits, `-` and `_`; the snap'"'"'s own password at least 16 characters; anything else makes go2rtc refuse to start'
 dchk "HA template" '{{ live.streams.values() | first }}'
 check "README: no 'programs on this machine never do' overclaim" 0 "$(grep -cF -- 'programs on this machine never do' "$R")"
 exit "$fail"

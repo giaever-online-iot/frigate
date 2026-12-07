@@ -32,8 +32,9 @@ cred_fail() { rm -f "$PW_FILE.tmp"; echo "go2rtc-run: ERROR rtsp credentials una
 # W-16 PD3 (A6 SF4): created in every mode; its existence marks "a W-16 revision ran here" and survives a revert.
 { mkdir -p "$CRED_DIR" && chmod 0700 "$CRED_DIR"; } || cred_fail
 if [ "$MODE" = auth ]; then
-    # D5: (re)generate only when missing, or a regular file that is unusable; a non-regular path is left alone.
-    if [ ! -e "$PW_FILE" ] || { [ -f "$PW_FILE" ] && ! rtsp_pw_usable "$PW_FILE"; }; then
+    # D5 (R31-I2b): (re)generate only when missing, or a regular file that is blank; a non-regular path, or a non-blank
+    # file that fails the content rule, is left alone and D6 refuses to start.
+    if [ ! -e "$PW_FILE" ] || { [ -f "$PW_FILE" ] && rtsp_pw_blank "$PW_FILE"; }; then
         # R22: the D3 notice is owed from here on, and stays owed across a kill (e.g. the configure hook's
         # install/first-refresh restart) until a start gets past the generator and the marker reads below.
         : > "$SNAP_DATA/rtsp-d3.pending"
@@ -49,6 +50,17 @@ fi
     "$SNAP" \
     "$SNAP_DATA/go2rtc.yaml" \
     "$SNAP_DATA/ezviz/cameras"
+# R31-I2c: in every mode, each ${NAME} or ${NAME:default} in go2rtc.yaml whose $CRED_DIR/NAME exists must pass the content
+# rule (go2rtc substitutes it into the YAML text; a broken YAML starts go2rtc on its defaults). The name is printed, never
+# the content. go2rtc splits at the first ":" only after the first character, as here.
+REFS=$(grep -o '\${[^{}][^{}]*}' "$SNAP_DATA/go2rtc.yaml") || true
+while IFS= read -r REF; do
+    REF=${REF#??}; REF=${REF%?}
+    case "$REF" in ""|:*) ;; *) REF=${REF%%:*} ;; esac
+    if [ -n "$REF" ] && [ -e "$CRED_DIR/$REF" ] && ! rtsp_cred_ok "$CRED_DIR/$REF" 1; then
+        echo "go2rtc-run: ERROR credential file $REF is not one line of A-Z a-z 0-9 - _; refusing to start" >&2; exit 1
+    fi
+done <<< "$REFS"
 SCOPE=""; SOURCE=""
 read -r SCOPE < "$SNAP_DATA/rtsp-listen.scope" || true
 read -r SOURCE < "$SNAP_DATA/rtsp-credentials.source" || true

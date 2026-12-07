@@ -90,4 +90,34 @@ if start hub auth "127.0.0.1:RP"; then   # W-15: Home Assistant on the hub reads
   check "E11 hub shape: source marker" snap "$(cat "$T/hub/rtsp-credentials.source")"
   stop
 fi
+# E12 (R31-I2): the REAL go2rtc-run, the real generator (host python3) and the real go2rtc in a stub $SNAP tree. A
+# credential file go2rtc would substitute into broken YAML must stop go2rtc-run before go2rtc runs (go2rtc starts on
+# its defaults then: an anonymous API on *:1984 and RTSP on *:8554). runreal NAME MODE PWCONTENT|- [OPPWCONTENT]
+runreal() {
+  local r=$T/$1/run p i; local s=$r/snap
+  mkdir -p "$s/bin" "$s/config" "$s/usr/bin" "$s/usr/local/go2rtc/bin" "$r/data/config" "$r/common/credentials" "$r/path"
+  cp spike/bin/go2rtc-run spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$s/bin/"; cp "$GEN" "$s/bin/go2rtc-config-gen.py"
+  cp spike/config/go2rtc.yaml.in "$s/config/"; ln -s "$G2R" "$s/usr/local/go2rtc/bin/go2rtc"
+  printf '#!/bin/sh\nexec python3 "$@"\n' > "$s/usr/bin/python3.11"; printf '#!/bin/sh\nexit 0\n' > "$s/bin/ezviz-rearm"
+  printf '#!/bin/sh\n[ "$*" = "get rtsp.access" ] && echo %s\nexit 0\n' "$2" > "$r/path/snapctl"
+  chmod 755 "$s/bin/go2rtc-run" "$s/usr/bin/python3.11" "$s/bin/ezviz-rearm" "$r/path/snapctl"
+  printf 'go2rtc:\n  rtsp:\n    listen: "127.0.0.1:%s"\n%s\n  webrtc:\n    listen: "127.0.0.1:%s"\n    candidates: []\n' "$(freeport)" \
+    "$([ -z "${4:-}" ] || printf '    username: op\n    password: "%s"\n' '${OPPW}')" "$(freeport)" > "$r/data/config/config.yml"
+  [ "$3" = - ] || printf '%s' "$3" > "$r/common/credentials/GO2RTC_RTSP_PASSWORD"
+  [ -z "${4:-}" ] || printf '%s' "$4" > "$r/common/credentials/OPPW"
+  PATH="$r/path:$PATH" SNAP=$s SNAP_DATA=$r/data SNAP_COMMON=$r/common bash "$s/bin/go2rtc-run" > "$r/out" 2>&1 &
+  p=$!; PIDS+=("$p")
+  for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
+  ALIVE=$(kill -0 "$p" 2>/dev/null && echo yes || echo no); NG2R=$(pgrep -fc "$s/usr/local/go2rtc/bin/go2rtc")
+  kill "$p" 2>/dev/null; wait "$p"; RRC=$?
+  GLOG=$([ -s "$r/data/go2rtc-logs/current" ] && echo non-empty || echo absent-or-empty); ROUT=$r/out
+}
+runreal pwq auth 'ab"cdefghijklmnopq'
+check "E12 password with a quote: go2rtc-run exited" no "$ALIVE"; check "E12 password with a quote: rc 1" 1 "$RRC"
+check "E12 password with a quote: the D6 line" 1 "$(grep -cx 'go2rtc-run: ERROR rtsp credentials unavailable; refusing to start' "$ROUT")"
+check "E12 password with a quote: no go2rtc process" 0 "$NG2R"; check "E12 password with a quote: no go2rtc log" absent-or-empty "$GLOG"
+runreal opq open - 'bad"x'
+check "E12 open, \${OPPW} file with a quote: go2rtc-run exited" no "$ALIVE"; check "E12 open, \${OPPW} with a quote: rc 1" 1 "$RRC"
+check "E12 open, \${OPPW} with a quote: the R31-I2c line" 1 "$(grep -cx 'go2rtc-run: ERROR credential file OPPW is not one line of A-Z a-z 0-9 - _; refusing to start' "$ROUT")"
+check "E12 open, \${OPPW} with a quote: no go2rtc process" 0 "$NG2R"; check "E12 open, \${OPPW} with a quote: no go2rtc log" absent-or-empty "$GLOG"
 exit "$fail"

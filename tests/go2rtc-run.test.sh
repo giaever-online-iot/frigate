@@ -22,6 +22,7 @@ if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
 fi
 printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
 [ -n "${STUB_GEN_FAIL:-}" ] && exit 1   # the generator fails (or the unit is killed) after the password exists
+printf '%s\n' "${STUB_G2R_YAML:-}" > "$SNAP_DATA/go2rtc.yaml"   # R31-I2c: go2rtc-run scans it for ${NAME} references
 for a in "$@"; do case "$a" in --marker-dir=*) md=${a#--marker-dir=} ;; esac; done
 if [ -n "${md:-}" ]; then echo "${STUB_SCOPE:-lan}" > "$md/rtsp-listen.scope"; echo "${STUB_SOURCE:-snap}" > "$md/rtsp-credentials.source"; fi
 exit 0
@@ -99,8 +100,10 @@ check "a3: file created" yes "$(EX "$(PWF)")"; check "a3: D3 count 0" 0 "$(grep 
 check "a3: D3 pending flag consumed" no "$(EX "$D/rtsp-d3.pending")"
 runcase a4 STUB_SOURCE=operator
 check "a4: D3 count 0" 0 "$(grep -c "$D3" "$T/a4.out")"
-for v in 'QZHAND\n' 'QZHAND\r\n'; do
+# R31-I2a: an owner-written password is kept and used when it is one line of [A-Za-z0-9_-], at least 16 characters.
+for v in 'QZHANDWRITTEN0123456789abcdefghi\n' 'QZHANDWRITTEN0123456789abcdefghi' 'QZHAND_writ-0016'; do
   PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"; cp \"\$(PWF)\" \"\$T/a5.want\"" runcase a5
+  check "a5 ($v): rc 0" 0 "$(RC a5)"; check "a5 ($v): go2rtc exec'd" yes "$(EX "$D/go2rtc.pid")"
   check "a5 ($v): content unchanged" same "$(cmp -s "$(PWF)" "$T/a5.want" && echo same || echo changed)"
   check "a5 ($v): no pw call" 0 "$(NPW)"; check "a5 ($v): D3 count 0" 0 "$(grep -c "$D3" "$T/a5.out")"
   check "a5 ($v): no D3 pending flag" no "$(EX "$D/rtsp-d3.pending")"
@@ -108,6 +111,36 @@ done
 for v in '' '  \n'; do
   PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"" runcase a6
   check "a6 ('$v'): regenerated" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"; check "a6 ('$v'): rc 0" 0 "$(RC a6)"
+done
+# R31-I2a/b: a non-blank password file that is not one line of [A-Za-z0-9_-] (16 or more) is NOT regenerated (the owner
+# wrote it) and go2rtc never runs: go2rtc would substitute it into the YAML text, and a broken YAML starts it on its
+# defaults (an anonymous API and RTSP on every interface). The seed is written with printf %b from fixed fake values.
+i=0
+for v in 'ab"cdefghijklmnopq' 'ab\\cdefghijklmnopq' 'abcdefghijklmnop\nqrstuvwxyz012345' 'abcdefgh: ijklmnop' 'abcdefgh#ijklmnopq' \
+         '#abcdefghijklmnop' 'abcdefghijklmno' 'QZVALIDTOKEN0123456789abcdefghij\r\n' 'abcdefghijklmnopq\0'; do
+  i=$((i+1)); printf '%b' "$v" > "$T/bad$i.seed"
+  PRE="mkdir -p \"\$C/credentials\"; cp \"\$T/bad$i.seed\" \"\$(PWF)\"" runcase bad$i
+  check "bad$i ($v): rc 1" 1 "$(RC bad$i)"; check "bad$i ($v): D6" 1 "$(grep -c "$D6" "$T/bad$i.out")"
+  check "bad$i ($v): go2rtc not exec'd" no "$(EX "$D/go2rtc.pid")"; check "bad$i ($v): no pw call" 0 "$(NPW)"
+  check "bad$i ($v): file not overwritten" same "$(cmp -s "$(PWF)" "$T/bad$i.seed" && echo same || echo changed)"
+  check "bad$i ($v): no applied marker" no "$(EX "$D/rtsp-access.applied")"
+done
+# R31-I2c: a ${NAME} reference in go2rtc.yaml whose $CRED_DIR/NAME file exists must name one line of [A-Za-z0-9_-], in
+# every mode; the name is printed, never the content. A reference without a file is left alone.
+REFL='^go2rtc-run: ERROR credential file OPPW is not one line of A-Z a-z 0-9 - _; refusing to start$'
+for c in 'o1 auth ${OPPW} bad"x' 'o2 open ${OPPW} bad"x' 'o3 loopback ${OPPW:dflt} bad"x' 'o4 auth ${OPPW} goodValue_1' \
+         'o5 open ${OPPW} goodValue_1' 'o6 auth ${NOFILE} -' 'o7 open ${OPPW} two\nlines'; do
+  read -r n mode ref val <<< "$c"
+  if [ "$val" = - ]; then PRE='mkdir -p "$C/credentials"'
+  else printf '%b' "$val" > "$T/$n.seed"; PRE="mkdir -p \"\$C/credentials\"; cp \"\$T/$n.seed\" \"\$C/credentials/OPPW\""; fi
+  PRE="$PRE" runcase "$n" STUB_ACCESS="$mode" "STUB_G2R_YAML=  password: \"$ref\""
+  case "$val" in
+    goodValue_1|-) check "$n ($mode $ref $val): rc 0" 0 "$(RC "$n")"; check "$n: go2rtc exec'd" yes "$(EX "$D/go2rtc.pid")"
+                   check "$n: no refusal line" 0 "$(grep -c 'refusing to start' "$T/$n.out")" ;;
+    *) check "$n ($mode $ref): rc 1" 1 "$(RC "$n")"; check "$n: the R31-I2c line" 1 "$(grep -c "$REFL" "$T/$n.out")"
+       check "$n: go2rtc not exec'd" no "$(EX "$D/go2rtc.pid")"; check "$n: no applied marker" no "$(EX "$D/rtsp-access.applied")"
+       check "$n: content not printed" 0 "$(grep -c 'bad"x\|lines' "$T/$n.out")" ;;
+  esac
 done
 PRE='mkdir -p "$(PWF)"' runcase a7
 check "a7: rc 1" 1 "$(RC a7)"; check "a7: D6" 1 "$(grep -c "$D6" "$T/a7.out")"

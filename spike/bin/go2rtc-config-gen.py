@@ -224,6 +224,9 @@ def apply_rtsp_policy(cfg, operator_rtsp, mode):
     if not problems and has_op:
         log("operator rtsp credentials in use")
         refs = ref_keys(username, password)
+        for key in ("username", "password"):
+            if "rtsp." + key in refs:
+                rtsp[key] = QuotedStr(rtsp[key])  # R31-I2d: a ${...} value is never a plain scalar
         if refs:
             log("WARNING operator go2rtc.rtsp %s is a ${...} reference; go2rtc serves it "
                 "literally if it does not resolve" % ", ".join(refs))

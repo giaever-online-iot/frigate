@@ -405,6 +405,15 @@ class TestRtspPolicy(unittest.TestCase):
         self.assertIn("operator go2rtc.rtsp rtsp.password is a ${...} reference", err)
         self.assertNotIn("SOME_NAME", err)
 
+    def test_operator_ref_emitted_double_quoted(self):      # R31-I2d: never a plain scalar
+        for mode in ("auth", "open"):
+            rc, d, t, err, src, *_ = run_rtsp(OP % ('"${MYUSER:op}"', '"${MYPW}"'), mode)
+            self.assertEqual((rc, src), (0, "operator\n"), mode)
+            self.assertIn('  password: "${MYPW}"', t.splitlines(), mode)
+            self.assertIn('  username: "${MYUSER:op}"', t.splitlines(), mode)
+        rc, d, t, err, src, *_ = run_rtsp(OP % ("op", "QZOPPASS6"), "auth")   # a literal stays as the dumper likes it
+        self.assertIn("  password: QZOPPASS6", t.splitlines())
+
     def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")
         self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))

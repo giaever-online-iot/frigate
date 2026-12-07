@@ -305,6 +305,8 @@ The integration uses the template only for cameras whose stream it has already f
 
 **New password:** `sudo rm /var/snap/frigate/common/credentials/GO2RTC_RTSP_PASSWORD && sudo snap restart frigate.go2rtc`, then update every LAN client.
 
+**A valid credential file** in `/var/snap/frigate/common/credentials/` (the snap's password, or a file your `go2rtc:` section references as `${NAME}`) is one line of letters, digits, `-` and `_`; the snap's own password at least 16 characters; anything else makes go2rtc refuse to start.
+
 **If go2rtc will not start** and its journal says `go2rtc-run: ERROR rtsp credentials unavailable; refusing to start`, the password file is not usable (for example it is a directory, or cannot be written). Fix the cause, then run `sudo systemctl reset-failed snap.frigate.go2rtc.service && sudo snap restart frigate.go2rtc` (a plain restart is refused for a short while after repeated failures).
 
 **Reverting** to an older revision (`snap revert frigate`) brings back the old, login-free restream; the password file stays and is used again when you refresh forward. Hold refreshes (`sudo snap refresh --hold frigate`) if you want to stay on the older revision.

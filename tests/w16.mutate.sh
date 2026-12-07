@@ -42,13 +42,13 @@ mutate "G12 default marker dir not the output dir" $G 's/marker_dir = os\.path\.
 R=spike/bin/go2rtc-run
 mutate "R1 -s instead of the non-whitespace test" spike/bin/lib-rtsp.sh 's/grep -q \x27\[\^\[:space:\]\]\x27 "\$1"/[ -s "\$1" ]/' go2rtc-run gen
 mutate "R2 no D6 check"                $R 's/    rtsp_pw_usable "\$PW_FILE" \|\| cred_fail   # D6: fail closed\n//' go2rtc-run
-mutate "R3 regenerate on every start"  $R 's/if \[ ! -e "\$PW_FILE" \] \|\| \{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}; then/if true; then/' go2rtc-run
+mutate "R3 regenerate on every start"  $R 's/if \[ ! -e "\$PW_FILE" \] \|\| \{ \[ -f "\$PW_FILE" \] && rtsp_pw_blank "\$PW_FILE"; \}; then/if true; then/' go2rtc-run
 mutate "R4 credentials dir only in auth (SF4)" $R 's/\{ mkdir -p "\$CRED_DIR" && chmod 0700 "\$CRED_DIR"; \} \|\| cred_fail\n/[ "\$MODE" != auth ] || { mkdir -p "\$CRED_DIR" \&\& chmod 0700 "\$CRED_DIR"; } || cred_fail\n/' go2rtc-run
 mutate "R5 notice ignores the scope"   $R 's/\[ "\$SCOPE" = lan \] && //' go2rtc-run
 mutate "R6 CREDENTIALS_DIRECTORY not exported" $R 's/export CREDENTIALS_DIRECTORY="\$CRED_DIR"\n//' go2rtc-run
 mutate "R7 applied written before the D6 check" $R 's/(\{ mkdir -p "\$CRED_DIR" && chmod 0700 "\$CRED_DIR"; \} \|\| cred_fail\n)/$1printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access.applied"\n/' go2rtc-run
 mutate "R8 bad mode accepted"          $R 's/rtsp_access_valid "\$MODE" \|\|/true ||/' go2rtc-run
-mutate "R9 directory overwritten"      $R 's/\{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}/! rtsp_pw_usable "\$PW_FILE"/' go2rtc-run
+mutate "R9 directory overwritten"      $R 's/\{ \[ -f "\$PW_FILE" \] && rtsp_pw_blank "\$PW_FILE"; \}/rtsp_pw_blank "\$PW_FILE"/' go2rtc-run
 P=tests/lib-rtsp-probe.sh
 mutate "P1 probe drops the token"            $P 's/hdr="Authorization: Basic/hdr="X-Ignored: Basic/' lib-rtsp-probe
 mutate "P2 loopback accepted as LAN address" $P 's/\x27\x27\|127\.\*\) return 1/\x27\x27) return 1/' lib-rtsp-probe
@@ -65,7 +65,7 @@ C=spike/bin/rtsp-credentials
 mutate "C1 loopback scope not recognised" $C 's/  loopback\) echo "RTSP is bound/  loopbackX) echo "RTSP is bound/' rtsp-credentials
 mutate "C2 non-root allowed"            $C 's/\[ "\$\(id -u\)" -eq 0 \] \|\|/true ||/' rtsp-credentials
 mutate "C3 missing markers exit 0"      $C 's/go2rtc has not started on this revision" >&2; exit 1/go2rtc has not started on this revision" >&2; exit 0/' rtsp-credentials
-mutate "C4 CR kept"                     $C 's/PW=\$\{PW%\$\x27\\r\x27\}/:/' rtsp-credentials
+mutate "C4 an unusable file is printed"  $C 's/if ! rtsp_pw_usable "\$PWF"; then/if false; then/' rtsp-credentials   # R31-I2: replaces "CR kept" (a CR now fails the rule)
 V=tests/lib-rtsp-v12.sh
 mutate "V1 SF4: PRE-W16 is a hard FAIL"   $V 's/printf \x27SKIP\\trtsp V12: PRE-W16/printf \x27FAIL\\trtsp V12: PRE-W16/' lib-rtsp-v12
 mutate "V2 revert not caught"             $V 's/printf \x27FAIL\\trtsp V12: pre-W-16 after revert \(markers missing/printf \x27SKIP\\trtsp V12: pre-W-16 after revert (markers missing/' lib-rtsp-v12
@@ -88,4 +88,13 @@ mutate "H6 hook ignores the starting stamp"     $H 's/if \[ -n "\$S" \]; then/if
 # W-16 fix wave 2 (I1): a stale applied marker must not skip a restart while a start is in flight.
 mutate "H7 hook prefers applied over starting"  $H 's/if \[ -n "\$S" \]; then/if [ -n "\$S" ] && [ -z "\$A" ]; then/' configure-rtsp
 mutate "H8 hook ignores starting != applied"    $H 's/\{ \[ "\$W" = "\$S" \] && \[ "\$S" = "\$A" \]; \}/[ "\$W" = "\$S" ]/' configure-rtsp
+# W-16 fix wave 2 (I2, R31): a credential file that breaks go2rtc's YAML must make go2rtc-run fail closed.
+L=spike/bin/lib-rtsp.sh
+mutate "I2-1 accept any non-empty file"         $L 's/rtsp_pw_usable\(\) \{ rtsp_cred_ok "\$1" 16; \}/rtsp_pw_usable() { [ -f "\$1" ] \&\& [ -r "\$1" ] \&\& grep -q \x27[^[:space:]]\x27 "\$1"; }/' go2rtc-run
+mutate "I2-2 operator refs not checked"         $R 's/if \[ -n "\$REF" \] && \[ -e "\$CRED_DIR\/\$REF" \] && ! rtsp_cred_ok/if false \&\& ! rtsp_cred_ok/' go2rtc-run
+mutate "I2-3 operator ref unquoted"             $G 's/rtsp\[key\] = QuotedStr\(rtsp\[key\]\)/pass/' gen
+mutate "I2-4 min length 1 for the snap password" $L 's/rtsp_cred_ok "\$1" 16/rtsp_cred_ok "\$1" 1/' go2rtc-run
+mutate "I2-5 ref default part kept in the name" $R 's/\*\) REF=\$\{REF%%:\*\} ;;/*) ;;/' go2rtc-run
+mutate "I2-6 second line accepted"              $L 's/\[ "\$\(grep -ac \x27\x27 "\$1"\)" = 1 \] && //' go2rtc-run
+mutate "I2-7 invalid file told to restart"      $C 's/if \[ -f "\$PWF" \] && ! rtsp_pw_blank "\$PWF"; then/if false; then/' rtsp-credentials
 exit "$bad"
