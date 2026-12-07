@@ -1,8 +1,14 @@
 #!/bin/sh
 # Fake journalctl for lockdown-health.test.sh: $ST/j.unreadable => rc 1, no output; --list-boots => $ST/j.boots;
 # --since => $ST/j.k24 (last 24 h of kernel lines); otherwise this boot's kernel lines $ST/j.kb (-n 1 => first line).
+# Extension (R6): $ST/j.fail.since makes only the --since query fail (rc 1), $ST/j.fail.scan only the full this-boot scan.
 echo "journalctl $*" >> "$ST/calls"
 [ -e "$ST/j.unreadable" ] && exit 1
+case " $* " in
+  *" --since "*) [ -e "$ST/j.fail.since" ] && exit 1 ;;
+  *" --list-boots "* | *" -n 1 "*) ;;
+  *) [ -e "$ST/j.fail.scan" ] && exit 1 ;;
+esac
 case " $* " in
   *" --list-boots "*) cat "$ST/j.boots" 2>/dev/null ;;
   *" --since "*) cat "$ST/j.k24" 2>/dev/null ;;

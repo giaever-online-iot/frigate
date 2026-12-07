@@ -23,6 +23,21 @@ hub E10; echo "  0 c" > "$T/E10/st/j.boots"; echo "36000.00 1.00" > "$T/E10/proc
 hub E11; echo "INFO: task jbd2/mmcblk0p4:123 blocked for more than 120 seconds." >> "$T/E11/st/j.kb"; run E11; has "E11 hung disk: STOP" '^verdict STOP:.*disk-errors' "$T/E11.out"
 hub E12; touch "$T/E12/st/unit.failed"; echo '-A INPUT -j HUB-BOOT' > "$T/E12/st/xt.nft.4"; run E12
 has "E12 failed bootcheck and shield up: WARN" '^verdict WARN:.*bootcheck-failed.*shield-still-up' "$T/E12.out"; has "E12 shield line" '^shield up$' "$T/E12.out"
+# R6: every disk-error alternative with a real kernel line; a benign mmc line must not STOP; a failed journal query is a STOP
+n=0; while IFS= read -r line; do n=$((n+1)); hub "D$n"; echo "$line" >> "$T/D$n/st/j.kb"; run "D$n"
+  check "D$n disk line STOPs: rc 1" 1 "$(rc "D$n")"; has "D$n disk-errors reason ($line)" '^verdict STOP:.*disk-errors' "$T/D$n.out"
+done <<'LINES'
+Buffer I/O error on dev mmcblk0p2, logical block 0, async page read
+blk_update_request: I/O error, dev mmcblk0, sector 123
+EXT4-fs (mmcblk0p2): Remounting filesystem read-only
+mmc0: Timeout waiting for hardware interrupt.
+mmcblk0: error -84 transferring data, sector 123, nr 8, cmd response 0x900, card status 0xc00
+mmcblk0: timed out sending r/w cmd command, card status 0x400900
+LINES
+hub N1; echo "mmc0: new high speed SDHC card at address aaaa" >> "$T/N1/st/j.kb"; run N1
+check "N1 benign mmc line: rc 0" 0 "$(rc N1)"; hasnt "N1 benign mmc line is no disk error" '^verdict.*disk-errors' "$T/N1.out"
+hub F1; touch "$T/F1/st/j.fail.since"; run F1; check "F1 24h query fails: rc 1" 1 "$(rc F1)"; has "F1 STOP journal-query-failed" '^verdict STOP:.*journal-query-failed' "$T/F1.out"
+hub F2; touch "$T/F2/st/j.fail.scan"; run F2; check "F2 this-boot scan fails: rc 1" 1 "$(rc F2)"; has "F2 STOP journal-query-failed" '^verdict STOP:.*journal-query-failed' "$T/F2.out"
 mkdir -p "$T/Q/st"; : > "$T/Q/st/calls"; q() { echo "$1" > "$T/Q/st/ssh.out"; echo "$2" > "$T/Q/st/ssh.rc"; ST="$T/Q/st" HUBFW_SSH="$STUBS/ssh/ssh" dash "$Q" hub-test > "$T/Q.out" 2>&1; echo $?; }
 check "Q2 exact token: PASS rc 0" 0 "$(q fresh-ssh-ok 0)"; check "Q2 other output: rc 1" 1 "$(q 'fresh-ssh-ok extra' 0)"; check "Q2 ssh fails: rc 1" 1 "$(q '' 255)"
 has "Q1 never multiplexed" 'ControlMaster=no -o ControlPath=none' "$T/Q/st/calls"; has "Q1 never a password prompt" 'PasswordAuthentication=no' "$T/Q/st/calls"
