@@ -28,7 +28,8 @@ for k in $(seq 0 "$F2MAX"); do for mode in fresh reapply; do n=F2_${mode}_$k; pr
   run "$n" "$T/hub-fw.sh" apply; for f in 4 6; do live_ok "F2 $mode fail after $k" "$(S "$n")/xt.nft.$f" HUB-INPUT; done; done; done
 # F2 bound, read from the runs the loop actually made: at its last k nothing failed (both modes rc 0), and one k earlier the last call of the longer mode did
 check "F2 bound is not stale: the loop's last k ($F2MAX) is a clean apply in both modes" "0 0" "$(rc "F2_fresh_$F2MAX" 2>&1) $(rc "F2_reapply_$F2MAX" 2>&1)"
-check "F2 bound is tight: at k=$((F2MAX - 1)) one mode still fails its last call" ok "$({ [ "$(rc "F2_fresh_$((F2MAX - 1))" 2>&1)" != 0 ] || [ "$(rc "F2_reapply_$((F2MAX - 1))" 2>&1)" != 0 ]; } && echo ok || echo 'both rc 0')"
+j=$((F2MAX - 1)); a=$(cat "$T/F2_fresh_$j.rc" 2>/dev/null); b=$(cat "$T/F2_reapply_$j.rc" 2>/dev/null)
+check "F2 bound is tight: at k=$j both modes ran and one still fails its last call" ok "$(case "$a/$b" in [0-9]*/[0-9]*) { [ "$a" != 0 ] || [ "$b" != 0 ]; } && echo ok || echo 'both rc 0';; *) echo "no run at k=$j";; esac)"
 # F3 no timer, no build
 prep F3; touch "$(S F3)/systemd-run.fails"; run F3 "$T/hub-fw.sh" apply
 check "F3 rc 1" 1 "$(rc F3)"; has "F3 says NOT applying" 'NOT applying' "$T/F3.err"
