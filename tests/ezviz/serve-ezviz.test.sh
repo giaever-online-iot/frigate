@@ -8,6 +8,8 @@
 # with sed to this test's PRIVATE copies inside the fake $SNAP (C15: no switch in shipped code); each asserts that
 # the real check's own verdict is FAIL under the mutation, and that the mutation's effect is seen. The last check
 # asserts the number of checks that ran, so a scenario that aborts early fails the run.
+# 12 and 12m are W-27 spec §5 test 7 and mutant 7m: cam1's ffmpeg SIGSTOPped past go2rtc's 15 s read deadline
+# reproduces the hub wedge; 12m runs the helper from a private package copy without the D2 output deadline.
 # Test-only deviations, all inside the fake $SNAP or config.yml:
 #   - go2rtc-run is a private copy with ONE added line that moves the API from 127.0.0.1:1984 to a free loopback
 #     port after generation (the generator forces 1984, which may be taken here); the test asserts the diff;
@@ -91,6 +93,8 @@ elif cmd == "count":        # count LEDGER EV [SINCE]
     print(sum(1 for r in recs(path) if r["ev"] == args[0] and r["t"] >= since))
 elif cmd == "first":        # first LEDGER EV SINCE: t of the first EV at or after SINCE
     print(next((r["t"] for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), ""))
+elif cmd == "why":          # why LEDGER EV SINCE: the why of the first EV at or after SINCE, or empty (W-27)
+    print(next((r.get("why") or "" for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), ""))
 elif cmd == "last":         # last LEDGER EV: t of the last EV
     print(next((r["t"] for r in reversed(recs(path)) if r["ev"] == args[0]), ""))
 elif cmd == "lastev":
@@ -171,7 +175,8 @@ has_ev() { [ "$(lq count "$(ledger "$1" "$2")" "$3" "${4:--inf}")" -ge 1 ]; }
 
 # mkenv ID MUTATION: a fake $SNAP, $SNAP_DATA and $SNAP_COMMON with private copies of the snap's scripts.
 #   MUTATION none | no_rearm (6m: go2rtc-run without the ezviz-rearm line) | no_api_override (9m: generator step 7
-#   cut) | no_killsignal (11m: the generator's exec line without #killsignal=15#killtimeout=5)
+#   cut) | no_killsignal (11m: the generator's exec line without #killsignal=15#killtimeout=5) | no_stall_deadline
+#   (12m: the helper runs a private copy of ezviz_source with W-27 D2's deadline check disabled)
 mkenv() {
   local E=$T/$1 mut=$2 s
   s=$E/snap
@@ -191,6 +196,25 @@ mkenv() {
     sed -i '/^    # --- 7\. force the API settings/,/^    # --- 5\. write/{/^    # --- 5\. write/!d}' "$s/bin/go2rtc-config-gen.py"
   fi
   if [ "$mut" = no_killsignal ]; then sed -i 's/ {output}#killsignal=15#killtimeout=5" % (/ {output}" % (/' "$s/bin/go2rtc-config-gen.py"; fi
+  if [ "$mut" = no_stall_deadline ]; then
+    # 12m: the deadline CHECK disabled (plan rev 2, B2), so poll() gets a negative timeout and waits forever, as the
+    # hub's helper waited in its blocking write. The module name stays an argv word, so the helper's cmdline still
+    # holds "ezviz_source.main cam1 " for pgrep, as the real wrapper's does.
+    rm -f "$s/opt/ezviz-py"; mkdir -p "$s/opt/ezviz-py/bin" "$E/pkg"
+    cp -r spike/ezviz/ezviz_source "$E/pkg/"
+    sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' "$E/pkg/ezviz_source/output.py"
+    cat > "$s/opt/ezviz-py/bin/python3.12" <<EOF
+#!/bin/sh
+# 12m only: the venv's python with the private (mutated) package first on sys.path; any other call is the venv's
+[ "\$1 \$2 \$3 \$4" = "-I -B -m ezviz_source.main" ] || exec "$VENV/bin/python3.12" "\$@"
+shift 4
+exec "$VENV/bin/python3.12" -I -B -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$E/pkg" ezviz_source.main "\$@"
+EOF
+    chmod 755 "$s/opt/ezviz-py/bin/python3.12"
+    check "$1: private helper package = the real one with only the D2 deadline check disabled (12m)" "2 1" \
+      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$')"
+    diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | sed 's/^/  diff ezviz_source: /'
+  fi
   chmod 755 "$s/bin/go2rtc-run"
   printf 'go2rtc:\n  rtsp:\n    listen: 127.0.0.1:%s\n  webrtc:\n    listen: 127.0.0.1:%s\n    candidates: []\n  srtp:\n    listen: ""\n' \
     "$(cat "$E/pr")" "$(cat "$E/pw")" > "$E/data/config/config.yml"
@@ -242,6 +266,24 @@ start_g2r() {
 }
 g2r_pid() { pgrep -g "$1" -x go2rtc; }
 logs() { cat "$1"/run.*.log "$1/data/go2rtc-logs/current" 2>/dev/null; }
+# glog ENV: go2rtc's log once (go2rtc-run tees go2rtc and the re-arm into this file AND its own stdout, run.N.log, so
+# logs() holds every go2rtc line twice); the counts of check 12 read this one.
+glog() { cat "$1/data/go2rtc-logs/current" 2>/dev/null; }
+# W-27 test 7 (12/12m): go2rtc's received bytes for a stream (its producers' bytes_recv), the producer i/o timeouts in
+# go2rtc's log, and the kernel function a process sleeps in.
+brecv() { curl -s --noproxy '*' -m 5 "http://127.0.0.1:$(cat "$1/pa")/api/streams?src=$2" \
+  | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(sum(p.get("bytes_recv", 0) for p in d.get("producers") or []))' 2>/dev/null || echo 0; }
+iot() { glog "$1" | grep -c 'i/o timeout'; }
+iot_seen() { [ "$(iot "$1")" -ge 1 ]; }
+# the re-arm's first round (30 s after go2rtc-run starts) logs "ezviz-rearm cam1: armed" once, whatever it finds
+# (rearm.py note() logs on a state change, from an empty state); 12 opens its log window after it.
+armed_n() { glog "$1" | grep -c 'ezviz-rearm cam1: armed'; }
+armed_seen() { [ "$(armed_n "$1")" -ge 1 ]; }
+wchan() { cat "/proc/$1/wchan" 2>/dev/null; echo; }
+# plan rev 2, S2: a helper that waits on a full pipe shows poll_schedule_timeout* (the fix's poll(), and the 12m
+# mutant's poll() without a deadline) or anon_pipe_write/pipe_write (the pre-W-27 blocking write) -- measured on this
+# laptop (Linux 7.0, Python 3.12.3): poll() -> poll_schedule_timeout.constprop.0, write() -> anon_pipe_write.
+blocked() { case "$(wchan "$1")" in poll_schedule_timeout*|anon_pipe_write|pipe_write) return 0;; *) return 1;; esac; }
 
 # consume ENV CAM SECONDS PREFIX: an RTSP consumer that decodes SECONDS of video; prints "frames errorlines".
 consume() {
@@ -481,6 +523,54 @@ scen_11() {
   check "$id: teardown, groups empty" "0 0" "$left $lf"
 }
 
+# ---------------------------------------------------------------- 12 / 12m: W-27 test 7 / mutant 7m, the hub wedge
+# Waits (plan rev 2, S2), derived: after SIGCONT, ffmpeg refills the TCP buffers go2rtc no longer reads (FILL, checked
+# <= FILL_MAX below), then the helper's pipe fills, then 20 s to the stall, then the ladder's 60 s rung, then go2rtc's
+# re-dial (every 10 s, every 60 s once its retry count is >= 20: <= 70 s), then login + first IDR + 5 s (~10 s):
+# 60 + 20 + 60 + 70 + 10 = 220 s, so RECOVER_S = 240. 12m watches the same 240 s, so "no recovery" is judged over a
+# window in which the fixed helper does recover.
+FILL_MAX=60; RECOVER_S=240
+scen_12() {
+  local id=$1 mut=$2 E=$T/$1 L pg hp fp ts tc tst n0 n1 r0 r1 l0 l1 nstop iotn why pub evs2 b1 b2 info pred wc fill
+  mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1
+  pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
+  wait_until 60 has_ev "$E" cam1 published; wait_until 10 listed "$E" cam1; sleep 2
+  wait_until 60 armed_seen "$E"          # the re-arm's first-round line comes before the window, in 12 and 12m alike
+  hp=$(pgrep -g "$pg" -f 'ezviz_source[.]main cam1 ' | head -n 1); fp=$(pgrep -P "$hp" -x ffmpeg | head -n 1)
+  n0=$(glog "$E" | wc -l); r0=$(wc -l < "$E/run.1.log"); l0=$(st "$E" cam1 logins_ok); ts=$(now)
+  kill -STOP "$fp"; sleep 16; nstop=$(lq count "$L" output_end "$ts"); kill -CONT "$fp"; tc=$(now)
+  wait_until 20 iot_seen "$E"; iotn=$(iot "$E")
+  check "$id: precondition: go2rtc logged the producer i/o timeout for cam1 (its 15 s passive read deadline) [lines=$iotn]" 1 "$([ "$iotn" -ge 1 ] && echo 1 || echo 0)"
+  check "$id: no output_end while ffmpeg was stopped (no premature stall, N7) [output_end since SIGSTOP=$nstop]" 0 "$nstop"
+  if [ "$mut" = none ]; then
+    wait_until "$RECOVER_S" has_ev "$E" cam1 published "$tc"
+    sleep 2; b1=$(brecv "$E" cam1); sleep 5; b2=$(brecv "$E" cam1)
+    why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts"); l1=$(st "$E" cam1 logins_ok)
+    n1=$(glog "$E" | wc -l); r1=$(wc -l < "$E/run.1.log")
+    tst=$(lq first "$L" output_end "$ts"); pub=$(sub "$(lq first "$L" published "$tc")" "$ts")
+    fill=$(sub "$(sub "${tst:-0}" 20)" "$tc")      # the last byte into the pipe = the stall record - OUTPUT_STALL_S
+    info="why=$why ledger since SIGSTOP: $evs2; logins $l0 -> $l1; bytes_recv $b1 -> $b2; published +$pub s after SIGSTOP; buffers+pipe full +$fill s after SIGCONT; re-arm armed lines in the run=$(armed_n "$E")"
+    check "12: the clip refills go2rtc's unread buffers within FILL_MAX=$FILL_MAX s of SIGCONT, as RECOVER_S assumes (S2) [fill=$fill s]" 1 "$([ -n "$tst" ] && le "$fill" "$FILL_MAX")"
+    pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
+    check "12 (W-27 test 7): the stall ends output_end why=stall, then exactly one more login and a new published, bytes flow again [$info]" 1 "$pred"
+    check "12: at most one new go2rtc log line at its default level [$((n1 - n0)): $(glog "$E" | tail -n +$((n0 + 1)) | cut -c1-160 | tr '\n' '|')]" 1 "$([ $((n1 - n0)) -le 1 ] && echo 1 || echo 0)"
+    echo "evidence - 12: $info"
+    echo "evidence - 12: the same window in go2rtc-run's stdout copy (run.1.log, which logs() adds to the count): +$((r1 - r0)) lines"
+  else
+    sleep "$RECOVER_S"
+    b1=$(brecv "$E" cam1); sleep 10; b2=$(brecv "$E" cam1); wc=$(wchan "$hp")
+    why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts"); l1=$(st "$E" cam1 logins_ok)
+    info="why=$why ledger since SIGSTOP: '${evs2}'; logins $l0 -> $l1; bytes_recv $b1 -> $b2; helper wchan=$wc"
+    pred=$([ "$why" = stall ] && [ "$evs2" = "output_end attempt login_ok published" ] && [ "$l1" = $((l0 + 1)) ] && [ "${b2:-0}" -gt "${b1:-0}" ] && echo 1 || echo 0)
+    check "12m (W-27 mutant 7m): check 12's verdict is FAIL without the D2 deadline [$info]" 0 "$pred"
+    check "12m: the hub wedge on the laptop: helper blocked on its full pipe (poll or pipe write), bytes_recv frozen, ledger silent for $RECOVER_S s" "1 1 1" \
+      "$(blocked "$hp" && echo 1 || echo 0) $([ "$b1" = "$b2" ] && echo 1 || echo 0) $([ -z "$evs2" ] && echo 1 || echo 0)"
+    echo "evidence - 12m: $info"
+  fi
+  local left lf; left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
+  check "$id: teardown, groups empty" "0 0" "$left $lf"
+}
+
 # ---------------------------------------------------------------- 10: both cameras at once
 scen_10() {
   local E=$T/10 pg f1 e1 f2 e2 h l1 l2 left lf1 lf2
@@ -510,16 +600,20 @@ scen_9 9 none > "$T/out.9" 2>&1 & P9=$!
 scen_9 9m no_api_override > "$T/out.9m" 2>&1 & P9M=$!
 scen_11 11 none > "$T/out.11" 2>&1 & P11=$!
 scen_11 11m no_killsignal > "$T/out.11m" 2>&1 & P11M=$!
-wait "$PA_" "$P6" "$P6M" "$P8A" "$P8B" "$P9" "$P9M" "$P11" "$P11M"
+scen_12 12 none > "$T/out.12" 2>&1 & P12=$!
+scen_12 12m no_stall_deadline > "$T/out.12m" 2>&1 & P12M=$!
+wait "$PA_" "$P6" "$P6M" "$P8A" "$P8B" "$P9" "$P9M" "$P11" "$P11M" "$P12" "$P12M"
 scen_10 > "$T/out.10" 2>&1
-for s in A 6 6m 8a 8b 9 9m 11 11m 10; do cat "$T/out.$s"; done
+for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m 10; do cat "$T/out.$s"; done
 
 # --- nothing of ours is left: no process names the temp dir (every go2rtc, helper, ffmpeg, fake and proxy does) ---
 for pg in $(cat "$T/pgs"); do kill -KILL -- "-$pg" 2>/dev/null; done; sleep 0.5
 check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -- "$T")"
-# M1: every check must have run (a scenario that aborts early leaves its checks out). 52 checks before this one:
-# 3 setup, A 9, 6 4, 6m 5, 8a 4, 8b 4, 9 4, 9m 5, 11 4, 11m 5, 10 4, cleanup 1.
-EXPECTED=52
+# M1: every check must have run (a scenario that aborts early leaves its checks out). 68 checks before this one:
+# 3 setup, A 9, 6 4, 6m 5, 8a 4, 8b 4, 9 4, 9m 5, 11 4, 11m 5, 10 4, cleanup 1,
+# 12 8 (mkenv 2, precondition, no-early, fill, recovery, log volume, teardown), 12m 8 (mkenv 2, package diff,
+# precondition, no-early, verdict, wedge, teardown).
+EXPECTED=68
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
