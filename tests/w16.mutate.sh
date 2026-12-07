@@ -15,7 +15,7 @@ suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
     *)     (cd "$1" && bash "tests/$2.test.sh") ;;
   esac
 }
-for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth configure-rtsp; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
 mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
   local name=$1 file=$2 sub=$3; shift 3
   local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
@@ -55,4 +55,10 @@ mutate "P2 loopback accepted as LAN address" $P 's/\x27\x27\|127\.\*\) return 1/
 mutate "P3 refused reported as noanswer"     $P 's/3\) printf refused/3) printf noanswer/' lib-rtsp-probe
 mutate "E-G6 username through \${} (V14)"    $G 's/rtsp\["username"\] = SNAP_RTSP_USERNAME/rtsp["username"] = QuotedStr("\${GO2RTC_RTSP_USERNAME}")/' go2rtc-auth
 mutate "E-G12 no snap password written"      $G 's/rtsp\["password"\] = QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/pass/' go2rtc-auth
+H=snap/hooks/configure
+mutate "H1 restart on every set"     $H 's/\[ "\$\{R:-\$RTSP_ACCESS_DEFAULT\}" = "\$A" \] \|\| snapctl/snapctl/' configure-rtsp
+mutate "H2 never restart on change"  $H 's/\[ "\$\{R:-\$RTSP_ACCESS_DEFAULT\}" = "\$A" \] \|\| snapctl restart frigate\.go2rtc/: || true/' configure-rtsp
+mutate "H3 no validation"            $H 's/\|\| rtsp_access_valid "\$R" \|\| fail/|| true || fail/' configure-rtsp
+mutate "H4 unset compared as open"   $H 's/\$\{R:-\$RTSP_ACCESS_DEFAULT\}/\${R:-open}/' configure-rtsp
+mutate "H5 no first-start restart"   $H 's/elif snapctl services/elif false \&\& snapctl services/' configure-rtsp
 exit "$bad"

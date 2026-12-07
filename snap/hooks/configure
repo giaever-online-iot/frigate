@@ -1,5 +1,5 @@
 #!/bin/sh
-# M7 configure hook: validate snap-set keys, then restart the services that consume them live.
+# M7 configure hook: validate snap-set keys, then restart the services that consume them live (nginx, certsync, and go2rtc when rtsp.access changed: W-16 D9).
 # NEVER touches config.yml (render-once: operator-owned after first boot; the `detector` key
 # applies at the NEXT config render only, not here). nginx re-renders listen.conf + reads
 # ports.https/tls.*; certsync re-reads ports.https/certsync.interval — both on restart below.
@@ -38,6 +38,11 @@ G=$(snapctl get disk-floor-gib) || G=""
 [ -z "$G" ] || { case "$G" in *[!0-9]*) fail "disk-floor-gib must be an integer 1-10000";; esac
                  [ "$G" -ge 1 ] && [ "$G" -le 10000 ] || fail "disk-floor-gib must be an integer 1-10000"; }
 
+# W-16 D8: rtsp.access = auth|loopback|open; unset means the shipped default (lib-rtsp.sh, decision 1: auth).
+. "$SNAP/bin/lib-rtsp.sh"
+R=$(snapctl get rtsp.access) || R=""
+[ -z "$R" ] || rtsp_access_valid "$R" || fail "rtsp.access must be auth|loopback|open"
+
 # W-23 §4.2 / plan P6: clear a camera's latch on purpose: snap set frigate ezviz.<name>.unlatch=$(date +%s).
 # It acts once per new value (a seen-file), so a later, unrelated snap set never clears a new latch.
 "$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.unlatch || fail "ezviz unlatch failed"
@@ -45,3 +50,14 @@ G=$(snapctl get disk-floor-gib) || G=""
 # Apply live: nginx (listen.conf/port/tls) + certsync (port/interval). No-op/absent-safe at
 # install time (services not yet started) via 2>/dev/null || true; frigate is left running.
 snapctl restart frigate.nginx frigate.certsync 2>/dev/null || true
+
+# W-16 D9: restart go2rtc only when the effective rtsp.access differs from the mode it last applied (a restart drops
+# every camera feed for a few seconds), or when it never recorded one but is running (first set after the refresh).
+# On install/refresh this branch can race go2rtc's own first start and restart it once more: harmless (the password
+# already exists, so no second D3 line).
+A=""; if [ -r "$SNAP_DATA/rtsp-access.applied" ]; then read -r A < "$SNAP_DATA/rtsp-access.applied" || true; fi
+if [ -n "$A" ]; then
+    [ "${R:-$RTSP_ACCESS_DEFAULT}" = "$A" ] || snapctl restart frigate.go2rtc 2>/dev/null || true
+elif snapctl services frigate.go2rtc 2>/dev/null | grep -q ' active'; then
+    snapctl restart frigate.go2rtc 2>/dev/null || true
+fi

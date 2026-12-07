@@ -23,6 +23,7 @@ EOF
 chmod +x "$SB/bin/snapctl"
 run() {  # run NAME [env...]: one hook run with a fresh $SNAP/$SNAP_COMMON
   local n=$1; shift; local c="$SB/$n"; mkdir -p "$c/snap/opt" "$c/common/ezviz/state" "$c/data"
+  mkdir -p "$c/snap/bin"; cp "$REPO/spike/bin/lib-rtsp.sh" "$c/snap/bin/"
   ln -s "$SB/venv" "$c/snap/opt/ezviz-py"; : > "$c/log"; [ -n "${PRE:-}" ] && eval "$PRE"
   env PATH="$SB/bin:$PATH" SNAP="$c/snap" SNAP_COMMON="$c/common" SNAP_DATA="$c/data" CFG_LOG="$c/log" "$@" \
     sh snap/hooks/configure > "$c/out" 2>&1; echo $? > "$c/rc"
