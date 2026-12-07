@@ -63,9 +63,10 @@ class HelperW27(HelperCase):
         h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"stop_read_after_s": 7, "stopped": stopped})
         h.wait_ev("published", 30)
         h._until(stopped.exists, 30, "the fake ffmpeg stopped reading")
-        time.sleep(5)                                    # the 64 KiB pipe is full after ~1.5 s; the stall is ~20 s away
+        time.sleep(5)                                    # the 64 KiB pipe fills within about a second; the stall is ~20 s away
         h.term()
         h.wait_exit(10)
+        self.assertEqual(h.rc, 0, h.stderr)
         self.assertLess(h.elapsed, 5.0)
         end = h.new()[-1]
         self.assertEqual(end["ev"], "stop", h.new())
@@ -93,6 +94,31 @@ class HelperW27(HelperCase):
         self.assertNotIn("why", end)
         self.assertIn("ezviz-source cam1: stop\n", h.stderr)
         self.assertNotIn("stall", h.stderr)
+
+    def test_no_video_in_p3_ends_session_end_no_video(self):                 # §5 test 3, D3
+        h = Helper(self.tmp, "cam1", ["--no-video-after-s", "8"])
+        h.wait_ev("published", 30)
+        end = h.wait_ev("session_end", 40)
+        h.wait_exit(10)
+        self.assertEqual(h.rc, 75, h.stderr)
+        self.assertEqual(end.get("why"), "no_video", h.new())
+        gap = end["t"] - h.stats()["no_video_at"]
+        self.assertGreaterEqual(gap, 19.0)                                     # Review Focus 3: never early
+        self.assertLessEqual(gap, 24.0)
+        self.assertIn("ezviz-source cam1: session_end no_video\n", h.stderr)
+
+    def test_slow_consumer_with_big_idr_is_not_a_stall(self):               # §5 test 2, SF3
+        big = fixtures._annexb(fixtures.hevc_nal(32, 24), fixtures.hevc_nal(33, 40), fixtures.hevc_nal(34, 12),
+                               fixtures.hevc_nal(19, 140 * 1024), fixtures.hevc_nal(1, 600))
+        (self.tmp / "clip.h265").write_bytes(big)                             # Helper keeps an existing clip
+        import fakecam
+        idr = [a for a in fakecam.access_units(fakecam.split_nals(big)) if any((n[0] >> 1) & 0x3F == 19 for n in a)]
+        self.assertGreaterEqual(min(sum(len(n) for n in a) for a in idr), 128 * 1024)   # asserted before the run
+        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"read_chunk": 4096, "read_every_s": 2})
+        h.wait_ev("login_ok", 30)
+        time.sleep(45)
+        self.assertIsNone(h.poll(), h.stderr)
+        self.assertNotIn("output_end", evs(h.new()))
 
 
 if __name__ == "__main__":

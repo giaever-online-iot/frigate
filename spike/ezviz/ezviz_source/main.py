@@ -63,17 +63,22 @@ class Helper:
             self.sess = camera.CameraSession(self.cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S,
                                              on_login_ok=self.on_login_ok)
             reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
+            last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
             with self.sess:
                 for body in self.sess.packets():
                     for nal, ts in reasm.push_ts(body):
                         for au, idr, au_ts in aus.push_ts(nal, ts):   # C16: is_idr; T21: the AU's RTP ts
                             self.out.write_au(au, idr, au_ts)
+                            last_au = time.monotonic()
                     if self.phase == "P2" and self.out.published_due():
                         self._published()
                     now = time.monotonic()
                     if now - last_ka >= 1.0:                 # N5: once a second, not per packet
                         last_ka = now
                         if self.sess.keepalive_failed():     # a method; sampled before __exit__
+                            raise _SessionEnd()
+                        if self.phase == "P3" and now - last_au >= C.NO_VIDEO_S:      # W-27 D3
+                            self.why = ("session_end", "no_video")
                             raise _SessionEnd()
             raise _SessionEnd()                              # the packet iterator ended
         except output.OutputStalled:                         # W-27 D2: before its base class FfmpegExited
