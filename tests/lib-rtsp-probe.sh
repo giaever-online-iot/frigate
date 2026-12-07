@@ -29,3 +29,32 @@ rtsp_lan_addr() {
   case "$a" in ''|127.*) return 1 ;; esac
   printf '%s' "$a"
 }
+# rtsp_settle SNAP_NAME SECS [OLDPID]: poll once a second, at most SECS times, until SNAP_NAME's go2rtc service is active
+# and something listens on :8554; rc 0 then, rc 1 on timeout. With OLDPID (a restart the caller just asked for), the unit's
+# MainPID must first be non-zero and differ from OLDPID, so the old listener is never mistaken for the new one.
+# Needs snapd and systemd (the smoke harness and tests/w16-refresh.sh, as root). Output is drained, never `grep -q`.
+rtsp_settle() {
+  local snap=$1 secs=$2 old=${3:-} i pid
+  for ((i = 0; i < secs; i++)); do
+    if [ -n "$old" ]; then
+      pid=$(systemctl show -p MainPID --value "snap.$snap.go2rtc.service" 2>/dev/null)
+      if [ -z "$pid" ] || [ "$pid" = 0 ] || [ "$pid" = "$old" ]; then sleep 1; continue; fi
+    fi
+    if snap services "$snap.go2rtc" 2>/dev/null | grep ' active' >/dev/null \
+       && ss -tln 2>/dev/null | grep ':8554 ' >/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+# rtsp_retry CMD...: run CMD (an rtsp_req call) up to 3 times, 5 s apart while it answers 404 or noanswer (go2rtc's exec
+# producer may still be starting); prints the last answer. Any other answer (401, 200, refused) is final at once.
+rtsp_retry() {
+  local i r=""
+  for i in 1 2 3; do
+    r=$("$@")
+    case "$r" in 404|noanswer) [ "$i" -lt 3 ] && sleep 5 ;; *) break ;; esac
+  done
+  printf '%s' "$r"
+}
