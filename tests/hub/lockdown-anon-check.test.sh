@@ -41,4 +41,13 @@ sigk R1 INT prompt
 sigk R2 TERM prompt
 sigk R3 INT settle
 sigk R4 TERM settle
+# R4: FAIL-OPEN outranks INCONCLUSIVE (a leak with the logged-in control missing is rc 1, never 2); EOF or no stty is rc 2 and nothing is published
+k K12 anon-pub-open; check "K12 anonymous publish, no control: rc 1 not 2" 1 "$(rc K12)"; has "K12 FAIL-OPEN anonymous" 'FAIL-OPEN: an anonymous publish' "$T/K12.out"
+k K13 wrongpw-leak;  check "K13 wrong-password leak, no control: rc 1 not 2" 1 "$(rc K13)"; has "K13 FAIL-OPEN wrong password" 'FAIL-OPEN: a wrong-password' "$T/K13.out"
+eofk() { local n=$1 st=$T/$1 path=$2; mkdir -p "$st"; echo secure > "$st/mode"; echo "hu:$PW" > "$st/users"
+  { sleep 1; printf '\004'; sleep 2; } |
+    script -qec "env PATH='$path' ST='$st' HUBFW_SETTLE=0.5 dash '$X' --user hu --topic homeassistant/w18-test; echo \"rc=\$?\"" /dev/null > "$T/$n.out" 2>&1
+  sed -n 's/.*rc=\([0-9]*\).*/\1/p' "$T/$n.out" | tail -1 > "$T/$n.rc"; }
+eofk K14 "$STUBS:$PATH"; check "K14 EOF at the password prompt: rc 2" 2 "$(rc K14)"; check "K14 no client started" 0 "$(cat "$T/K14/calls" 2>/dev/null | wc -l)"; hasnt "K14 never PASS" '^PASS' "$T/K14.out"
+eofk K15 "$PWD/tests/hub/fixtures/lockdown-stub/nostty:$STUBS:$PATH"; check "K15 stty -echo fails: rc 2" 2 "$(rc K15)"; check "K15 no client started" 0 "$(cat "$T/K15/calls" 2>/dev/null | wc -l)"
 exit "$fail"

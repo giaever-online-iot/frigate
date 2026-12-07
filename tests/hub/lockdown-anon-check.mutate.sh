@@ -14,4 +14,6 @@ mutate "M46 echo left on"                   's/^stty -echo < \/dev\/tty[^\n]*\n/
 mutate "M47 no anonymous reader (N5)"       's/if grep -q "w18-auth-\$nonce" "\$tmp\/anon\.sub"; then/if false; then/'
 mutate "M48 no wrong-password leg"          's/if grep -q "w18-wrongpw-\$nonce" "\$tmp\/auth\.sub" "\$tmp\/anon\.sub"; then/if false; then/'
 mutate "M49 INT/TERM handler returns (R3)"  's/trap \x27exit 130\x27 INT; trap \x27exit 143\x27 TERM/trap \x27stty echo < \/dev\/tty 2>\/dev\/null\x27 INT TERM/'
+mutate "M50 INCONCLUSIVE before FAIL-OPEN"  's/(if ! grep -q "w18-auth-\$nonce" "\$tmp\/auth\.sub"; then\n[^\n]*\nfi\n)//; s/(if grep -q "w18-anon-)/if ! grep -q "w18-auth-\$nonce" "\$tmp\/auth.sub"; then echo INCONCLUSIVE; exit 2; fi\n$1/'
+mutate "M51 EOF at the prompt goes on"      's/ \|\| \{ echo "mqtt-anon-check: no password read[^\n]*\}//'
 exit "$bad"

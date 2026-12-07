@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fake nanomq.cli broker for lockdown-anon-check.test.sh. $ST/mode: secure | open | wrongpw-open | anon-read-open | down.
+# Fake nanomq.cli broker for lockdown-anon-check.test.sh. $ST/mode: secure | open | wrongpw-open | anon-read-open | anon-pub-open | wrongpw-leak | down.
+# anon-pub-open: only anonymous clients may connect (a leak with the logged-in control missing). wrongpw-leak: anonymous subscribers and known-user wrong-password publishers connect, the correct login is refused.
 # $ST/users: "user:password" lines. pub appends "topic|msg" to $ST/bus; sub prints its topic's messages until killed.
 set -u
 cmd=$1; shift; u=""; pw=""; t=""; m=""
@@ -12,6 +13,8 @@ case "$mode" in
   open) allowed=yes ;;
   secure) [ "$good" = yes ] && allowed=yes ;;
   wrongpw-open) [ "$known" = yes ] && allowed=yes ;;
+  anon-pub-open) [ -z "$u" ] && allowed=yes ;;
+  wrongpw-leak) { [ -z "$u" ] && [ "$cmd" = sub ]; } || { [ "$known" = yes ] && [ "$good" = no ]; } && allowed=yes ;;
   anon-read-open) { [ "$good" = yes ] || { [ -z "$u" ] && [ "$cmd" = sub ]; }; } && allowed=yes ;;
 esac
 [ "$allowed" = yes ] || { echo "connect failed: not authorized" >&2; exit 1; }
