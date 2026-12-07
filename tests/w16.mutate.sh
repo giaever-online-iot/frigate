@@ -15,7 +15,7 @@ suite() { # suite DIR NAME: run one suite in DIR, exit status of the suite
     *)     (cd "$1" && bash "tests/$2.test.sh") ;;
   esac
 }
-for s in gen go2rtc-run; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
+for s in gen go2rtc-run lib-rtsp-probe go2rtc-auth; do suite "$M/base" "$s" > "$M/out" 2>&1 || { echo "BASELINE RED: $s"; cat "$M/out"; exit 1; }; done
 mutate() { # NAME FILE PERL-SUBSTITUTION SUITE...
   local name=$1 file=$2 sub=$3; shift 3
   local W="$M/w"; rm -rf "${W:?}"; cp -a "$M/base" "$W"
@@ -49,4 +49,10 @@ mutate "R6 CREDENTIALS_DIRECTORY not exported" $R 's/export CREDENTIALS_DIRECTOR
 mutate "R7 applied written before the D6 check" $R 's/(NEW_PW=0\n)/$1printf \x27%s\\n\x27 "\$MODE" > "\$SNAP_DATA\/rtsp-access.applied"\n/' go2rtc-run
 mutate "R8 bad mode accepted"          $R 's/rtsp_access_valid "\$MODE" \|\|/true ||/' go2rtc-run
 mutate "R9 directory overwritten"      $R 's/\{ \[ -f "\$PW_FILE" \] && ! rtsp_pw_usable "\$PW_FILE"; \}/! rtsp_pw_usable "\$PW_FILE"/' go2rtc-run
+P=tests/lib-rtsp-probe.sh
+mutate "P1 probe drops the token"            $P 's/hdr="Authorization: Basic/hdr="X-Ignored: Basic/' lib-rtsp-probe
+mutate "P2 loopback accepted as LAN address" $P 's/\x27\x27\|127\.\*\) return 1/\x27\x27) return 1/' lib-rtsp-probe
+mutate "P3 refused reported as noanswer"     $P 's/3\) printf refused/3) printf noanswer/' lib-rtsp-probe
+mutate "E-G6 username through \${} (V14)"    $G 's/rtsp\["username"\] = SNAP_RTSP_USERNAME/rtsp["username"] = QuotedStr("\${GO2RTC_RTSP_USERNAME}")/' go2rtc-auth
+mutate "E-G12 no snap password written"      $G 's/rtsp\["password"\] = QuotedStr\(SNAP_RTSP_PASSWORD_REF\)/pass/' go2rtc-auth
 exit "$bad"

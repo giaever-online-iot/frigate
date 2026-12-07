@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# W-16 PD4: the REAL generator + the REAL pinned go2rtc v1.9.14, probed on loopback and on this machine's own
+# non-loopback address. No snap and no ffmpeg: a correct login on an unknown stream answers 404 (auth passed), an
+# anonymous non-loopback request 401. go2rtc comes from GO2RTC_BIN, or is fetched once by the URL and sha256 pinned in
+# snap/snapcraft.yaml into ${XDG_CACHE_HOME:-~/.cache}/frigate-tests/. It SKIPs (exit 0) offline or off amd64, unless
+# CI=true or W16_E2E_REQUIRED=1, which turn a SKIP into a FAIL. GEN overrides the generator (tests/w16.mutate.sh).
+# Run: bash tests/go2rtc-auth.test.sh
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+. tests/lib-rtsp-probe.sh
+fail=0; T=$(mktemp -d); PIDS=(); PID=""
+cleanup() { local p; for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "${T:?}"; }
+trap cleanup EXIT
+check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 [want $2 got $3]"; fail=1; fi; }
+atleast() { if [ "$3" -ge "$2" ] 2>/dev/null; then echo "ok   - $1"; else echo "FAIL - $1 [want >= $2 got $3]"; fail=1; fi; }
+skip() { if [ "${CI:-}" = true ] || [ "${W16_E2E_REQUIRED:-}" = 1 ]; then echo "FAIL - $1"; exit 1; fi; echo "SKIP - go2rtc-auth.test: $1"; exit 0; }
+GEN=${GEN:-$PWD/spike/bin/go2rtc-config-gen.py}
+if [ -n "${GO2RTC_BIN:-}" ]; then G2R=$GO2RTC_BIN; else
+  [ "$(uname -m)" = x86_64 ] || skip "not amd64"
+  URL=$(grep -oE 'https://github.com/AlexxIT/go2rtc/releases/download/v[0-9.]+/go2rtc_linux_amd64' snap/snapcraft.yaml | head -1)
+  SHA=$(grep -A1 -F "$URL" snap/snapcraft.yaml | grep -oE '[0-9a-f]{64}' | head -1)
+  [ -n "$URL" ] && [ -n "$SHA" ] || { echo "FAIL - the go2rtc pin was not found in snap/snapcraft.yaml"; exit 1; }
+  CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/frigate-tests; G2R=$CACHE/go2rtc-$SHA
+  if ! printf '%s  %s\n' "$SHA" "$G2R" | sha256sum -c - > /dev/null 2>&1; then
+    { mkdir -p "$CACHE" && curl -fsSL -o "$T/g2r.dl" "$URL" \
+      && printf '%s  %s\n' "$SHA" "$T/g2r.dl" | sha256sum -c - > /dev/null 2>&1 \
+      && chmod 755 "$T/g2r.dl" && mv -f "$T/g2r.dl" "$G2R"; } || skip "go2rtc v1.9.14 unavailable (offline?)"
+  fi
+fi
+LAN=$(rtsp_lan_addr) || skip "no non-loopback IPv4 address"
+freeport() { python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])'; }
+# start NAME MODE LISTEN [CREDS]: generate (LISTEN may contain RP, the free RTSP port) and run go2rtc; sets RP, AP, PID.
+# CREDS=0 starts go2rtc without CREDENTIALS_DIRECTORY.
+start() {
+  local n=$1 mode=$2 listen=$3 creds=${4:-1} d=$T/$1 wp i
+  mkdir -p "$d/creds" "$d/snap/frigate/x1"; chmod 700 "$d/creds"
+  RP=$(freeport); AP=$(freeport); wp=$(freeport)
+  printf 'go2rtc:\n  rtsp:\n    listen: "%s"\n  webrtc:\n    listen: "127.0.0.1:%s"\n    candidates: []\n  srtp:\n    listen: ""\n' \
+    "${listen//RP/$RP}" "$wp" > "$d/config.yml"
+  python3 -I "$GEN" --rtsp-access="$mode" --marker-dir="$d" spike/config/go2rtc.yaml.in "$d/config.yml" \
+    "$d/snap/frigate/x1" "$d/go2rtc.yaml" 2> "$d/gen.err" || { echo "FAIL - $n: generator failed"; fail=1; return 1; }
+  sed -i "s/127\.0\.0\.1:1984/127.0.0.1:$AP/" "$d/go2rtc.yaml"   # test-only: the API on a free loopback port
+  python3 -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(24))' > "$d/creds/GO2RTC_RTSP_PASSWORD"
+  printf frigate > "$d/creds/GO2RTC_RTSP_USERNAME"   # unused by a correct generator; lets mutant E-G6 mangle output (V14)
+  if [ "$creds" = 1 ]; then CREDENTIALS_DIRECTORY=$d/creds "$G2R" -config "$d/go2rtc.yaml" > "$d/log" 2>&1 &
+  else env -u CREDENTIALS_DIRECTORY -u GO2RTC_RTSP_PASSWORD "$G2R" -config "$d/go2rtc.yaml" > "$d/log" 2>&1 &
+  fi
+  PID=$!; PIDS+=("$PID")
+  for i in $(seq 50); do ss -tln | grep -q ":$RP " && return 0; sleep 0.2; done
+  echo "FAIL - $n: go2rtc did not listen on its RTSP port"; fail=1; return 1
+}
+stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+b64() { printf '%s' "$1" | base64 -w0; }
+# shellcheck disable=SC2016  # the literal ${GO2RTC_RTSP_PASSWORD} is the point
+LITERAL='frigate:${GO2RTC_RTSP_PASSWORD}'
+if start auth auth ":RP"; then
+  PWF=$T/auth/creds/GO2RTC_RTSP_PASSWORD; LOG=$T/auth/log
+  check "E1 (V3) anonymous LAN DESCRIBE -> 401" 401 "$(rtsp_req DESCRIBE "$LAN" "$RP" /test)"
+  check "E2 (V7) anonymous LAN ANNOUNCE -> 401" 401 "$(rtsp_req ANNOUNCE "$LAN" "$RP" /test)"
+  check "E3 (V4) right login, unknown stream -> 404 (auth passed)" 404 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch "$(rtsp_token_file frigate "$PWF")")"
+  check "E4 (V4b) literal placeholder password -> 401" 401 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch "$(b64 "$LITERAL")")"
+  check "E5 (V5) wrong password -> 401" 401 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch "$(b64 frigate:QZWRONG)")"
+  sleep 0.5
+  atleast "E5 (V5) failed authentication logged" 1 "$(grep -c 'failed authentication' "$LOG")"
+  check "E5 (V5) password never in go2rtc's log" 0 "$(grep -F -c -f "$PWF" "$LOG")"
+  check "E6 loopback anonymous, unknown stream -> 404 (exempt)" 404 "$(rtsp_req DESCRIBE 127.0.0.1 "$RP" /qznosuch)"
+  STREAMS=$(curl -s --max-time 5 "http://127.0.0.1:$AP/api/streams")
+  atleast "E7 (V14) /api/streams names the exec path /snap/frigate/" 1 "$(printf '%s' "$STREAMS" | grep -oF '/snap/frigate/' | wc -l)"
+  check "E7 (V14) /api/streams not mangled" 0 "$(printf '%s' "$STREAMS" | grep -oF '/snap/***/' | wc -l)"
+  check "E7 (V14) go2rtc's log not mangled" 0 "$(grep -oF '/snap/***/' "$LOG" | wc -l)"
+  CONF=$(curl -s --max-time 5 "http://127.0.0.1:$AP/api/config")
+  check "E8 (V9) /api/config has the placeholder line (positive control)" 1 "$(printf '%s\n' "$CONF" | grep -cxF '  password: "${GO2RTC_RTSP_PASSWORD}"')"
+  check "E8 (V9) password not in /api/config" 0 "$(printf '%s\n' "$CONF" | grep -F -c -f "$PWF")"
+  check "E8 (V9) password not in go2rtc.yaml" 0 "$(grep -F -c -f "$PWF" "$T/auth/go2rtc.yaml")"
+  stop
+fi
+if start nocreds auth ":RP" 0; then
+  check "E9 without CREDENTIALS_DIRECTORY the real password fails" 401 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch "$(rtsp_token_file frigate "$T/nocreds/creds/GO2RTC_RTSP_PASSWORD")")"
+  check "E9 ... and the public placeholder string logs in (why the export matters)" 404 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch "$(b64 "$LITERAL")")"
+  stop
+fi
+if start open open ":RP"; then
+  check "E10 open: anonymous LAN, unknown stream -> 404" 404 "$(rtsp_req DESCRIBE "$LAN" "$RP" /qznosuch)"
+  stop
+fi
+if start hub auth "127.0.0.1:RP"; then   # W-15: Home Assistant on the hub reads the restream over loopback
+  check "E11 hub shape: loopback anonymous -> 404 (no login for HA on the same host)" 404 "$(rtsp_req DESCRIBE 127.0.0.1 "$RP" /qznosuch)"
+  check "E11 hub shape: the LAN address is refused" refused "$(rtsp_req OPTIONS "$LAN" "$RP" /)"
+  check "E11 hub shape: scope marker" loopback "$(cat "$T/hub/rtsp-listen.scope")"
+  check "E11 hub shape: source marker" snap "$(cat "$T/hub/rtsp-credentials.source")"
+  stop
+fi
+exit "$fail"
