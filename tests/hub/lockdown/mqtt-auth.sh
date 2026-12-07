@@ -25,8 +25,8 @@ entries() { grep -vE '^[[:space:]]*(#|$)' "$PWDF" 2>/dev/null || true; }   # the
 readpw() {   # $1 = user; sets pw, or exits
   ( true < /dev/tty ) 2>/dev/null ||   # a subshell: in dash a failed redirection on `:` exits the script
     { echo "mqtt-auth: needs the maintainer's own terminal (passwords are typed, never piped)" >&2; exit 2; }
-  trap 'stty echo < /dev/tty 2>/dev/null' EXIT INT TERM
-  stty -echo < /dev/tty
+  trap 'stty echo < /dev/tty 2>/dev/null' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  stty -echo < /dev/tty || { echo "mqtt-auth: could not turn echo off: nothing read" >&2; exit 1; }
   printf 'password for %s: ' "$1" > /dev/tty; IFS= read -r p1 < /dev/tty
   printf '\nagain: ' > /dev/tty; IFS= read -r p2 < /dev/tty
   stty echo < /dev/tty; printf '\n' > /dev/tty

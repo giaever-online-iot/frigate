@@ -25,7 +25,7 @@ hasnt "A11 stock admin gone" '"admin"' "$D/A11/nanomq_pwd.conf"; hasnt "A11 stoc
 tty_run A2 "$PW" "${PW}x" pwd-set ha; check "A2 mismatch rc 1" 1 "$(rc A2)"; unchanged A2
 tty_run A3 short short pwd-set ha; check "A3 weak rc 1" 1 "$(rc A3)"; unchanged A3
 tty_run A3b 'abcdefghij"klmnopqrstu' 'abcdefghij"klmnopqrstu' pwd-set ha; check "A3b quote rc 1" 1 "$(rc A3b)"; unchanged A3b
-tty_run A10 "$PW" "$PW" pwd-set 'a b'; check "A10 bad user rc 2" 2 "$(rc A10)"
+tty_run A10 "$PW" "$PW" pwd-set 'bad!name'; check "A10 bad user rc 2" 2 "$(rc A10)"; hasnt "A10 refused before asking for a password" 'password for' "$T/A10.out"
 # A4 no terminal
 notty A4 pwd-set ha; check "A4 no tty rc 2" 2 "$(rc A4)"; has "A4 says terminal" "maintainer's own terminal" "$T/A4.err"; unchanged A4
 # A5 upsert: other users kept, same user replaced once
@@ -50,4 +50,14 @@ notty A9 acl --frigate fu --ha hu; check "A9 acl" "$(cat tests/hub/fixtures/lock
 notty A9p acl --frigate fu --ha hu --probe pu; has "A9p probe rule" '^[[:space:]]\{"permit": "allow", "username": "pu", "action": "pubsub", "topics": \["probe/#"\]\}$' "$D/A9p/nanomq_acl.conf"
 check "A9p deny is last rule" '	{"permit": "deny"}' "$(grep -v '^]' "$D/A9p/nanomq_acl.conf" | tail -1)"
 notty A9x acl --frigate 'f u' --ha hu; check "A9x bad user: rc 2" 2 "$(rc A9x)"
+# A12/A13 a signal at the first prompt ends the script (130/143), never reads the second prompt, never echoes what is typed after, file unchanged
+SECRET=visibleSecret$PW
+sig_run() { local n=$1 how=$2 cmd; snap "$n"
+  if [ "$how" = int ]; then cmd="trap : INT; env HUBFW_NANOMQ_DIR='$D/$n' dash '$X' pwd-set ha; echo \"rc=\$?\""
+  else cmd="env HUBFW_NANOMQ_DIR='$D/$n' dash '$X' pwd-set ha & p=\$!; sleep 1; kill -TERM \$p; wait \$p; echo \"rc=\$?\""; fi
+  { sleep 1; if [ "$how" = int ]; then printf '\003\n'; fi; sleep 1; printf '%s\n' "$SECRET"; sleep 1; } |
+    script -qec "$cmd" /dev/null > "$T/$n.out" 2>&1
+  sed -n 's/.*rc=\([0-9]*\).*/\1/p' "$T/$n.out" | tail -1 > "$T/$n.rc"; }
+sig_run A12 int; check "A12 INT rc 130" 130 "$(rc A12)"; hasnt "A12 secret never shown" "$SECRET" "$T/A12.out"; hasnt "A12 no second prompt" 'again' "$T/A12.out"; unchanged A12
+sig_run A13 term; check "A13 TERM rc 143" 143 "$(rc A13)"; hasnt "A13 secret never shown" "$SECRET" "$T/A13.out"; hasnt "A13 no second prompt" 'again' "$T/A13.out"; unchanged A13
 exit "$fail"
