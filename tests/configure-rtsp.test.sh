@@ -56,6 +56,8 @@ APPLIED=auth STARTING=open run inflightset CFG_ACCESS=auth CFG_G2R_STATE=active;
 APPLIED=auth STARTING=open run inflightunset CFG_G2R_STATE=active; check "I1: open start in flight, operator unsets (auth): one restart" 1 "$(R inflightunset)"
 APPLIED=auth STARTING=auth run settled CFG_ACCESS=auth CFG_G2R_STATE=active; check "requested = starting = applied: no restart" 0 "$(R settled)"
 APPLIED=auth STARTING=auth run settledunset CFG_G2R_STATE=active; check "requested (unset) = starting = applied: no restart" 0 "$(R settledunset)"
+APPLIED=auth STARTING=auth run chgloop CFG_ACCESS=loopback CFG_G2R_STATE=active; check "settled auth, operator sets loopback: one restart" 1 "$(R chgloop)"
+APPLIED=auth STARTING=auth run chgopen CFG_ACCESS=open CFG_G2R_STATE=active; check "settled auth, operator sets open: one restart" 1 "$(R chgopen)"
 run ports CFG_PORTS=5000;          check "existing checks unaffected: ports.https=5000 refused" 1 "$(rc ports)"
 [ "$FAILS" = 0 ] && echo "configure-rtsp.test: all ok" || echo "configure-rtsp.test: FAILURES"
 exit "$FAILS"
