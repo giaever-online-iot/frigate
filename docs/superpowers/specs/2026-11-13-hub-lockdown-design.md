@@ -35,7 +35,7 @@ The runbook steps that use these (P1i, U1–U4, U6, V6, RB-U, F1) and the risks 
 
 §7.6 now runs against 157 checks and 26 mutants.
 
-**Amendment 2 (2026-12-07).** *Reason:* it records the controller's ruling on TCP 8971, the Frigate UI (W-18 Q3, final), and reconciles a drift on the hub. On 22 Nov two IPv4 ufw allows for 8971 were added on the maintainer's instruction, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. The spec's rule picture did not have them: it planned 8971 as section G of §7.5, "only once Frigate runs on the hub", with an IPv6 link-local line. The amendment adds **D19** and aligns every passage that carried the old plan: §3.4, D5, D6, D14, the holes table (§6), §7.2 (the fallback's `TCP_LAN4`), §7.5 G, P1f, §8.3, V4, §10 and §15. Every amended passage is marked *(Amendment 2)*. The code already carries the ruling (the build's fix for Q3); §7.2 is byte-identical to `tests/hub/lockdown/hub-fw.sh` again, and the fallback suite now checks that (F8). The plan document is not changed.
+**Amendment 2 (2026-12-07).** *Reason:* it records the controller's ruling on TCP 8971, the Frigate UI (W-18 Q3, final), and reconciles a drift on the hub. On 22 Nov two IPv4 ufw allows for 8971 were added on the maintainer's instruction, one from `<LAN_CIDR_1>` and one from `<LAN_CIDR_2>`. The spec's rule picture did not have them: it planned 8971 as section G of §7.5, "only once Frigate runs on the hub", with an IPv6 link-local line. The amendment adds **D19** and aligns every passage that carried the old plan: §3.4, D5, D6, D14, the holes table (§6), §7.2 (the fallback's `TCP_LAN4`), §7.5 G, P1f, §8.3, §8.4 F1, V4, §10, R18 and §15. Every amended passage is marked *(Amendment 2)*. The code already carries the ruling (the build's fix for Q3); §7.2 is byte-identical to `tests/hub/lockdown/hub-fw.sh` again, and the fallback suite now checks that (F8). The plan document is not changed.
 
 **Classification: bounded.** This is an operator change on one device: `ufw` rules and two `ufw` defaults in the already installed `ufw` snap, one small root-owned guard script with one boot-guard unit (the lock-out safety net), and edits to three NanoMQ config files. There is no snap code, no build and no new daemon in any of our snaps, and none of the other projects' snaps changes. It is not a spike, because every mechanism used is standard, documented ufw/iptables/systemd/NanoMQ behaviour, cited below, and the ufw snap's own code was read at the hub's revision. It is not architectural, because nothing in how the hub's services are put together changes. What stays open is policy (the holes list, §6) and the runtime checks (§8).
 
@@ -390,6 +390,7 @@ Everything here was read in the downloaded rev 658 (H12) [VERIFIED: read, file n
   1. **The two existing IPv4 ufw allows for TCP 8971 are kept exactly as they are and are never deleted.** The U3 copy of §7.5 has no 8971 line, and no rollback deletes them. *Reason:* they were added on the maintainer's own instruction. A copy line would only repeat them, re-comment them (`Rule updated`) or, if edited wrongly, replace them.
   2. **There is no IPv6 8971 rule, on the ufw path or the fallback.** *Reason:* the maintainer's instruction named the two home networks only, and Home Assistant reaches Frigate over loopback (W-15 D1, D7), so no IPv6 client needs the port.
   3. **The fallback firewall opens 8971 from the IPv4 LAN networks only** (`TCP_LAN4='8971'` in §7.2, built in the v4 chain only, from each `LAN4` network). *Reason:* without it, the Frigate UI would go dark on the fallback path, which the ufw path keeps open.
+  - *A third home network.* Today P1f lists two IPv4 home networks, and both paths open 8971 to exactly those two. If P1f ever finds a third, the paths differ. The ufw path adds no 8971 rule for it (point 1). The fallback builds `TCP_LAN4` from every `LAN4` network, so it would open 8971 to the third network too. This amendment does not rule on that case; it is recorded as a follow-up on the W-18 card for the controller.
   - *Was:* D6's "opens from `<LAN_CIDR>` once Frigate runs on the hub, and stays closed until then", and §7.5 G with three lines including `fe80::/10`.
 
 ---
@@ -576,7 +577,7 @@ case "${1:-}" in
 esac
 ```
 
-*(fix wave 1)* `DIR` and the timer payload take the `HUBFW_*` test overrides, as in §7.6. [VERIFIED in the plan session: the plan's Task 4 suite against exactly this code, **138 checks ok**, including the failure invariant on a first apply and on a re-apply over a live chain. **3 of 3 mutants killed.**] *(Amendment 2)* The build's fallback suite (`tests/hub/lockdown-fallback.test.sh`) checks that this block is byte-identical to `tests/hub/lockdown/hub-fw.sh` (F8).
+*(fix wave 1)* `DIR` and the timer payload take the `HUBFW_*` test overrides, as in §7.6. [VERIFIED in the plan session: the plan's Task 4 suite against exactly this code, **138 checks ok**, including the failure invariant on a first apply and on a re-apply over a live chain. **3 of 3 mutants killed.**] *(Amendment 2)* Those counts were for the code before `TCP_LAN4` and are superseded. On the code above, the build's fallback suite (`tests/hub/lockdown-fallback.test.sh`) gives **147 checks ok** and **11 of 11 mutants killed** (`tests/hub/lockdown-fallback.mutate.sh`). The suite also checks that this block is byte-identical to `tests/hub/lockdown/hub-fw.sh` (F8).
 
 ### 7.3 Fallback (option a): unit `/etc/systemd/system/hub-firewall.service`
 
@@ -1287,7 +1288,7 @@ Keep session **S1** open on the hub throughout. Session **S2** is the fresh-conn
 | U3, §7.5 C | partly done: 8123 from `<LAN_CIDR_1>` (IPv4) is in; **remaining**: 8123 from `<LAN_CIDR_2>` (also U0) and from `fe80::/10` |
 | U3, §7.5 D | partly done: `5353/udp` and `1900/udp` from `<LAN_CIDR_1>` are in; **remaining**: SSDP replies (source port 1900) and the two `fe80::/10` lines |
 | U3, §7.5 E, F | per Q3 and Q1: **not started** |
-| 8971 *(Amendment 2)* | done: the two IPv4 allows from `<LAN_CIDR_1>` and `<LAN_CIDR_2>` (22 Nov, the maintainer's instruction); kept as they are, no step changes them (D19) |
+| 8971 *(Amendment 2: a 22 Nov fact, after H15)* | done: the two IPv4 allows from `<LAN_CIDR_1>` and `<LAN_CIDR_2>` (22 Nov, the maintainer's instruction); kept as they are, no step changes them (D19) |
 | U4, U5, U6 | **remaining** (confirm, V-checks, reboot rehearsal) |
 
 Because ufw went on without the guard, the first change made **under** the guard (U3 `arm`) is the first point at which a bad edit can be recovered automatically. Adding the 8123 rule for `<LAN_CIDR_2>` (U0) is safe without it.
@@ -1428,7 +1429,7 @@ The `before*.rules` SSH lines (D2) stay in ufw's config. They are harmless with 
 
 Only if the ufw path is abandoned (§4, §7.2): first `sudo sh /root/hub-fw/ufw-guard.sh revert` and check that `sudo ufw status` shows `inactive`. *(Amendment 1)* Then retire the shield, because the fallback unit already runs before the network: `sudo sh /root/hub-fw/hub-fw-shield.sh lift && sudo systemctl disable hub-fw-shield.service hub-fw-lift.service`. Keep session **S1** open on the hub throughout. Session **S2** is the fresh-connection proof (the command at the top of §8).
 
-**F1. Prepare the script on the laptop**, outside any repo: save §7.2 as `hub-fw.sh`. Fill `LAN4` (every network from P1f), `DISC4` (`<LAN_CIDR_1>` only) and `LAN6` (from P1e), and set `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3. Save §7.3 as `hub-firewall.service`. Then copy both over (`cat` over SSH works without sftp-server on the hub):
+**F1. Prepare the script on the laptop**, outside any repo: save §7.2 as `hub-fw.sh`. Fill `LAN4` (every network from P1f), `DISC4` (`<LAN_CIDR_1>` only) and `LAN6` (from P1e), and set `TCP_LAN`, `TCP_HOST4` and `DISCOVERY` from the answers to Q1–Q3. *(Amendment 2)* `TCP_LAN4='8971'` is preset; keep it (D19). Save §7.3 as `hub-firewall.service`. Then copy both over (`cat` over SSH works without sftp-server on the hub):
 ```sh
 sh -n hub-fw.sh && ssh <HUB_SSH> 'cat > hub-fw.sh' < hub-fw.sh && ssh <HUB_SSH> 'cat > hub-firewall.service' < hub-firewall.service
 ```
@@ -1656,7 +1657,7 @@ Rollback: `sudo ufw disable` (or `sudo ufw delete allow …` for the added rules
 - **R15 (revision 2; CLOSED by Amendment 1). Boot window.** `ufw.srv` starts after `network.target` (§3.7 (1)), so ufw alone would leave each boot with a few seconds of no filtering. *(Amendment 1)* The boot shield (D18) closes this window on the ufw path: from before the network until the boot check, only SSH, DHCP, ICMPv6, loopback and established traffic is accepted. The fallback closes it with its own early unit.
 - **R16 (revision 2). ufw's sysctls** (`rp_filter=1` strict, and three more) apply at every ufw start. On a hub with two interfaces in a home network (for example Wi-Fi plus Ethernet), strict reverse-path filtering can drop legitimate traffic. P1h detects that case, and D17 handles it.
 - **R17 (revision 2). A bare `ufw disable` or `ufw reset`** sets the legacy `FORWARD` policy to ACCEPT. In case B that weakens Docker's own isolation until Docker restarts. The guard's `revert` sets it per D16, and the runbook never uses a bare `disable`.
-- **R18 (revision 2). More home networks than listed.** A network missing from P1f gets timeouts on 8123 and 8971 (as H14 showed). V4 is run from every network, and V10's `[UFW BLOCK]` lines with an unknown `SRC=` reveal a missing one.
+- **R18 (revision 2). More home networks than listed.** A network missing from P1f gets timeouts on 8123 and 8971 (as H14 showed). *(Amendment 2)* For 8971, adding the missing network fixes this on the fallback path only. On the ufw path, a network beyond the two gets no 8971 rule (D19). V4 is run from every network, and V10's `[UFW BLOCK]` lines with an unknown `SRC=` reveal a missing one.
 - **R19 (Amendment 1). Unstable power and a disk that stops taking writes (H16).**
   - A power cut can leave ufw's rules files half-written (§3.7 (5)). Mitigations: D2 (the SSH allow in `before*.rules`), D18 (shield and boot check), and `confirm` refusing incomplete persisted files (D8).
   - A failed write of our own refuses the change before anything is armed or edited (D8).
