@@ -1,0 +1,6 @@
+# test fixture: anchor lines as in ufw 0.36.2 conf/before*.rules (not a copy)
+*filter
+:ufw6-before-input - [0:0]
+-A ufw6-before-input -i lo -j ACCEPT
+-A ufw6-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+COMMIT
