@@ -187,5 +187,33 @@ class TestBudget(unittest.TestCase):
         self.assertEqual((d.cls, d.latch_now), ("latched", True))
 
 
+class TestWhy(unittest.TestCase):
+    """W-27 D4, D5: a why field changes nothing in T-END; spec section 5 test 4."""
+    def strip(self, recs):
+        return [{k: v for k, v in r.items() if k != "why"} for r in recs]
+
+    def test_p3_stall_is_one_rung_and_resets_the_row(self):
+        recs = P2(0, "start_timeout") + P2(4000, "start_timeout") + P3(8000, "output_end", 600)
+        recs[-1]["why"] = "stall"
+        d = at(recs, 8601)
+        self.assertEqual((d.cls, d.next_allowed, d.synthetic), ("budget_wait", T0 + 8600 + 60, None))   # rung 1
+        self.assertNotEqual(at(recs + P2(9000, "start_timeout"), 20000).cls, "latched")    # row 1 after E6
+        self.assertEqual(d, at(self.strip(recs), 8601))
+
+    def test_p2_stall_adds_one_to_the_row(self):
+        recs = P2(0, "start_timeout") + P2(100, "start_timeout") + P2(1000, "output_end")
+        recs[-1]["why"] = "stall"
+        self.assertEqual(at(recs, 9000).cls, "latched")
+        self.assertEqual(at(recs, 9000), at(self.strip(recs), 9000))
+
+    def test_three_stalls_in_an_hour_hold_the_cap_as_before(self):
+        recs = P3(0, "output_end", 600) + P3(1000, "session_end", 1600) + P3(2000, "output_end", 2600)
+        for r, w in ((recs[3], "stall"), (recs[7], "no_video"), (recs[11], "stall")):
+            r["why"] = w
+        d = at(recs, 2700)
+        self.assertEqual((d.cls, d.attempts_in_window), ("budget_wait", 3))
+        self.assertEqual(d, at(self.strip(recs), 2700))
+
+
 if __name__ == "__main__":
     unittest.main()
