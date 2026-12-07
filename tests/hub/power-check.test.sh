@@ -63,5 +63,10 @@ misid() { : > "$1"; jl "$1" $A kernel -90000 "$LV"; jl "$1" $A kernel -18000 "Fr
           jl "$1" $B kernel -595 "hwmon hwmon1: Undervoltage detected!"; jl "$1" $B journal 4000 "systemd-timesyncd[1]: Contacted time server"; }
 PRE='misid "$T/$n.j"' run pm -- --since $E --allow-boots 1
 check "a new boot taken as the start boot (not the first live boot listed): INCONCLUSIVE exit 4, never 0" 4 "$(rc pm)"
+# W-27 final review F3b: one boot's kernel read fails, every other query answers (each per-boot `|| krc=1`)
+PRE='newboot "$T/$n.j"' run kb PC_KRC_BOOT=$B -- --since $E --allow-boots 1
+check "the new boot's whole kernel read fails (only that query): INCONCLUSIVE exit 4, never 0" 4 "$(rc kb)"
+PRE='base "$T/$n.j"' run ka PC_KRC_BOOT=$A -- --since $E
+check "the start boot's kernel read from --since fails (only that query): INCONCLUSIVE exit 4, never 0" 4 "$(rc ka)"
 [ "$fail" = 0 ] && echo "power-check.test: all ok" || echo "power-check.test: FAILURES"
 exit "$fail"

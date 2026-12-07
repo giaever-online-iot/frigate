@@ -4,7 +4,8 @@ from which it answers every form the old and the new power-check.sh send (W-27 S
 Filters: _TRANSPORT=kernel, -b ID, --since @E / --until @E (on the stamp t), -r, -n N; outputs -o cat | short-unix |
 export; --list-boots (systemd 255's table: a header, then IDX BOOT-ID FIRST LAST per boot, oldest first).
 Failure knobs: PC_KRC=1 kernel queries fail; PC_GARBLE=1 garbage; PC_LBFAIL=1 --list-boots fails; PC_LBHEAD=1
---list-boots succeeds with the header only; PC_LASTEMPTY=<boot id>: that boot's last-entry query (-o short-unix) answers nothing."""
+--list-boots succeeds with the header only; PC_LASTEMPTY=<boot id>: that boot's last-entry query (-o short-unix) answers nothing;
+PC_KRC_BOOT=<boot id>: only that boot's kernel queries (_TRANSPORT=kernel -b <id>) fail (W-27 final review F3b)."""
 import json, os, sys, time
 a = sys.argv[1:]
 open(os.environ["STUB_ST"] + "/jargs", "a").write(" ".join(a) + "\n")
@@ -36,6 +37,8 @@ while i < len(a):
     i += 1
 if "_TRANSPORT=kernel" in a and os.environ.get("PC_KRC") == "1":
     sys.stderr.write("Failed to open journal: Permission denied\n"); sys.exit(1)
+if "_TRANSPORT=kernel" in a and "-b" in a and a[a.index("-b") + 1] == os.environ.get("PC_KRC_BOOT"):
+    sys.stderr.write("Failed to read journal: Input/output error\n"); sys.exit(1)
 if os.environ.get("PC_GARBLE") == "1":
     if out == "export":                                 # -n 1 not honoured: two records (cover 2)
         for k in (0, 1): print("__REALTIME_TIMESTAMP=%d\n_BOOT_ID=%s\n_TRANSPORT=kernel\nMESSAGE=g\n" % ((1793990000 + k) * 1e6, "a" * 32))

@@ -2,7 +2,7 @@
 # Fake hub for tests/hub/power-check.test.sh (the stub ssh's $STUB_RESPONDER). Every remote command is logged to
 # $STUB_ST/cmds and then RUN FOR REAL under /bin/sh with fixtures/power-stub first on PATH (a fake journalctl that
 # reads ONE journal ($PC_JOURNAL, JSON lines in journal order) and answers the forms power-check.sh sends; knobs (failure
-# modes only): PC_KRC, PC_GARBLE, PC_LBFAIL (see its header). The test builds one journal per case.
+# modes only): PC_KRC, PC_KRC_BOOT, PC_GARBLE, PC_LBFAIL (see its header). The test builds one journal per case.
 # PC_RAW=<text>: answer <text> instead of running the command (a hub whose shell
 # answer cannot be parsed).
 set -u
