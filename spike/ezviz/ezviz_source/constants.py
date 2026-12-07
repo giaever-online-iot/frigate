@@ -26,3 +26,5 @@ EXIT_STOP, EXIT_TEMP, EXIT_AUTH, EXIT_CONFIG, EXIT_USAGE = 0, 75, 77, 78, 64
 NAME_RE = r"^[a-z0-9_]{1,32}$"
 END_EVENTS = frozenset({"auth_fail", "net_fail", "session_end", "output_end", "stop",
                         "start_timeout", "unknown_end", "protocol_fail"})
+OUTPUT_STALL_S = 20            # W-27 D2: no byte into ffmpeg's stdin for this long ends the session
+NO_VIDEO_S = 20                # W-27 D3: in P3, no access unit for this long while packets arrive ends it

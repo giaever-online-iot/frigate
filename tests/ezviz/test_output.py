@@ -5,11 +5,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
 
 import fixtures
+from ezviz_source import constants as C
 from ezviz_source import output
 
 
@@ -52,6 +54,57 @@ class OutputTest(unittest.TestCase):
         o = output.Output(ffmpeg or fixtures.fake_ffmpeg(self.tmp), "rtsp://127.0.0.1:8554/x", **kw)
         self.outs.append(o)
         return o
+
+    def _slow_fake(self, **knobs):                                           # plan rev 2, B1
+        ready = Path(self.tmp) / "ff.ready"
+        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, ready=ready, **knobs), mode="wallclock")
+        end = time.monotonic() + 10
+        while not ready.exists():                                            # no write before the pipe is 4 KiB
+            self.assertIsNone(o._proc.poll(), "the fake ffmpeg exited before ready (F_SETPIPE_SZ failed?)")
+            self.assertLess(time.monotonic(), end, "the fake ffmpeg never became ready")
+            time.sleep(0.02)
+        return o
+
+    def _write_in_thread(self, o, data):
+        res = {}
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                o.write_au(data, True)
+                res["ok"] = time.monotonic() - t0
+            except BaseException as e:            # noqa: BLE001 - the test inspects it
+                res["exc"], res["t"] = e, time.monotonic() - t0
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        return th, res
+
+    def test_stalled_reader_raises_output_stalled_after_20s(self):          # W-27 D2
+        self.assertEqual(C.OUTPUT_STALL_S, 20)
+        o = self._slow_fake(stop_read_after_s=0)
+        th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * 65536)
+        th.join(40)
+        self.assertIn("exc", res, "write_au still blocked after 40 s")
+        self.assertIsInstance(res["exc"], output.OutputStalled)
+        self.assertIsInstance(res["exc"], output.FfmpegExited)
+        self.assertGreaterEqual(res["t"], 19.5)
+        self.assertLessEqual(res["t"], 23.0)
+
+    def test_slow_reader_is_not_a_stall(self):                                # W-27 D2: progress restarts the clock
+        o = self._slow_fake(read_chunk=4096, read_every_s=2)
+        th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * (64 * 1024))   # ~32 s at 2 KiB/s
+        th.join(60)
+        self.assertNotIn("exc", res, res.get("exc"))
+        self.assertIn("ok", res, "write_au still blocked after 60 s")
+        self.assertGreater(res["ok"], 25.0)
+
+    def test_reader_exit_during_wait_is_ffmpeg_exited_not_stall(self):       # Review Focus 2
+        o = self._slow_fake(stop_read_after_s=0, exit_after_s=3)
+        th, res = self._write_in_thread(o, b"\x00\x00\x00\x01\x26" + b"\x5a" * 65536)
+        th.join(15)
+        self.assertIn("exc", res)
+        self.assertIs(type(res["exc"]), output.FfmpegExited)
+        self.assertLess(res["t"], 8.0)
 
     def test_argv_wallclock(self):
         self.assertEqual(output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "wallclock"),
