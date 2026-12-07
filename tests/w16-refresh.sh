@@ -31,7 +31,18 @@ pid() { systemctl show -p MainPID --value snap.frigate.go2rtc.service 2>/dev/nul
 settle() { rtsp_settle frigate 90 "${2:-}" || fail_ "$1: go2rtc did not settle (active, :8554, new MainPID) within 90 s"; }
 anon() { rtsp_retry rtsp_req DESCRIBE "$LAN" 8554 /test; }
 v12() { rtsp_v12_gather | cut -f1,2 | tr '\t' ' '; }
-d3() { journalctl -u snap.frigate.go2rtc --since "$1" 2>/dev/null | grep -c "go2rtc-run: RTSP login now required for LAN clients"; }
+# cur: the whole journal's tail cursor (the unit-filtered form prints none while the unit has no entries).
+# d3 CURSOR: D3 lines in go2rtc's journal after CURSOR; a missing cursor or a journalctl error is reported, never 0.
+cur() { journalctl -n0 --show-cursor 2>/dev/null | sed -n 's/^-- cursor: //p'; }
+d3() {
+  local out; [ -n "$1" ] || { printf 'no-journal-cursor'; return; }
+  out=$(journalctl -q -u snap.frigate.go2rtc --after-cursor "$1" 2>/dev/null) || { printf 'journalctl-failed'; return; }
+  printf '%s\n' "$out" | grep -c "go2rtc-run: RTSP login now required for LAN clients"
+}
+# nitc: "unset" iff frigate's whole config (snap get -d) has no rtsp key; a failing snap get is reported, never "unset".
+nitc() { local j; j=$(snap get -d frigate 2>/dev/null) || { printf 'snap-get-failed'; return; }; case "$j" in *'"rtsp"'*) printf set ;; *) printf unset ;; esac; }
+# SF4 branch 2, the full line (tests/lib-rtsp-v12.sh); row 4's stale-markers line shares the text up to the "(".
+V12_BRANCH2="FAIL rtsp V12: pre-W-16 after revert (markers missing, /var/snap/frigate/common/credentials present)"
 sha() { sha256sum "$PWF" 2>/dev/null | cut -d' ' -f1; }   # kept in variables, never printed
 LAN=$(rtsp_lan_addr) || die "no non-loopback IPv4 address"
 
@@ -39,22 +50,22 @@ act "1 old revision" snap install --dangerous "$OLD"; settle "1 old revision"
 want "1 old revision: V12 is PRE-W16 (SF4 branch 3)" SKIP "$(v12 | cut -d' ' -f1)"
 want "1 old revision: anonymous LAN DESCRIBE (precondition: open)" 200 "$(anon)"
 
-M=$(date '+%F %T'); P=$(pid); act "2 refresh" snap install --dangerous "$NEW"; settle "2 refresh" "$P"
+C=$(cur); P=$(pid); act "2 refresh" snap install --dangerous "$NEW"; settle "2 refresh" "$P"
 NEW_REV=$(snap list frigate | awk 'NR==2{print $3}')
-want "2 refresh: rtsp.access still unset (nit C)" "" "$(snap get frigate rtsp.access 2>/dev/null)"
+want "2 refresh: rtsp.access still unset (nit C)" unset "$(nitc)"
 want "2 refresh: password file usable" yes "$(. /snap/frigate/current/bin/lib-rtsp.sh; rtsp_pw_usable "$PWF" && echo yes || echo no)"
-want "2 refresh: D3 line logged once" 1 "$(d3 "$M")"
+want "2 refresh: D3 line logged once" 1 "$(d3 "$C")"
 want "2 refresh: anonymous LAN DESCRIBE" 401 "$(anon)"
 want "2 refresh: V12" "PASS rtsp V12: 401 (scope lan, source snap)" "$(v12)"
 S1=$(sha)
 
-M=$(date '+%F %T'); P=$(pid); act "3 restart" snap restart frigate.go2rtc; settle "3 restart" "$P"
+C=$(cur); P=$(pid); act "3 restart" snap restart frigate.go2rtc; settle "3 restart" "$P"
 want "3 restart: password unchanged" same "$([ -n "$S1" ] && [ "$(sha)" = "$S1" ] && echo same || echo changed)"
-want "3 restart: no second D3 line" 0 "$(d3 "$M")"
+want "3 restart: no second D3 line" 0 "$(d3 "$C")"
 
 P=$(pid); act "4 revert" snap revert frigate; settle "4 revert" "$P"
 want "4 revert: anonymous LAN DESCRIBE (R7)" 200 "$(anon)"
-want "4 revert: V12 reports pre-W-16 after revert (SF4 branch 2)" "FAIL rtsp V12: pre-W-16 after revert" "$(v12 | cut -d'(' -f1 | sed 's/ $//')"
+want "4 revert: V12 reports pre-W-16 after revert (SF4 branch 2)" "$V12_BRANCH2" "$(v12)"
 
 P=$(pid); act "5 forward" snap revert frigate --revision="$NEW_REV"; settle "5 forward" "$P"
 want "5 forward: same password" same "$([ -n "$S1" ] && [ "$(sha)" = "$S1" ] && echo same || echo changed)"
