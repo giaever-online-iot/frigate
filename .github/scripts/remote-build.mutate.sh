@@ -60,5 +60,6 @@ mutate "N5 --max-time the whole budget"    's/--max-time "\$left" -o "\$dest"/--
 mutate "N6 one fetch try too many"         's/k <= FETCH_ATTEMPTS; k\+\+/k <= FETCH_ATTEMPTS + 1; k++/'
 mutate "N7 skip snap_ok on a fetch"        's/if \[ "\$c" -eq 0 \] && snap_ok "\$dest"; then   # N7/if [ "\$c" -eq 0 ]; then   # N7/'
 mutate "N17 skip the file-name check"      's/^    if [^\n]*   # N17$/    if false; then   # N17/m'
+mutate "N21 no delay between fetch tries"  's/\n        if \[ "\$k" -gt 1 \]; then sleep "\$RETRY_DELAY"; fi//'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

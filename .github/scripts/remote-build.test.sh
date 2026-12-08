@@ -736,12 +736,16 @@ check "case 2: 1 snapcraft call, 2 valid" "1 snaps=2" "$(calls "$work") $(snaps_
 check "case 2: amd64 is the fetched one"  "FETCHED amd64" "$(content "$work" amd64)"
 check "case 2: no try resumes (-C)"       "0" "$(grep '^[0-9]*|fetch|' "$work/curl.log" | cut -d'|' -f7 | grep -c 1)"
 rm -rf "$work"
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 RETRY_DELAY=7 STUB_FETCH_amd64=cut,ok)"
+check "case 2: one RETRY_DELAY sleep before try 2" "1" "$(grep -cx 7 "$work/sleeps" 2>/dev/null)"
+rm -rf "$work"
 
 # --- D5/D7 (case 3): a stall on every try: 3 tries, then a new build of amd64 only (non-75 path,
 #     the LAST Succeeded line), inside the budget ---
 work="$(setup lp)"
 out="$(run "$work" amd64,arm64 BUILD_BUDGET=18000 STUB_FETCH_amd64=stall,stall,stall,ok)"
-check "case 3: 3 tries in attempt 1"          "3" "$(printf '%s\n' "$out" | grep -c '^fetch amd64 try [123]/3: failed: curl exit 28$')"
+check "case 3: tries 1,2,3 once each, no try 4 (one attempt)" "1 1 1 0" "$(for t in 1/3 2/3 3/3 4/3; do printf '%s\n' "$out" | grep -cx "fetch amd64 try $t: failed: curl exit 28"; done | tr '\n' ' ' | sed 's/ $//')"
 check "case 3: then a new build of amd64 only" "2 amd64" "$(calls "$work") $(field "$work" 2 3)"
 check "case 3: call 2 has a new build id"     "differ" "$( [ "$(field "$work" 1 2)" != "$(field "$work" 2 2)" ] && echo differ || echo same )"
 check "case 3: call 2 gets the budget left"   "17940" "$(field "$work" 2 5)"
@@ -792,6 +796,13 @@ for bad in '..%2Fx.snap' 'frigate_1_arm64.snap'; do
   check "case 17 ($bad): 1 valid snap"           "snaps=1" "$(snaps_line "$out")"
   rm -rf "$work"
 done
+
+# --- D5 (case 17, positive): a %2B in the name is decoded to + and the file is placed ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FILENAME_amd64='frigate_0.18.2%2Bgit_amd64.snap')"
+check "case 17+: placed as the decoded name" "present" "$( [ -e "$work/proj/frigate_0.18.2+git_amd64.snap" ] && echo present || echo absent )"
+check "case 17+: 2 valid snaps, no warning"  "snaps=2 0" "$(snaps_line "$out") $(warned "$out" "file name is not")"
+rm -rf "$work"
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."
 exit "$fail"
