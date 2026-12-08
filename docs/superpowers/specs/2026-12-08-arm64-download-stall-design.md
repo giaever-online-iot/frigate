@@ -1,7 +1,7 @@
 # W-29 Design Spec — CI remote build: fetch the built snaps ourselves, bounded, instead of snapcraft's broken two-file download
 
 **Date:** 2026-12-08
-**Status:** rev 3, for re-review. Rev 1 (`fd9070d`) was reviewed `approve_with_changes` (W-29 A1: I1–I4, m1–m10). Every change in rev 2 (`7a04a9c`) is marked *(rev 2)*; the reviewer re-checked rev 2 and approved it. The maintainer then answered the approval request with «Approve, and add Launchpad cleanup». So rev 2 stands, except D10: rev 3 brings Launchpad cleanup into this wish (D10 rewritten, D14–D18 new), and every change in rev 3 is marked *(rev 3)*.
+**Status:** rev 4, for re-review. Rev 1 (`fd9070d`) was reviewed `approve_with_changes` (W-29 A1: I1–I4, m1–m10). Every change in rev 2 (`7a04a9c`) is marked *(rev 2)*; the reviewer re-checked rev 2 and approved it. The maintainer then answered the approval request with «Approve, and add Launchpad cleanup». So rev 2 stands, except D10: rev 3 brings Launchpad cleanup into this wish (D10 rewritten, D14–D18 new), and every change in rev 3 is marked *(rev 3)*. The reviewer's re-review of rev 3 approved D14–D17, D19, S6 and S7, and asked for R1–R5 on the sweep and the checks. Rev 4 makes those changes only, each marked *(rev 4)*.
 **Class:** bounded. Only `.github/**` and its tests change; no `snap/**` change, so the snap built from this branch is main's snap.
 **Branch:** `spec/w29-download-stall`, off `origin/main` at `a5b18d4` (W-27 and W-28 merged).
 **The maintainer's word:** W-28 Q3, 2026-12-08, option 1: «Fix the CI download first». The fix comes first; then one pull-request build brings the hub an arm64 snap that holds W-27 and W-28.
@@ -202,6 +202,7 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
   - `<project>` equals `<owner>-craft-remote-build`;
   - `<build-name>` matches `^snapcraft-<snap name>-[0-9a-f]{32}$` in full, where `<snap name>` is `name:` in `snap/snapcraft.yaml`, passed in by the script;
   - the recipe's `git_repository_link` is the `self_link` of that same repository (a field the anonymous API shows on such a recipe).
+  - *(rev 4, R2)* A snap recipe has **no `project_link` field**. Only these were seen on such a recipe: `self_link`, `owner_link`, `git_repository_link`, `git_repository_url`, `git_ref_link`, `git_path`, `date_created`. So the recipe's project is read from the path of its `self_link`, `.../~<owner>/<project>/+snap/<build-name>`, and cross-checked against its `git_repository_link`, `.../~<owner>/<project>/+git/<build-name>`. Both must name `<owner>-craft-remote-build`.
 - **Never while a build runs.** Before deleting, the helper reads the recipe's builds. If any build is not in a final state (`Successfully built`, `Failed to build`, `Failed to upload`, `Chroot problem`, `Build for superseded Source`, `Cancelled build`), it deletes nothing and says `left for the sweep: a build is <state>`. This is craft-application's `BuildState.is_stopped` set; `Cancelling build` does not count as final. This also covers the other arch.
 
 *Why:* the brief's rules (only this attempt's objects, exact ids, nothing while a build runs), applied with snapcraft's own identity and its own order.
@@ -216,6 +217,8 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
   - the REST API with OAuth via `curl`: it would put the token and the signature into a shell variable and onto command lines (`ps`);
   - craft-application's own `RemoteBuildService`: it is internal API and needs a project and a service factory;
   - the runner's apt Python: it has no launchpadlib.
+
+- *(rev 4, R3)* **Nothing of the helper's lands in the project dir.** Its stderr temp file is created with `mktemp` under `${TMPDIR:-/tmp}`, and its `Launchpad(...)` call passes `cache=<that temp dir>/cache` (the constructor's cache argument, D16's login), so launchpadlib's cache goes there too, never to `./` or `~/.launchpadlib`. Both are removed at exit. *Why:* snapcraft commits and pushes every file in the project dir that is not ignored (W-24 D5a), so a file left in `./` would be pushed by the next attempt and would change its build id. The test stub of `SNAPCRAFT_PYTHON` writes a cache file into the cache directory it is given; case 27 checks that no file appears in the project dir.
 
 *Why:* launchpadlib is the API snapcraft itself uses, so the identity and the delete calls are the same; the credentials never pass through bash.
 
@@ -234,12 +237,23 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 *Why:* the maintainer asked for cleanup, not for builds that depend on it. A slow or failing Launchpad must not cost an upload.
 
 **D18 *(rev 3)*. The existing leftovers: an opt-in sweep, a dry run by default. Recommended; the controller rules.**
-- **Size.** Anonymous counts on 2026-12-08 (`+snaps?ws.op=findByOwner` and `+git?ws.op=getRepositories` on the remote-build project) found **35 recipes and 38 repositories named `snapcraft-frigate-<32 hex>`**, the oldest from 2026-07-08 and the newest from 13:59 that day. The account also holds 119 other recipes and 111 other repositories of other projects, which the sweep must never touch.
+- **Size.** *(rev 4, R1: recounted, deduplicated by `self_link`.)* Anonymous counts on 2026-12-08, taken by walking every page of `+snaps?ws.op=findByOwner` and of `+git?ws.op=getRepositories` on the remote-build project, three full passes each:
+  - **Recipes.** Each pass listed 154 entries but only **112 unique `self_link`s**: Launchpad's paged listing repeats entries. The reviewer saw 112 to 113 unique on two listings, so a single pass can also miss one. Of these, **35 are named `snapcraft-frigate-<32 hex>`** and **77 are other projects' recipes** (78 on one of the reviewer's listings).
+  - **Repositories.** 149 entries and 149 unique on each pass: **38 named `snapcraft-frigate-<32 hex>`** and **111 others**.
+  - The frigate ones run from 2026-07-08 to 13:59 that day. Rev 3 said "119 other recipes"; that counted duplicates. The others are never touched.
+- **R4 *(rev 4)*. What the name match also catches.** `snapcraft-frigate-<32 hex>` is snapcraft's remote-build naming for *any* snap named `frigate` that this Launchpad account builds remotely. So the sweep also selects the leftovers of a **manual `snapcraft remote-build`** of a frigate snap run with the same account, from a laptop for example, not only CI's. That is intended: they are the same kind of leftover. But the **dry-run list is where the maintainer sees them** (S8), with name, age and builds, before any delete.
+- **R1 *(rev 4)*. How the sweep lists safely, because the paged listing is not stable.**
+  - **Collect first, then delete.** The sweep never deletes while it walks page offsets: deleting shifts the offsets of the pages still to come.
+  - Each listing pass walks every page, follows `next_collection_link`, and **deduplicates by `self_link`**. The candidate set is the union over the passes.
+  - Passes repeat, at most 5, until a full pass adds no new candidate.
+  - Then the sweep deletes from the collected set: recipes first, each re-read by its `self_link` and re-checked (name, owner, project, age, builds final) just before its delete. Then repositories, each re-checked by `getByPath`, and only if no remaining recipe refers to it.
+  - After the deletes, it runs one more full listing pass. Any candidate still listed is reported as `still present`, and so is a new one; in a `delete` run they are deleted in a further round, at most 5 rounds in all.
+  - *Why:* one pass cannot be trusted to see every object, or to see it only once (the reviewer's listings and these counts). Deleting while paging would skip objects too.
 - **Proposal.**
   - A new manual workflow, `.github/workflows/lp-sweep.yml`: `workflow_dispatch` only, with a boolean input `delete`, default `false`.
   - It installs snapcraft (for its Python), writes the same credentials file as pr-build-snap, and runs `lp-cleanup.py sweep --snap-name frigate --min-age-hours 24 [--delete]`.
   - Selection, all of these at once:
-    - recipes owned by `lp.me`, in project `<me>-craft-remote-build`, whose name matches `^snapcraft-frigate-[0-9a-f]{32}$` in full;
+    - recipes owned by `lp.me`, in project `<me>-craft-remote-build` (read from the `self_link` path and cross-checked with `git_repository_link`, D15 *(rev 4, R2)*), whose name matches `^snapcraft-frigate-[0-9a-f]{32}$` in full;
     - `date_created` older than 24 h;
     - every build final (D15);
     - then repositories in that project with the same name pattern, older than 24 h, that no remaining recipe refers to.
@@ -250,7 +264,7 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 - **Not chosen:**
   - sweeping inside every PR build: wide deletes on every run, for a backlog that is cleared once;
   - a one-off sweep from the laptop: no credentialed Launchpad call from the laptop, and the credentials live in the GitHub secret;
-  - no sweep at all: the backlog of 73 objects would stay, and attempts that end before `Fetching` (exit 75, early errors) would keep adding a few.
+  - no sweep at all: the backlog of 73 objects (35 recipes and 38 repositories) would stay, and attempts that end before `Fetching` (exit 75, early errors) would keep adding a few.
 
 *Why:* it clears the backlog the maintainer's «add Launchpad cleanup» is about, with the same exact-identity rules as D15, a read-only first step, and no change to the PR build.
 
@@ -316,7 +330,7 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 25. No snapcraft Python (`SNAPCRAFT_PYTHON` points at a missing file): one warning, no call, the run goes on.
 26. No credential leak, even under xtrace: the test's credentials file is a fixture holding `SECRET-CRED`. With the script run under `bash -x`, no output line (xtrace lines included) contains `SECRET-CRED`. The file's *path* may appear; its content is read only by the helper.
 
-**Helper tests** *(rev 3)*: `tests/test_lp_cleanup.py`, run by `lint-test`'s `python3 -m unittest discover -s tests`. They load `.github/scripts/lp-cleanup.py` with `importlib` and pass in a fake Launchpad object (`me.name`, `snaps.getByName`, `git_repositories.getByPath`, `+snaps findByOwner`, `+git getRepositories`, builds with states and dates), so launchpadlib is never imported in the test. Cases:
+**Helper tests** *(rev 3)*: `tests/test_lp_cleanup.py`, run by `lint-test`'s `python3 -m unittest discover -s tests`. They load `.github/scripts/lp-cleanup.py` with `importlib` and pass in a fake Launchpad object (`me.name`, `snaps.getByName`, `git_repositories.getByPath`, `+snaps findByOwner`, `+git getRepositories`, builds with states and dates), so launchpadlib is never imported in the test. *(rev 4, R2)* The fakes carry **only fields the real API has**: a recipe has `self_link`, `name`, `owner_link`, `git_repository_link`, `git_repository_url`, `git_ref_link`, `git_path`, `date_created` and its builds, and **no `project_link`**. A repository has `self_link`, `name`, `date_created` and its path. The fake listings can return the same entry on two pages, and can leave one out of one pass, as the real one did (R1). Cases:
 - `attempt` deletes the recipe, then the repository, with the exact names;
 - it refuses an owner that is not `me`, a project that is not `<me>-craft-remote-build`, a name that does not match `^snapcraft-frigate-[0-9a-f]{32}$`, another snap's name, and a recipe whose `git_repository_link` is another repository;
 - it deletes nothing while any build is `Currently building`, `Needs building`, `Uploading build`, `Gathering build output` or `Cancelling build`;
@@ -324,6 +338,12 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 - an HTTP error prints a status and no body.
 - `sweep` without `--delete` lists and deletes nothing, and skips: objects younger than 24 h, other snaps' names, other owners' and projects' objects, recipes with a non-final build, and repositories a remaining recipe refers to;
 - `sweep --delete` deletes recipes before repositories and goes on after a single failure.
+- *(rev 4, R1)* A listing that repeats an entry across pages yields one candidate, not two. An entry missing from pass 1 but present in pass 2 is still swept. No delete happens until listing has finished: the fake records the call order, and a delete between two page reads fails the test. Passes stop after one that adds nothing, and never exceed 5.
+- *(rev 4, R2)* A recipe whose `self_link` names another project, or whose `git_repository_link` disagrees with it, is refused.
+
+*(rev 4, R3)* **27.** In `remote-build.test.sh`: after a cleanup, with a stub helper that writes a cache file into the cache directory it is given, no new file appears in the project dir, and the temp dir is removed at exit.
+
+*(rev 4)* New mutants in `lp-cleanup.mutate.sh`: delete while paging; no deduplication; a single listing pass; read the project from a `project_link` field.
 
 **Cleanup mutants** *(rev 3)*. In `remote-build.mutate.sh`:
 - clean up before the group is gone;
@@ -361,7 +381,14 @@ In a new `lp-cleanup.mutate.sh`, run against `tests/test_lp_cleanup.py`:
 - **S5** Agent: both archs are uploaded to `latest/edge/PR<N>` (two `Revision ... created` lines), and the `snap-artifact` artifact holds both `.snap` files. The arm64 file's size and sha256 are recorded on the card, and `unsquashfs -l` passes on it.
 - **S6** Agent: the PR run's log contains no Launchpad token: `grep -c '@git.launchpad.net'` and `grep -c "netloc='"` over the **whole job log, every step** *(rev 2, m9)* are 0. If the `Dump snapcraft log on build failure` step ran (snaps=0), its hits are recorded as F1's pre-existing leak, not as a failure of this fix, and the count is taken over the other steps. *(rev 3, D19)* Over the same log: `grep -ci 'oauth_\|access_token\|access_secret\|consumer_secret'` is 0, and no `+ ` xtrace line shows the helper's command.
 - **S7** *(rev 3)* Agent: the PR run's log shows a cleanup line for each attempt that reached `Fetching` (`cleanup attempt <n>: deleted recipe and repository snapcraft-frigate-<id>`, or `nothing to delete (already gone)`). For each such `<id>`, after the run, the anonymous API returns **404** for both `https://api.launchpad.net/devel/~<owner>/<owner>-craft-remote-build/+snap/snapcraft-frigate-<id>` and `.../+git/snapcraft-frigate-<id>`. The cleanup lines take at most 65 s each.
-- **S8** *(rev 3)* Agent, after the maintainer's merge: dispatch `lp-sweep.yml` with `delete: false` on main. Its list is put on the card: count, names and ages, with none younger than 24 h and none outside `snapcraft-frigate-<32 hex>`. Then, **with the maintainer's go**, dispatch it with `delete: true`. Afterwards an anonymous count finds no `snapcraft-frigate-*` recipe or repository older than 24 h, and the other projects' counts (119 recipes and 111 repositories on 2026-12-08) are unchanged.
+- *(rev 4, R5)* **URL encoding in every curl check** (S7, S8 and the tests). A `+` *inside a query parameter* is sent as `%2B`, because a literal `+` in a query string is decoded as a space. Example: `ws.op=getByPath&path=~<owner>/<owner>-craft-remote-build/%2Bgit/<name>`. A `+` in a URL *path*, as in S7's `.../+snap/...` and `.../+git/...`, stays literal. The test stubs of `curl` assert that query values carry `%2B` and never a bare `+`.
+- **S8** *(rev 3; rev 4, R1/R4)* Agent, after the maintainer's merge:
+  1. Before anything is deleted, record on the card the **deduplicated set of non-matching `self_link`s**: every recipe and repository of the account whose name does *not* match `^snapcraft-frigate-[0-9a-f]{32}$`. They are collected with the same paging, deduplication and up to 5 passes as D18 (about 77 to 78 recipes and 111 repositories on 2026-12-08). The links are put on the card as a file, without names in the card's text.
+  2. Dispatch `lp-sweep.yml` with `delete: false` on main. Put its list on the card: count, names and ages, with none younger than 24 h and none outside `snapcraft-frigate-<32 hex>`. Any item that is not from CI, for example a manual remote-build (R4), is pointed out.
+  3. Then, **with the maintainer's go**, dispatch it with `delete: true`.
+  4. Afterwards:
+     - an anonymous deduplicated count finds no `snapcraft-frigate-*` recipe or repository older than 24 h;
+     - **each recorded non-matching `self_link` is probed one by one, and each still answers 200.** Probing each link replaces rev 3's comparison of counts, which the unstable listing cannot support.
 
 ## 10. Timing (6 h = 21600 s)
 
