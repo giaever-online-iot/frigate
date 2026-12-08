@@ -360,6 +360,66 @@ class Sweep(unittest.TestCase):
         self.assertNotIn(("snap", N["a"]), lp.deletes())
         self.assertFalse(any("SECRET-BODY" in l for l in lines))
 
+    def test_a_recipe_that_turns_busy_after_listing_is_not_deleted_and_keeps_its_repository(self):
+        lp = FakeLP()
+        for c in "abc":
+            lp.recipe(N[c]); lp.repo(N[c])
+        real_load = lp.load
+        def load(link):
+            o = real_load(link)
+            if o.name == N["b"] and o._kind == "snap":      # the change shows only on the re-read
+                o.builds = [SimpleNamespace(buildstate="Currently building")]
+            return o
+        lp.load = load
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(("snap", N["b"]), lp.deletes())
+        self.assertNotIn(("git", N["b"]), lp.deletes())
+        self.assertIn(f"::warning::skipped recipe {N['b']}: it changed since it was listed", lines)
+        self.assertIn(f"::warning::kept repository {N['b']}: its recipe was not deleted", lines)
+        for c in "ac":
+            self.assertIn(("snap", N[c]), lp.deletes())
+            self.assertIn(("git", N[c]), lp.deletes())
+
+    def test_a_repository_that_turns_young_after_listing_is_not_deleted(self):
+        lp = FakeLP()
+        lp.repo(N["a"]); lp.repo(N["b"])
+        real_get = lp.git_repositories.getByPath
+        def get(path):
+            g = real_get(path)
+            if g is not None and g.name == N["a"]:          # the change shows only on the re-read
+                g.date_created = YOUNG
+            return g
+        lp.git_repositories.getByPath = get
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertEqual(lp.deletes(), [("git", N["b"])])
+        self.assertIn(f"::warning::skipped repository {N['a']}: it changed since it was listed", lines)
+
+    def test_a_bad_min_age_never_logs_in(self):
+        def login(credentials, cache_dir):
+            raise AssertionError("login called")
+        lines = []
+        rc = lpc.main(sweep_argv(hours="0"), login=login, now=NOW, out=lines.append)
+        self.assertEqual(rc, 2)
+
+    def test_a_candidate_whose_builds_fail_on_the_second_read_warns_and_the_sweep_goes_on(self):
+        lp = FakeLP(); lp.recipe(N["a"]); lp.recipe(N["b"])
+        reads = {N["a"]: 0}
+        def builds(self):
+            if self.name == N["a"]:
+                reads[N["a"]] += 1
+                if reads[N["a"]] > 1:                        # busy_state read it once
+                    raise FakeHTTPError(500, "SECRET-BODY")
+            return [SimpleNamespace(buildstate="Successfully built")]
+        type(lp.recipes[0]).builds = property(builds)
+        try:
+            rc, lines = run_main(sweep_argv(), lp)
+        finally:
+            del type(lp.recipes[0]).builds
+        self.assertEqual(rc, 0)
+        self.assertIn(f"::warning::recipe {N['a']}: error http 500", lines)
+        self.assertIn(f"candidate recipe {N['b']} created 2026-12-06T12:00Z builds Successfully built", lines)
+
 
 if __name__ == "__main__":
     unittest.main()

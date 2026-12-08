@@ -144,14 +144,14 @@ def delete_one(lp, obj, kind, ok, out):
     """Re-read obj just before its delete, re-check it with ok, delete it; one fixed line."""
     try:
         if kind == "recipe":
-            cur = not_found(lp.load, obj.self_link)
+            cur = not_found(lp.load, obj.self_link)   # H14
         else:
             o, p, n = link_parts(obj.self_link, "git")
             cur = not_found(lp.git_repositories.getByPath, path=f"~{o}/{p}/+git/{n}")
         if cur is None:
             out(f"gone {kind} {obj.name}")
             return True
-        if not ok(cur):
+        if not ok(cur):   # H13
             out(f"::warning::skipped {kind} {obj.name}: it changed since it was listed")
             return False
         cur.lp_delete()
@@ -207,7 +207,11 @@ def sweep(lp, snap, min_age_hours, delete, now, out):
         recipes, repos = plan()
         if rnd == 1:
             for r in recipes:
-                states = ",".join(sorted({b.buildstate for b in r.builds})) or "none"
+                try:
+                    states = ",".join(sorted({b.buildstate for b in r.builds})) or "none"
+                except Exception as x:
+                    out(f"::warning::recipe {r.name}: {error_line(x)}")
+                    continue
                 out(f"candidate recipe {r.name} created {fmt_date(r.date_created)} builds {states}")
             for g in repos:
                 out(f"candidate repository {g.name} created {fmt_date(g.date_created)}")
@@ -259,6 +263,9 @@ def parse(argv):
 
 def main(argv=None, login=login, now=None, out=print):
     args = parse(argv)
+    if args.cmd == "sweep" and args.min_age_hours < 1:   # before any login
+        out("::error::--min-age-hours must be at least 1")
+        return 2
     try:
         lp = login(args.credentials, args.cache_dir)
     except ImportError:
@@ -271,9 +278,6 @@ def main(argv=None, login=login, now=None, out=print):
         if args.cmd == "attempt":
             out(attempt(lp, args.path, args.snap_name))
             return 0
-        if args.min_age_hours < 1:
-            out("::error::--min-age-hours must be at least 1")
-            return 2
         return sweep(lp, args.snap_name, args.min_age_hours, args.delete,
                      now or datetime.datetime.now(datetime.timezone.utc), out)
     except Exception as e:   # never a traceback: its text can carry headers and a body (D19)
