@@ -129,4 +129,8 @@ mutate "E-R43 reference keys accepted (real go2rtc-run)" $G 's/    if key_has_re
 mutate "R46 tuples not walked"                  $G 's/        if isinstance\(v, tuple\):\n            v = node\[k\] = list\(v\)\n//' gen
 mutate "R46 token without YAML-special characters" $G 's/R41_TOKEN = "R41: [^"]*"/R41_TOKEN = "R41ref"/' gen
 mutate "E-R46 tuples not walked (real go2rtc-run)" $G 's/        if isinstance\(v, tuple\):\n            v = node\[k\] = list\(v\)\n//' go2rtc-auth
+# FW2 (m6): the hermetic go2rtc-run test runs go2rtc-run's real generator, so a weakened generator is killed there.
+mutate "X7 password only 4 random bytes"        $R 's/token_urlsafe\(24\)/token_urlsafe(4)/' go2rtc-run
+mutate "X7b password with a trailing newline"   $R 's/sys\.stdout\.write\(secrets\.token_urlsafe\(24\)\)/print(secrets.token_urlsafe(24))/' go2rtc-run
+mutate "X7c constant password"                  $R 's/secrets\.token_urlsafe\(24\)/"QZCONSTANTPW0123456789abcdefghij"/' go2rtc-run
 exit "$bad"

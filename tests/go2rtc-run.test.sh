@@ -15,10 +15,10 @@ mkdir -p "$S/usr/bin" "$S/bin" "$S/config" "$S/usr/local/go2rtc/bin" "$D/config"
 cp spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$S/bin/"
 cat > "$S/usr/bin/python3.11" <<'STUB'
 #!/bin/sh
-# -I -c: go2rtc-run's password call; log it, print a fixed 32-char token without a newline.
+# -I -c: go2rtc-run's password call; log it, then run the snippet go2rtc-run passed with the host python3 (the real generator).
 if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then
   echo pw >> "$SNAP_DATA/pw.calls"; [ -n "${STUB_PW_FAIL:-}" ] && exit 1
-  printf '%s' QZSTUBTOKEN0123456789abcdefghijk; exit 0
+  exec python3 -I -c "$3"
 fi
 printf '%s\n' "$#" "$@" > "$SNAP_DATA/gen.argv"
 [ -n "${STUB_GEN_FAIL:-}" ] && exit 1   # the generator fails (or the unit is killed) after the password exists
@@ -84,7 +84,11 @@ check "a1: rc 0" 0 "$(RC a1)"
 check "a1: cred dir 700" 700 "$(stat -c %a "$C/credentials")"
 check "a1: password file 600" 600 "$(stat -c %a "$(PWF)")"
 check "a1: 32 bytes" 32 "$(wc -c < "$(PWF)")"
-check "a1: content = stub token" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"
+# The password call runs go2rtc-run's real generator (host python3), so length, alphabet and randomness are asserted on
+# what it wrote; the value itself is never printed.
+check "a1: no trailing newline" 0 "$(tail -c 1 "$(PWF)" | wc -l)"
+check "a1: urlsafe alphabet, 32 chars" yes "$(grep -qxE '[A-Za-z0-9_-]{32}' "$(PWF)" && echo yes || echo no)"
+check "a1: passes rtsp_pw_usable" yes "$(bash -c '. spike/bin/lib-rtsp.sh; rtsp_pw_usable "$1"' _ "$(PWF)" && echo yes || echo no)"
 check "a1: D3 once" 1 "$(grep -c "$D3" "$T/a1.out")"
 check "a1: applied auth" auth "$(cat "$D/rtsp-access.applied")"
 check "a1: starting stamp auth (R25)" auth "$(cat "$D/rtsp-access.starting" 2>/dev/null)"
@@ -95,6 +99,10 @@ check "a2: password unchanged" same "$(cmp -s "$(PWF)" "$T/a1.pw" && echo same |
 check "a2: D3 count 0" 0 "$(grep -c "$D3" "$T/a2.out")"
 check "a2: no pw call" 0 "$(NPW)"
 check "a2: no D3 pending flag (password existed)" no "$(EX "$D/rtsp-d3.pending")"
+cp "$(PWF)" "$T/a1.first"
+runcase a1r
+check "a1r: rc 0" 0 "$(RC a1r)"
+check "a1r: second generation differs (random)" differ "$(cmp -s "$(PWF)" "$T/a1.first" && echo same || echo differ)"
 runcase a3 STUB_SCOPE=loopback
 check "a3: file created" yes "$(EX "$(PWF)")"; check "a3: D3 count 0" 0 "$(grep -c "$D3" "$T/a3.out")"
 check "a3: D3 pending flag consumed" no "$(EX "$D/rtsp-d3.pending")"
@@ -110,7 +118,7 @@ for v in 'QZHANDWRITTEN0123456789abcdefghi\n' 'QZHANDWRITTEN0123456789abcdefghi'
 done
 for v in '' '  \n'; do
   PRE="mkdir -p \"\$C/credentials\"; printf '$v' > \"\$(PWF)\"" runcase a6
-  check "a6 ('$v'): regenerated" QZSTUBTOKEN0123456789abcdefghijk "$(cat "$(PWF)")"; check "a6 ('$v'): rc 0" 0 "$(RC a6)"
+  check "a6 ('$v'): regenerated" yes "$(grep -qxE '[A-Za-z0-9_-]{32}' "$(PWF)" && echo yes || echo no)"; check "a6 ('$v'): rc 0" 0 "$(RC a6)"
 done
 # R31-I2a/b: a non-blank password file that is not one line of [A-Za-z0-9_-] (16 or more) is NOT regenerated (the owner
 # wrote it) and go2rtc never runs: go2rtc would substitute it into the YAML text, and a broken YAML starts it on its
