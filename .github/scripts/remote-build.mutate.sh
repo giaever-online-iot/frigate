@@ -43,5 +43,9 @@ mutate "N12 drop the timeout wrapper"   's/setsid timeout -s TERM -k 30 "\$\(\(l
 mutate "M20 no exit-75 diagnostic"       's/^ *echo "::warning::attempt \$\{attempt\}: snapcraft exited 75.*\n//m'
 mutate "M21 deadline boundary -le"       's/if \[ "\$took" -lt "\$left" \]/if [ "\$took" -le "\$left" ]/'
 mutate "M22 after 75, rebuild valid archs" 's/        have_arch "\$a" && continue\n(        case "\$stopped")/\1/'
+mutate "N10 fetch failed builds too"       's/ and \.buildstate == "Successfully built"//'
+mutate "N11 print the matched push-URL line" "s/grep -F 'Using https url for public repository:' \"\\\$f\" \\|/grep -F 'Using https url for public repository:' \"\\\$f\" | tee \\/dev\\/stderr |/"
+mutate "N18 the oldest of two builds"      's/\| sort_by\(\.datebuilt \/\/ ""\) \| last \|/| sort_by(.datebuilt \/\/ "") | first |/'
+mutate "N19 API calls with a fixed 60 s"   's/--max-time "\$\(\( left < 60 \? left : 60 \)\)"/--max-time 60/'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

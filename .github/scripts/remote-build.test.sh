@@ -244,6 +244,89 @@ if [ "$mode" = alwayscut ] || [ "\$n" -eq 1 ]; then
 fi
 exit 0
 EOF
+  cat > "$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+# curl stub (W-29): Launchpad's anonymous API and its librarian, offline. Each call is logged in
+# $W/curl.log as "<seq>|<kind>|<url>|<max-time>|<speed-limit>|<speed-time>|<resume>|<out>"
+# (kind: builds, files, fetch). Fetch tries also log "<seq>|start|<arch>" and "<seq>|end|<arch>",
+# and $W/curl.active counts the tries running.
+# A "+" in a query value must be sent as %2B (spec R5): a bare one fails the call (exit 3) and is
+# logged in $W/r5.
+# Knobs:
+# - STUB_API_COST: fake seconds per API call (default 0). STUB_API_DELAY: real seconds.
+# - STUB_API_FAIL=builds|files: that call exits 22. STUB_API_BODY=html: a 200 that is not JSON.
+# - STUB_FILES_NOSNAP=1: getFileUrls lists only a build log.
+# - STUB_FILENAME_<arch>: the file name in that arch's .snap URL.
+# - STUB_FETCH_<arch>: the outcome of each fetch try, consumed in order over the whole run, the
+#   last one repeating. ok | cut (part written, exit 18) | stall (exit 28) | corrupt (exit 0, bad
+#   content). Default ok.
+# - STUB_FETCH_COST: fake seconds per fetch try (default 0). STUB_FETCH_REAL: real seconds per try.
+# The files it writes go to curl's -o target (or stdout).
+. "$STUB_WORK/bin/stub-lib.sh"
+out=""; mt=""; sl=""; st=""; resume=0; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|--output) out="$2"; shift ;;
+    --max-time) mt="$2"; shift ;;
+    --speed-limit) sl="$2"; shift ;;
+    --speed-time) st="$2"; shift ;;
+    -C|--continue-at) resume=1; shift ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+emit() { if [ -n "$out" ]; then cat > "$out"; else cat; fi; }
+case "$url" in *\?*+*) echo "$url" >> "$W/r5"; exit 3 ;; esac
+case "$url" in
+  */builds) kind=builds ;;
+  *\?ws.op=getFileUrls) kind=files ;;
+  */+files/*) kind=fetch ;;
+  *) echo "curl stub: unexpected URL" >&2; exit 6 ;;
+esac
+echo "$(seq_next)|$kind|$url|$mt|$sl|$st|$resume|$out" >> "$W/curl.log"
+if [ "$kind" != fetch ]; then
+  clock_add "${STUB_API_COST:-0}"
+  [ -n "${STUB_API_DELAY:-}" ] && /bin/sleep "$STUB_API_DELAY"
+  [ "${STUB_API_FAIL:-}" = "$kind" ] && { echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; }
+  [ "${STUB_API_BODY:-}" = html ] && { echo '<html>Launchpad is down</html>' | emit; exit 0; }
+fi
+case "$kind" in
+  builds)
+    name="$(basename "$(dirname "$url")")"; base="${url%/builds}"
+    while IFS='|' read -r a s d k; do
+      jq -cn --arg a "$a" --arg s "$s" --arg d "$d" --arg l "$base/+build/$k" \
+        '{arch_tag: $a, buildstate: $s, datebuilt: (if $d == "" then null else $d end), self_link: $l}'
+    done < "$W/lp/$name.builds" | jq -cs '{total_size: length, start: 0, entries: .}' | emit ;;
+  files)
+    b="${url%\?ws.op=getFileUrls}"; k="${b##*/+build/}"; name="$(basename "$(dirname "$(dirname "$b")")")"
+    a="$(awk -F'|' -v k="$k" '$4 == k {print $1}' "$W/lp/$name.builds")"
+    fn_var="STUB_FILENAME_$a"; fn="${!fn_var:-frigate_0.18.2_${a}.snap}"
+    web="https://launchpad.net/~owner/project/+snap/$name/+build/$k/+files"
+    if [ -n "${STUB_FILES_NOSNAP:-}" ]; then jq -cn --arg l "$web/buildlog_snap_ubuntu_${a}.txt.gz" '[$l]' | emit
+    else jq -cn --arg l "$web/buildlog_snap_ubuntu_${a}.txt.gz" --arg u "$web/$fn" '[$l, $u]' | emit; fi ;;
+  fetch)
+    k="${url##*/+build/}"; k="${k%%/*}"; name="${url%/+build/*}"; name="${name##*/}"
+    a="$(awk -F'|' -v k="$k" '$4 == k {print $1}' "$W/lp/$name.builds")"
+    ( flock 9; echo $(( $(cat "$W/curl.active" 2>/dev/null || echo 0) + 1 )) > "$W/curl.active" ) 9>"$W/curl.active.lock"
+    echo "$(seq_next)|start|$a" >> "$W/curl.log"
+    plan_var="STUB_FETCH_$a"; IFS=',' read -ra outcomes <<< "${!plan_var:-ok}"
+    try=$(( $(cat "$W/fetch.$a.n" 2>/dev/null || echo 0) + 1 )); echo "$try" > "$W/fetch.$a.n"
+    o="${outcomes[$(( try <= ${#outcomes[@]} ? try - 1 : ${#outcomes[@]} - 1 ))]}"
+    /bin/sleep "${STUB_FETCH_REAL:-0}"
+    clock_add "${STUB_FETCH_COST:-0}"
+    case "$o" in
+      ok)      printf 'FETCHED %s' "$a" | emit; rc=0 ;;
+      corrupt) printf 'CORRUPT body' | emit; rc=0 ;;
+      cut)     printf 'PARTIAL CORRUPT' | emit; echo "curl: (18) end of response with 977 bytes missing" >&2; rc=18 ;;
+      stall)   printf 'PARTIAL CORRUPT' | emit; echo "curl: (28) Operation too slow" >&2; rc=28 ;;
+    esac
+    echo "$(seq_next)|end|$a" >> "$W/curl.log"
+    ( flock 9; echo $(( $(cat "$W/curl.active") - 1 )) > "$W/curl.active" ) 9>"$W/curl.active.lock"
+    exit "$rc" ;;
+esac
+EOF
+  chmod +x "$bin/curl"
   chmod +x "$bin/unsquashfs" "$bin/date" "$bin/sleep" "$bin/snapcraft"
   echo "$work"
 }
@@ -255,6 +338,11 @@ run() { # $1 = work, $2 = archs, then env assignments -> stdout+stderr of the sc
       "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
 }
 snaps_line() { printf '%s\n' "$1" | grep -oE 'snaps=[0-9]+' | tail -1; }
+log_n()    { local n; n="$(grep -c -- "$2" "$1/curl.log" 2>/dev/null)"; echo "${n:-0}"; }       # work, pattern: 0 when there is no curl.log
+curl_n()   { log_n "$1" "^[0-9]*|$2|"; }                                                          # work, kind
+curl_f()   { grep "^[0-9]*|$2|" "$1/curl.log" 2>/dev/null | sed -n "${3}p" | cut -d'|' -f"$4"; } # work, kind, nth, field
+no_token() { printf '%s\n' "$1" | grep -c SECRET-TOKEN; }                                          # output
+token_files() { grep -rl SECRET-TOKEN "$1" 2>/dev/null | grep -v -e '/sclog/' -e '/bin/' | wc -l | tr -d ' '; }   # work: not the stubs' own source (bin/) or the stub's log (sclog/)
 stopped_by() { sort -u "$1/stopped" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }   # work -> "TERM n=1" etc., once each
 calls()      { [ -f "$1/calls" ] && wc -l < "$1/calls" | tr -d ' ' || echo 0; }
 field()      { sed -n "${2}p" "$1/calls" | cut -d'|' -f"$3"; }   # work, call n, field
@@ -497,6 +585,74 @@ rm -rf "$work"
 work="$(setup lp)"
 out="$(run "$work" amd64 STUB_DL_SECS=0 STUB_CUT_FIRST=0 STUB_NO_EOL=1 STUB_PATH_IN=none)"
 check "no-EOL: the last line is kept as its own line" "1" "$(printf '%s\n' "$out" | grep -cx 'stub-last-line')"
+rm -rf "$work"
+
+# --- D4 (cases 6a, 15): the path comes from the log file, else from either console line; the API
+#     calls are bounded by min(60, budget left) (D4.3); nothing printed or stored holds the token
+#     (case 10); no bare "+" in a query (R5) ---
+for src in log to mp to,mp; do
+  work="$(setup lp)"
+  out="$(run "$work" amd64,arm64 STUB_PATH_IN="$src" STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+  check "path from $src: /builds of this attempt's recipe" \
+    "https://api.launchpad.net/devel/~owner/project/+snap/snapcraft-frigate-$(field "$work" 1 2)/builds" "$(curl_f "$work" builds 1 3)"
+  check "path from $src: both archs resolved"         "1" "$(printf '%s\n' "$out" | grep -cx 'artifact URLs resolved for: amd64 arm64')"
+  check "path from $src: API --max-time 60"           "60 60" "$(curl_f "$work" builds 1 4) $(curl_f "$work" files 1 4)"
+  check "path from $src: no output line has the token" "0" "$(no_token "$out")"
+  check "path from $src: no file has the token"       "0" "$(token_files "$work")"
+  check "path from $src: no bare + in a query (R5)"   "absent" "$( [ -e "$work/r5" ] && echo present || echo absent )"
+  rm -rf "$work"
+done
+
+# --- D3 (case 6b): no path anywhere: a warning, no API call, snapcraft downloads as today ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_PATH_IN=none STUB_DL_SECS=0)"
+check "no path: warns on each of the 2 attempts, snapcraft fetches" "2" "$(warned "$out" "could not resolve the artifact URLs (no build path in snapcraft's output); snapcraft fetches them")"
+check "no path: no API call"              "0" "$(curl_n "$work" builds)"
+check "no path: today's result"           "snaps=2 2" "$(snaps_line "$out") $(calls "$work")"
+rm -rf "$work"
+
+# --- D4.3 (case 7): /builds fails 3 times: a warning and the fallback ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_API_FAIL=builds STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "API error: 3 tries"     "3" "$(curl_n "$work" builds)"
+check "API error: warns"       "1" "$(warned "$out" "could not resolve the artifact URLs (the Launchpad API did not answer); snapcraft fetches them")"
+rm -rf "$work"
+
+# --- Review Focus 1: a 200 that is not JSON is a fallback, not a crash ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_API_BODY=html STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "not JSON: fallback warning" "1" "$(warned "$out" "could not resolve the artifact URLs (the Launchpad API's answer was not the expected JSON); snapcraft fetches them")"
+check "not JSON: still completes"  "snaps=2" "$(snaps_line "$out")"
+rm -rf "$work"
+
+# --- Review Focus 3: getFileUrls lists no .snap: nothing to fetch, fallback ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FILES_NOSNAP=1 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "no .snap URL: fallback warning" "1" "$(warned "$out" "could not resolve the artifact URLs (Launchpad lists no built artifact for this attempt); snapcraft fetches them")"
+rm -rf "$work"
+
+# --- D4.2 (case 16): two successful builds of arm64: the newer datebuilt is used ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_DUP_BUILD=arm64 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "two builds: the newer one's files" "1 0" "$(log_n "$work" '/+build/11?ws.op=getFileUrls') $(log_n "$work" '/+build/19?ws.op=getFileUrls')"   # plan rev 2: log_n
+rm -rf "$work"
+
+# --- D4.2 (case 5, API side): a build that failed is never resolved ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_STOPPED_ARCH=amd64 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "Stopped amd64: only arm64 resolved" "1" "$(printf '%s\n' "$out" | grep -cx 'artifact URLs resolved for: arm64')"
+check "Stopped amd64: no getFileUrls for it" "0" "$(log_n "$work" '/+build/10?ws.op=getFileUrls')"   # plan rev 2: log_n
+rm -rf "$work"
+
+# --- D4.3 (case 18): 30 s of budget left: the API calls get --max-time 30; 0 left: none ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=970 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "30 s left: API --max-time 30" "30 30" "$(curl_f "$work" builds 1 4) $(curl_f "$work" files 1 4)"
+rm -rf "$work"
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=1000 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "0 s left: no API call"  "0" "$(curl_n "$work" builds)"
+check "0 s left: says why"     "1" "$(warned "$out" "could not resolve the artifact URLs (the budget is used up); snapcraft fetches them")"
 rm -rf "$work"
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."

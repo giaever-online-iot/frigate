@@ -83,6 +83,11 @@ int_or_default STOP_GRACE 10 0
 int_or_default TIMEOUT_GRACE 60 0
 int_or_default CLEANUP_TIMEOUT 60 1
 
+# The snap's name: the artifacts are <name>_<version>_<arch>.snap (D5), the build ids
+# snapcraft-<name>-<32 hex> (D15).
+snap_name="$(sed -n 's/^name:[[:space:]]*\([a-z0-9-]\{1,40\}\)[[:space:]]*$/\1/p' snap/snapcraft.yaml 2>/dev/null | head -n1)"
+LP_API=https://api.launchpad.net/devel
+
 # 0 iff $1 is a complete, readable squashfs. `unsquashfs -l` reads the inode and
 # directory tables (near the END of the archive), so a truncated download fails
 # here — unlike a superblock-only check, which a tail-truncated file would pass.
@@ -132,11 +137,83 @@ timeout_archs() {
     (IFS=,; echo "${out[*]}")
 }
 
+# D4.1: this attempt's build path, ~<owner>/<project>/+git/snapcraft-<...>. It comes from the log
+# file snapcraft names on the console (its "Using https url for public repository:" debug line),
+# else from git's "To https://git.launchpad.net/..." line or Launchpad's merge-proposal hint.
+# Only the path is printed. The matched line is never printed, logged or stored, because its
+# netloc holds a git access token (D19), and the pattern cannot match ":" or "@".
+BUILD_PATH_RE='~[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+/\+git/snapcraft-[A-Za-z0-9.+_-]+'
+build_path() {
+    local f p=""
+    f="$(sed -n "s/.*Logging execution to '\([^']*\)'.*/\1/p" "$1" | tail -n1)"
+    if [ -n "$f" ] && [ -f "$f" ]; then
+        p="$(grep -F 'Using https url for public repository:' "$f" | grep -oE "path='/${BUILD_PATH_RE}'" | tail -n1)"   # N11
+        p="${p#path=\'/}"; p="${p%\'}"
+    fi
+    [ -n "$p" ] || p="$(grep -oE "(To https://git\.launchpad\.net/|https://code\.launchpad\.net/)${BUILD_PATH_RE}" "$1" \
+        | tail -n1 | sed -E 's#^(To https://git\.launchpad\.net/|https://code\.launchpad\.net/)##')"
+    printf '%s' "$p"
+}
+
+# D4.3: GET $1 into the file $2: at most 3 tries, each with --max-time min(60, budget left),
+# none with less than 1 s left. curl's own messages go to a temp file, not the job log.
+api_get() {
+    local left
+    for _ in 1 2 3; do
+        left="$(budget_left)"
+        [ "$left" -ge 1 ] || { resolve_why="the budget is used up"; return 1; }
+        curl --fail --silent --show-error --max-time "$(( left < 60 ? left : 60 ))" -o "$2" "$1" 2>>"$TMPD/curl.err" && return 0   # N19
+    done
+    resolve_why="the Launchpad API did not answer"
+    return 1
+}
+
+# D4.2: for each arch of this attempt, the newest "Successfully built" build of its recipe
+# (~<owner>/<project>/+snap/<build-name>: the git path with +git -> +snap), and that build's .snap
+# URL, written to $TMPD/url.<arch>. Returns 1 with resolve_why set if no URL was found.
+resolve_urls() {
+    local a self n=0 req
+    IFS=',' read -ra req <<< "$build_for"
+    rm -f "$TMPD"/url.*
+    api_get "${LP_API}/${1/+git/+snap}/builds" "$TMPD/builds.json" || return 1
+    jq -e '.entries | type == "array"' "$TMPD/builds.json" >/dev/null 2>&1 \
+        || { resolve_why="the Launchpad API's answer was not the expected JSON"; return 1; }
+    for a in "${req[@]}"; do
+        self="$(jq -r --arg a "$a" '[.entries[] | select(.arch_tag == $a and .buildstate == "Successfully built")] | sort_by(.datebuilt // "") | last | .self_link // empty' "$TMPD/builds.json")"   # N10 N18
+        [ -n "$self" ] || continue
+        api_get "${self}?ws.op=getFileUrls" "$TMPD/files.json" || return 1
+        jq -r 'if type == "array" then [.[] | strings | select(endswith(".snap"))] | first // empty else empty end' \
+            "$TMPD/files.json" > "$TMPD/url.$a" 2>/dev/null
+        if [ -s "$TMPD/url.$a" ]; then n=$((n + 1)); else rm -f "$TMPD/url.$a"; fi
+    done
+    [ "$n" -gt 0 ] || { resolve_why="Launchpad lists no built artifact for this attempt"; return 1; }
+}
+
+resolved_archs() { local a out=() req; IFS=',' read -ra req <<< "$build_for"; for a in "${req[@]}"; do [ -s "$TMPD/url.$a" ] && out+=("$a"); done; echo "${out[*]}"; }
+
+# D2/D3: at "Fetching build artifacts..." find the artifact URLs. Only with URLs in hand is
+# snapcraft stopped and the fetch done here (Task 4). Otherwise snapcraft downloads as before,
+# bounded by D6.
+on_fetching() {
+    local why=""
+    path="$(build_path "$LOG")"
+    if [ -z "$path" ]; then why="no build path in snapcraft's output"
+    elif [ -z "$snap_name" ]; then why="no name: in snap/snapcraft.yaml"
+    elif ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then why="curl or jq is missing"
+    elif ! resolve_urls "$path"; then why="$resolve_why"
+    fi
+    if [ -n "$why" ]; then
+        echo "::warning::could not resolve the artifact URLs (${why}); snapcraft fetches them"
+        return 0
+    fi
+    echo "artifact URLs resolved for: $(resolved_archs)"
+}
+
 MARK=.git/remote-build-attempt
 # snapcraft's output (D5 parses its state lines) must stay OUT of the project dir:
 # snapcraft copies the whole dir and auto-commits every file that is not ignored,
 # so a file here would be pushed to the public Launchpad repository and change the
-# build id. `tee` (no -a) truncates it, so each attempt is parsed on its own.
+# build id. Each attempt truncates it (`: > "$LOG"` below), so each is parsed on its own.
 LOG="$(mktemp "${TMPDIR:-/tmp}/remote-build-out.XXXXXX")"
 # Everything else the script writes lives here, never in ./ (W-24 D5a): the FIFO, fetches (D5),
 # API answers (D4), the helper's stderr and cache (D16).
@@ -152,7 +229,6 @@ budget_left() { echo $((BUILD_BUDGET - ($(date +%s) - start))); }
 start="$(date +%s)"
 build_for="$ARCHS"
 attempt=1
-# shellcheck disable=SC2034  # fetching, path: read by on_fetching (Task 3)
 while :; do
     left=$((BUILD_BUDGET - ($(date +%s) - start)))
     if [ "$left" -lt 1 ]; then
@@ -179,6 +255,10 @@ while :; do
     while IFS= read -r line || [ -n "$line" ]; do
         printf '%s\n' "$line"
         printf '%s\n' "$line" >> "$LOG"
+        if [ "$fetching" -eq 0 ] && [[ "$line" == *"Fetching build artifacts..."* ]]; then
+            fetching=1
+            on_fetching </dev/null   # nothing in it may read snapcraft's output from our stdin
+        fi
     done < "$FIFO"
     wait "$sc_pid"; rc=$?
     t1="$(date +%s)"
