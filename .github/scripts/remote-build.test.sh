@@ -126,6 +126,7 @@ in=",${STUB_PATH_IN:-log,to,mp},"
 log="$W/sclog/$n.log"; : > "$log"
 case "$in" in *,log,*) printf "2026-12-08 10:00:00.000 Using https url for public repository: ParseResult(scheme='https', netloc='user:SECRET-TOKEN@git.launchpad.net', path='/~owner/project/+git/%s', params='', query='', fragment='')\n" "$name" >> "$log" ;; esac
 echo "Logging execution to '$log'"
+[ "${STUB_DL_SECS:-8}" = 0 ] && /bin/sleep 0.3   # an instant download must not end before remote-build.sh's process-group check (P1) on the first line
 case "$in" in *,to,*) echo "To https://git.launchpad.net/~owner/project/+git/$name" >&2 ;; esac
 case "$in" in *,mp,*) echo "remote:       https://code.launchpad.net/~owner/project/+git/$name/+ref/main/+register-merge" >&2 ;; esac
 IFS=',' read -ra req <<< "$bf"
@@ -331,6 +332,7 @@ EOF
 # SNAPCRAFT_PYTHON stub (W-29): never contacts Launchpad. Each call appends
 # "<seq>|<argv>|alive=<snapcraft stub still running 0/1>|active=<fetch tries running>|tmptoken=<0/1>"
 # to $W/helper.calls, and writes a file into the --cache-dir it is given (case 27).
+# STUB_HELPER_COST: seconds the call adds to the fake clock (default 0).
 # STUB_HELPER: ok (default, prints "deleted") | already-gone ("gone") | busy ("busy Currently
 # building") | fail (exit 1; a body holding SECRET-TOKEN on stdout and stderr) | hang (ignores TERM,
 # runs about 20 s) | nolib (prints "nolib", exit 3).
@@ -340,6 +342,7 @@ active="$(cat "$W/curl.active" 2>/dev/null || echo 0)"
 cache=""; prev=""; for x in "$@"; do [ "$prev" = --cache-dir ] && cache="$x"; prev="$x"; done
 tok=0; [ -n "$cache" ] && grep -rqs SECRET-TOKEN "$(dirname "$cache")" && tok=1
 echo "$(seq_next)|$*|alive=$alive|active=$active|tmptoken=$tok" >> "$W/helper.calls"
+clock_add "${STUB_HELPER_COST:-0}"   # the cleanup takes fake time (case 30)
 echo "$EPOCHSECONDS" >> "$W/helper.t0"   # plan rev 2: real start time (date is the fake clock), case 24
 [ -n "$cache" ] && mkdir -p "$cache" && echo cached > "$cache/stub-cache-file"
 case "${STUB_HELPER:-ok}" in
@@ -551,10 +554,10 @@ rm -rf "$work"
 # --- the budget runs out between attempts (every clock read costs 1 s here): never
 #     start an attempt with less than 1 s, which snapcraft would read as no timeout ---
 work="$(setup cut)"
-out="$(run "$work" amd64,arm64 STUB_COST=0 STUB_DATE_TICK=1 BUILD_BUDGET=4)"
+out="$(run "$work" amd64,arm64 STUB_COST=0 STUB_DATE_TICK=1 BUILD_BUDGET=5)"
 check "no budget left: 1 snapcraft call"        "1"       "$(calls "$work")"
 check "no budget left: no timeout below 1"      "yes"     "$( [ "$(min_timeout "$work")" -ge 1 ] 2>/dev/null && echo yes || echo "no ($(min_timeout "$work"))" )"
-check "no budget left: says so"                 "1"       "$(warned "$out" 'not starting attempt 2: the 4s budget is used up')"
+check "no budget left: says so"                 "1"       "$(warned "$out" 'not starting attempt 2: the 5s budget is used up')"
 rm -rf "$work"
 
 # --- input guard: values that are not integers in range get a warning and the default ---
@@ -946,6 +949,35 @@ check "case 26: the helper was called"        "1" "$(hcalls "$work")"
 check "case 26: the credentials' content in no line" "0" "$(printf '%s\n' "$out" | grep -c SECRET-CRED)"
 check "case 26: no xtrace line shows the helper's command" "0" "$(printf '%s\n' "$out" | grep -E '^\++ ' | grep -c 'lp-cleanup\.py')"
 rm -rf "$work"
+
+# --- D17, D6a (case 30): the cleanup's time counts for the rebuild decision, not for `took`:
+#     attempt 1 took 60 s and its cleanup 100 s, so 160 s of the 200 s are used: 160 + 0 + 60 > 200,
+#     no rebuild. (Without the cleanup's time: 60 + 0 + 60 <= 200 would rebuild.) ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=200 STUB_HELPER_COST=100 STUB_FETCH_amd64=stall,stall,stall,ok)"
+check "case 30: one snapcraft call, no rebuild" "1 0" "$(calls "$work") $(printf '%s\n' "$out" | grep -c 'new remote build')"
+check "case 30: says why, took is its own 60 s, used counts the cleanup" "1" "$(warned "$out" "not rebuilding amd64: attempt 1 took 60s, 160s of the 200s budget are used")"
+rm -rf "$work"
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=200 STUB_HELPER_COST=10 STUB_FETCH_amd64=stall,stall,stall,ok)"
+check "case 30: a cleanup that leaves room: the rebuild happens" "2 1" "$(calls "$work") $(printf '%s\n' "$out" | grep -c 'new remote build of amd64')"
+rm -rf "$work"
+
+# --- D3a (case 31): $! is not the leader of its own process group (setsid forks, as under
+#     `set -m`): a warning, no stop, no fetch of ours, no mv while snapcraft runs; snapcraft
+#     downloads itself. --wait keeps $! alive with another group id; without it $! is gone. ---
+for variant in "--fork --wait" "--fork"; do
+work="$(setup lp)"
+printf '#!/usr/bin/env bash\nexec %s %s "$@"\n' "$(command -v -p setsid || echo /usr/bin/setsid)" "$variant" > "$work/bin/setsid"; chmod +x "$work/bin/setsid"
+out="$(run "$work" amd64,arm64 STUB_DL_SECS=1 STUB_CUT_FIRST=0)"
+check "case 31 ($variant): snapcraft not signalled"  "absent" "$( [ -e "$work/stopped" ] && echo present || echo absent )"
+check "case 31 ($variant): nothing fetched by the script" "0" "$(log_n "$work" '|start|')"
+check "case 31 ($variant): no mv by the script"      "0" "$(cat "$work/writes" 2>/dev/null | awk -F'|' '$2 == "mv" {n++} END {print n + 0}')"
+check "case 31 ($variant): snapcraft downloaded itself: 2 valid snaps, 1 call" "snaps=2 1" "$(snaps_line "$out") $(calls "$work")"
+[ "$variant" = "--fork --wait" ] && check "case 31: one fixed warning" "1" "$(warned "$out" "snapcraft is not the leader of its own process group; it is not stopped and downloads itself")"
+check "case 31 ($variant): the attempt is still cleaned up" "1" "$(hcalls "$work")"
+rm -rf "$work"
+done
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."
 exit "$fail"

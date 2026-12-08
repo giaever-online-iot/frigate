@@ -315,12 +315,26 @@ cleanup_attempt() { # $1 attempt, $2 build path
     return "$rc"
 }
 
+# P1: right after snapcraft's first output line (so setsid has run, and the FIFO is open), check that $!
+# leads its own process group, as stop_group assumes. Under `set -m` setsid forks and $! is not the
+# leader: a stop by -$! would find "no such group" and look like success while snapcraft lives. With
+# a mismatch there is no stop and no fetch of ours (snapcraft downloads itself, as in the fallback).
+# A $! that is already gone is not stopped either, and not warned about. Matched by id, never by name.
+check_group() {
+    local pg
+    pg="$(ps -o pgid= -p "$sc_pid" 2>/dev/null | tr -d ' ')"
+    if [ -z "$pg" ]; then return 0; fi
+    if [ "$pg" = "$sc_pid" ]; then sc_group=1; return 0; fi
+    echo "::warning::snapcraft is not the leader of its own process group; it is not stopped and downloads itself"
+}
+
 # D2/D3: at "Fetching build artifacts..." find the artifact URLs. Only with URLs in hand is
 # snapcraft stopped and the fetch done here (Task 4). Otherwise snapcraft downloads as before,
 # bounded by D6.
 on_fetching() {
     local why=""
     path="$(build_path "$LOG")"
+    [ "$sc_group" -eq 1 ] || return 0   # P1: snapcraft is not in a group we can stop; it downloads itself
     if [ -z "$path" ]; then why="no build path in snapcraft's output"
     elif [ -z "$snap_name" ]; then why="no name: in snap/snapcraft.yaml"
     elif ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then why="curl or jq is missing"
@@ -331,7 +345,6 @@ on_fetching() {
         return 0
     fi
     echo "artifact URLs resolved for: $(resolved_archs)"
-    stopped=1
     if ! stop_group "$sc_pid"; then return 0; fi   # N1: the group must be gone before any mv (D3a)
     prune_corrupt   # D3a: drop what the stopped snapcraft left half-written
     fetch_missing
@@ -371,7 +384,7 @@ while :; do
     if [ "$attempt" -gt 1 ] && [ -d .git ]; then echo "$attempt" > "$MARK"; fi
     t0="$(date +%s)"
     : > "$LOG"   # M12: each attempt is parsed on its own
-    fetching=0; stopped=0; path=""
+    fetching=0; sc_group=0; sc_seen=0; path=""
     # D6, D3a: snapcraft and its timeout in a process group of their own. setsid, run in a child
     # that leads no group, makes that child the group's leader, so $! is the group's id. The
     # timeout ends even snapcraft's own (fallback) download by left + TIMEOUT_GRACE, KILL 30 s on.
@@ -383,6 +396,7 @@ while :; do
     while IFS= read -r line || [ -n "$line" ]; do
         printf '%s\n' "$line"
         printf '%s\n' "$line" >> "$LOG"
+        if [ "$sc_seen" -eq 0 ]; then sc_seen=1; check_group; fi
         if [ "$fetching" -eq 0 ] && [[ "$line" == *"Fetching build artifacts..."* ]]; then
             fetching=1
             on_fetching </dev/null   # nothing in it may read snapcraft's output from our stdin
@@ -391,7 +405,7 @@ while :; do
     wait "$sc_pid"; rc=$?
     t1="$(date +%s)"
     echo "::endgroup::"
-    took=$((t1 - t0)); used=$((t1 - start))
+    took=$((t1 - t0))
     # D15: clean up an attempt that reached Fetching with its build path known. Its builds were
     # final there (snapcraft's monitor returns only then), its fetch tries are over (on_fetching
     # returned) and snapcraft is gone (wait). An exit 75 or an early error never gets here: its
@@ -399,6 +413,7 @@ while :; do
     if [ "$fetching" -eq 1 ] && [ -n "$path" ]; then   # D15
         cleanup_attempt "$attempt" "$path" || :   # C4 D17: never decides the build
     fi
+    used=$(($(date +%s) - start))   # R1: after the cleanup, so the rebuild check counts its time too
     if [ "$rc" -eq 75 ]; then
         # snapcraft sets its deadline after t0, so the deadline cannot end an attempt
         # shorter than `left`; a shorter one ended on a Launchpad call that timed out.

@@ -69,6 +69,8 @@ mutate "C5 drop the cleanup timeout"         's/timeout -s TERM -k 5 "\$CLEANUP_
 mutate "C6 clean up only the last attempt"   's/\n    if \[ "\$fetching" -eq 1 \] && \[ -n "\$path" \]; then   # D15\n        cleanup_attempt [^\n]*\n    fi//; s/\ndone\n/\ndone\n[ "\$fetching" -eq 1 ] \&\& [ -n "\$path" ] \&\& cleanup_attempt "\$attempt" "\$path"\n/'
 mutate "C7 drop set +x around the helper"    's/    set \+x   # C7 D19/    :   # C7 D19/'
 mutate "C8 launchpadlib cache in ./"         's/--cache-dir "\$TMPD\/lpcache"/--cache-dir ".\/.lpcache"/'
-mutate "C9 clean up only stopped attempts"      's/if \[ "\$fetching" -eq 1 \] && \[ -n "\$path" \]; then   # D15/if [ "\$stopped" -eq 1 ] && [ -n "\$path" ]; then   # D15/'
+mutate "C9 clean up only attempts with URLs"     's/if \[ "\$fetching" -eq 1 \] && \[ -n "\$path" \]; then   # D15/if [ "\$fetching" -eq 1 ] && [ -n "\$path" ] && [ -n "\$(resolved_archs)" ]; then   # D15/'
+mutate "R1 rebuild check ignores the cleanup's time" 's/\n    used=\$\(\(\$\(date \+%s\) - start\)\)   # R1[^\n]*/\n    used=\$((t1 - start))/'
+mutate "P1 no process-group leader check"     's/\n    \[ "\$sc_group" -eq 1 \] \|\| return 0   # P1[^\n]*//'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"
