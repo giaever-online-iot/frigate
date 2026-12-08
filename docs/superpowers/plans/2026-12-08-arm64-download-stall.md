@@ -148,12 +148,21 @@ Re-expressed old mutants (spec §8 note m1): M12, M15 and M19 match the old `| t
 
 ---
 
-## Shared commands
+## Shared commands *(plan rev 2)*
 
-Task 0 defines these as shell functions in the build session. Every task calls them by name, from the build worktree's root.
+Shell functions and exports do not survive from one Bash call to the next, nor into a fresh subagent. So Task 0 Step 2 writes them once into an env file **outside the tree**, `/tmp/claude-1000/w29-env.sh`, and every command block in this plan, and every `Run:` line, starts by sourcing it:
 
 ```bash
-SUITE()   { flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/remote-build.test.sh > "$TMPDIR/suite.out" 2>&1; grep -E '^(FAIL|All|Some)' "$TMPDIR/suite.out"; }
+. /tmp/claude-1000/w29-env.sh
+```
+
+A `Run:` line that names a function (`Run: SUITE`, `Then MUTATE`) means one Bash call, from the build worktree's root, that sources the file first. The `Run:` lines below write the `. /tmp/claude-1000/w29-env.sh;` prefix out. The file holds:
+
+```bash
+export TMPDIR=/tmp/claude-1000/w29-build-tmp   # outside the project; the tests' mktemp lands here
+export PATH=/snap/bin:$PATH                     # yq lives only there (artifact-step.test.sh)
+mkdir -p "${TMPDIR:?}"
+SUITE()   { flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/remote-build.test.sh > "${TMPDIR:?}/suite.out" 2>&1; grep -E '^(FAIL|All|Some)' "${TMPDIR:?}/suite.out"; }
 MUTATE()  { flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/remote-build.mutate.sh; }   # about 30 min
 HELPER()  { PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_lp_cleanup.py' -v; }
 HMUTATE() { flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/lp-cleanup.mutate.sh; }
@@ -161,7 +170,7 @@ LINT()    { uvx --from shellcheck-py==0.11.0.1 shellcheck --severity=warning -x 
             uvx --from shellcheck-py==0.11.0.1 shellcheck --severity=warning -x .github/scripts/*.sh; }
 ```
 
-`TMPDIR` is set once in Task 0 to a directory outside the project (`export TMPDIR=/tmp/claude-1000/w29-build-tmp`), so the tests' `mktemp` lands there.
+Every path this plan builds from `TMPDIR` is spelled `${TMPDIR:?}`, so a shell that missed the env file stops with an error instead of writing to `/`.
 
 **M-pattern uniqueness** (run after every implementation step that touches `remote-build.sh`). Each old mutant must still hit the line it means. This prints how often each anchor text occurs, and each must be exactly 1:
 
@@ -196,14 +205,15 @@ Expected: the spec commits (`fd9070d`, `7a04a9c`, `95268b7`, `614b488`) and the 
 
 - [ ] **Step 2: Baseline, everything green before any change**
 
+First write the env file of "Shared commands" *(plan rev 2)*: `cat > /tmp/claude-1000/w29-env.sh <<'EOF'`, then the second block of that section verbatim, then `EOF`. It lives outside the tree and holds no secret. Then:
+
 ```bash
-export TMPDIR=/tmp/claude-1000/w29-build-tmp; mkdir -p "$TMPDIR"
-export PATH=/snap/bin:$PATH   # yq lives only there (artifact-step.test.sh)
+. /tmp/claude-1000/w29-env.sh
 SUITE; MUTATE; LINT
 bash .github/scripts/artifact-step.test.sh | tail -1
 ```
 
-Define the functions of "Shared commands" in this shell first. Expected: `All remote-build tests passed.`, `All mutants killed.` (22), no shellcheck output, and artifact-step's own all-pass line. Record the suite's wall time: later tasks add real waits.
+Expected: `All remote-build tests passed.`, `All mutants killed.` (22), no shellcheck output, and artifact-step's own all-pass line. Record the suite's wall time: later tasks add real waits.
 
 ---
 ### Task 1: D6a default budget, the new knobs, and the harness groundwork
@@ -299,7 +309,7 @@ done
 
 - [ ] **Step 3: Run it red**
 
-Run: SUITE. Expected FAIL lines: `BUILD_BUDGET=0: warns` (and `-100`, `5h`) with actual `0`; `call 1 gets 15600` with actual `18000`; `D6a: amd64,arm64 gets --launchpad-timeout=15600` (actual `18000`); `D6a: amd64,arm64,armhf …13200`; each `FETCH_ATTEMPTS=x: warns and uses 3` … `CLEANUP_TIMEOUT=0: warns and uses 60` with actual `0`. `D6a: amd64 … 18000` and the 9-arch check pass already.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAIL lines: `BUILD_BUDGET=0: warns` (and `-100`, `5h`) with actual `0`; `call 1 gets 15600` with actual `18000`; `D6a: amd64,arm64 gets --launchpad-timeout=15600` (actual `18000`); `D6a: amd64,arm64,armhf …13200`; each `FETCH_ATTEMPTS=x: warns and uses 3` … `CLEANUP_TIMEOUT=0: warns and uses 60` with actual `0`. `D6a: amd64 … 18000` and the 9-arch check pass already.
 
 - [ ] **Step 4: Implement in `remote-build.sh`**
 
@@ -326,7 +336,7 @@ Update the header's `Env:` block to name each variable, its default and its unit
 
 - [ ] **Step 5: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: `All remote-build tests passed.`; the counts as stated there.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: `All remote-build tests passed.`; the counts as stated there.
 
 - [ ] **Step 6: Mutants**
 
@@ -343,11 +353,12 @@ mutate "M11a drop the input validation"  's/^int_or_default BUILD_BUDGET "\$DEFA
 mutate "N20 default budget 18000 for two archs" 's/^DEFAULT_BUDGET=\$\(\(21600 - 1200 - 2400 \* want\)\)   # D6a$/DEFAULT_BUDGET=18000   # D6a/m'
 ```
 
-Run: `ONLY=M11a bash .github/scripts/remote-build.mutate.sh; ONLY=N20 bash .github/scripts/remote-build.mutate.sh`. Expected: `killed - M11a …` and `killed - N20 …`. N20 must turn `D6a: amd64,arm64 gets --launchpad-timeout=15600` red; check with `grep FAIL` on a manual run if the count looks low. Then run MUTATE. Expected: `All mutants killed.`
+Run: `. /tmp/claude-1000/w29-env.sh; ONLY=M11a bash .github/scripts/remote-build.mutate.sh; ONLY=N20 bash .github/scripts/remote-build.mutate.sh`. Expected: `killed - M11a …` and `killed - N20 …`. N20 must turn `D6a: amd64,arm64 gets --launchpad-timeout=15600` red; check with `grep FAIL` on a manual run if the count looks low. Then run MUTATE. Expected: `All mutants killed.`
 
 - [ ] **Step 7: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: D6a default budget 21600-1200-2400xarchs, validated fetch/stop/cleanup knobs; locked fake clock (W-29 T1)"
@@ -489,7 +500,7 @@ rm -rf "$work"
 
 - [ ] **Step 3: Run it red**
 
-Run: SUITE. Expected FAILs: `9b: snapcraft got TERM from timeout` (actual empty), `9b: its download did not run to its end` (present), `9b: the step ended …` (no, about 30 s), and `no-EOL …` (actual 0: `tee` glues `::endgroup::` onto the unterminated line).
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAILs: `9b: snapcraft got TERM from timeout` (actual empty), `9b: its download did not run to its end` (present), `9b: the step ended …` (no, about 30 s), and `no-EOL …` (actual 0: `tee` glues `::endgroup::` onto the unterminated line).
 
 - [ ] **Step 4: Implement**
 
@@ -533,7 +544,7 @@ Keep the three-line layout of the call, with `--launchpad-timeout="$left"` start
 
 - [ ] **Step 5: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: all pass, including every old case (the old modes print no path; they stream through the FIFO as before).
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: all pass, including every old case (the old modes print no path; they stream through the FIFO as before).
 
 - [ ] **Step 6: Mutants**
 
@@ -546,11 +557,12 @@ mutate "M19 exit code not kept"         's/wait "\$sc_pid"; rc=\$\?/wait "\$sc_p
 mutate "N12 drop the timeout wrapper"   's/setsid timeout -s TERM -k 30 "\$\(\(left \+ TIMEOUT_GRACE\)\)" \\\n\s*snapcraft/setsid snapcraft/'
 ```
 
-Run: `for m in M8 M12 M15 M19 N12; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`, none `NOT APPLIED`. N12 must turn the `9b:` checks red; the stub's 30 s bound keeps that run finite. Then MUTATE: `All mutants killed.`
+Run: `. /tmp/claude-1000/w29-env.sh; for m in M8 M12 M15 M19 N12; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`, none `NOT APPLIED`. N12 must turn the `9b:` checks red; the stub's 30 s bound keeps that run finite. Then MUTATE: `All mutants killed.`
 
 - [ ] **Step 7: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: snapcraft in its own process group under timeout, output read live through a FIFO (W-29 T2, D6)"
@@ -670,11 +682,14 @@ EOF
 Add beside the other helpers:
 
 ```bash
-curl_n()   { [ -f "$1/curl.log" ] && grep -c "^[0-9]*|$2|" "$1/curl.log" || echo 0; }          # work, kind
+log_n()    { local n; n="$(grep -c -- "$2" "$1/curl.log" 2>/dev/null)"; echo "${n:-0}"; }       # work, pattern: 0 when there is no curl.log
+curl_n()   { log_n "$1" "^[0-9]*|$2|"; }                                                          # work, kind
 curl_f()   { grep "^[0-9]*|$2|" "$1/curl.log" 2>/dev/null | sed -n "${3}p" | cut -d'|' -f"$4"; } # work, kind, nth, field
 no_token() { printf '%s\n' "$1" | grep -c SECRET-TOKEN; }                                          # output
-token_files() { grep -rl SECRET-TOKEN "$1" 2>/dev/null | grep -vc '/sclog/'; }                     # work: files other than the stub's own log
+token_files() { grep -rl SECRET-TOKEN "$1" 2>/dev/null | grep -v -e '/sclog/' -e '/bin/' | wc -l | tr -d ' '; }   # work: not the stubs' own source (bin/) or the stub's log (sclog/)
 ```
+
+*(plan rev 2)* `token_files` skips `$work/bin/`: the `snapcraft-lp` stub's source holds the literal token (and from Task 8 so does `snapcraft-python`'s), so counting it would keep "no file has the token" red on every script. It still counts a copy anywhere else: in the script's temp dir, `./` or `$work/home`. `log_n` is the guarded count every `curl.log` check uses: a raw `grep -c` on a missing file prints nothing, not `0`. `curl_n` goes through it too; its first form printed `0` twice when the file existed with no match.
 
 - [ ] **Step 2: Write the failing checks**
 
@@ -726,14 +741,14 @@ rm -rf "$work"
 # --- D4.2 (case 16): two successful builds of arm64: the newer datebuilt is used ---
 work="$(setup lp)"
 out="$(run "$work" amd64,arm64 STUB_DUP_BUILD=arm64 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
-check "two builds: the newer one's files" "1 0" "$(grep -c '/+build/11?ws.op=getFileUrls' "$work/curl.log") $(grep -c '/+build/19?ws.op=getFileUrls' "$work/curl.log")"
+check "two builds: the newer one's files" "1 0" "$(log_n "$work" '/+build/11?ws.op=getFileUrls') $(log_n "$work" '/+build/19?ws.op=getFileUrls')"   # plan rev 2: log_n
 rm -rf "$work"
 
 # --- D4.2 (case 5, API side): a build that failed is never resolved ---
 work="$(setup lp)"
 out="$(run "$work" amd64,arm64 STUB_STOPPED_ARCH=amd64 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
 check "Stopped amd64: only arm64 resolved" "1" "$(printf '%s\n' "$out" | grep -cx 'artifact URLs resolved for: arm64')"
-check "Stopped amd64: no getFileUrls for it" "0" "$(grep -c '/+build/10?ws.op=getFileUrls' "$work/curl.log")"
+check "Stopped amd64: no getFileUrls for it" "0" "$(log_n "$work" '/+build/10?ws.op=getFileUrls')"   # plan rev 2: log_n
 rm -rf "$work"
 
 # --- D4.3 (case 18): 30 s of budget left: the API calls get --max-time 30; 0 left: none ---
@@ -750,7 +765,7 @@ rm -rf "$work"
 
 - [ ] **Step 3: Run it red**
 
-Run: SUITE. Expected FAILs, because the script has no `on_fetching` yet: every `path from …: /builds …` (actual empty), `… both archs resolved` (0), `… API --max-time 60`, `no path: warns`, `API error: 3 tries` (0), `API error: warns`, `not JSON: fallback warning`, `no .snap URL: fallback warning`, `two builds: …` (`0 0`), both `Stopped amd64: …` checks except "no getFileUrls" (which passes vacuously), `30 s left: …` and `0 s left: says why`. The token, file and R5 checks pass already (nothing is called).
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAILs, because the script has no `on_fetching` yet: every `path from …: /builds …` (actual empty), `… both archs resolved` (0), `… API --max-time 60`, `no path: warns`, `API error: 3 tries` (0), `API error: warns`, `not JSON: fallback warning`, `no .snap URL: fallback warning`, `two builds: …` (`0 0`), both `Stopped amd64: …` checks except "no getFileUrls" (which passes vacuously), `30 s left: …` and `0 s left: says why`. The token, file and R5 checks pass already (nothing is called). *(plan rev 2)* These actuals hold because every `curl.log` count goes through `log_n`: before this task no `curl.log` exists, and `log_n` reads that as `0`. The file check passes because `token_files` skips the stubs in `bin/` and the stub's log in `sclog/`.
 
 - [ ] **Step 4: Implement**
 
@@ -850,7 +865,7 @@ In the read loop, after the two `printf` lines:
 
 - [ ] **Step 5: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: all pass. `build_path`'s `tail -n1` lines carry no `| tr -d`, so M13 still edits `rebuild_archs`.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: all pass. `build_path`'s `tail -n1` lines carry no `| tr -d`, so M13 still edits `rebuild_archs`.
 
 - [ ] **Step 6: Mutants**
 
@@ -863,11 +878,12 @@ mutate "N19 API calls with a fixed 60 s"   's/--max-time "\$\(\( left < 60 \? le
 
 (N11's substitution is in double quotes because it contains single quotes. After applying it, `diff` the copy against the original once by hand to see that only that line changed.)
 
-Run: `for m in N10 N11 N18 N19; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. N10 turns `Stopped amd64: …` red, N11 the `no output line has the token` checks, N18 `two builds`, and N19 `30 s left`. Then MUTATE: `All mutants killed.`
+Run: `. /tmp/claude-1000/w29-env.sh; for m in N10 N11 N18 N19; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. N10 turns `Stopped amd64: …` red, N11 the `no output line has the token` checks, N18 `two builds`, and N19 `30 s left`. Then MUTATE: `All mutants killed.`
 
 - [ ] **Step 7: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: resolve the artifact URLs from snapcraft's build path via Launchpad's anonymous API; fall back with a warning (W-29 T3, D3/D4/D19)"
@@ -979,7 +995,7 @@ rm -rf "$work"
 
 - [ ] **Step 3: Run it red**
 
-Run: SUITE. Expected FAILs, because the script resolves but never stops or fetches: every `case 1:` check except `no stray`, `no temp files` and `no token` (snapcraft runs its 8 s download, cuts amd64 and is rebuilt); `case 8: nothing fetched` passes but `case 14: only amd64 fetched` fails (`0 0`); `case 11` (empty); `case 13: …` (the stub runs to its end). `no path: snapcraft not stopped` passes.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAILs, because the script resolves but never stops or fetches: every `case 1:` check except `no stray`, `no temp files` and `no token` (snapcraft runs its 8 s download, cuts amd64 and is rebuilt); `case 8: nothing fetched` passes but `case 14: only amd64 fetched` fails (`0 0`); `case 11` (empty); `case 13: …` (the stub runs to its end). `no path: snapcraft not stopped` passes.
 
 - [ ] **Step 4: Implement**
 
@@ -1061,7 +1077,7 @@ At the end of `on_fetching`, after the `artifact URLs resolved for:` line:
 
 - [ ] **Step 5: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: all pass (the new `prune_corrupt` call carries a comment, so M4 still edits the loop's own call). The `cut`-mode cases of W-24 are unchanged, because their stub prints no path.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: all pass (the new `prune_corrupt` call carries a comment, so M4 still edits the loop's own call). The `cut`-mode cases of W-24 are unchanged, because their stub prints no path.
 
 - [ ] **Step 6: Mutants**
 
@@ -1077,7 +1093,7 @@ mutate "N15 TERM only, no KILL"           's/\n    kill -KILL -- "\$target" 2>\/
 mutate "N16 signal the PID, not the group" 's/local target="-\$1" i   # N16/local target="\$1" i   # N16/'
 ```
 
-Run: `for m in N1 N2 N3 N4 N8 N9 N14 N15 N16; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. The checks that kill each one:
+Run: `. /tmp/claude-1000/w29-env.sh; for m in N1 N2 N3 N4 N8 N9 N14 N15 N16; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. The checks that kill each one:
 - N1: case 1's `stopped` and `files are the fetched ones`.
 - N2: `no path: snapcraft not stopped`.
 - N3: case 11.
@@ -1093,6 +1109,7 @@ Then MUTATE: `All mutants killed.`
 - [ ] **Step 7: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: stop snapcraft's process group once the URLs are in hand, fetch every arch in parallel, move into place only after the group is gone (W-29 T4, D2/D3/D3a/D5)"
@@ -1161,10 +1178,12 @@ out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=900)"
 check "case 9a: --max-time is the 100 s left" "100 100" "$(curl_f "$work" fetch 1 4) $(curl_f "$work" fetch 2 4)"
 rm -rf "$work"
 work="$(setup lp)"
-out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=900 STUB_FETCH_COST=200 STUB_FETCH_amd64=cut,ok)"
+# plan rev 2: amd64 alone. With two archs, arm64's parallel try also charges STUB_FETCH_COST and
+# could use up the budget before amd64's try 1 starts.
+out="$(run "$work" amd64 BUILD_BUDGET=1000 STUB_COST=900 STUB_FETCH_COST=200 STUB_FETCH_amd64=cut,ok)"
 check "case 9a: no try with the budget used up" "1" "$(printf '%s\n' "$out" | grep -cx 'fetch amd64 try 2/3: not started, the budget is used up')"
-check "case 9a: one amd64 try, no rebuild"      "1 1" "$(grep -c '|start|amd64$' "$work/curl.log") $(calls "$work")"
-check "case 9a: arm64 kept"                     "snaps=1" "$(snaps_line "$out")"
+check "case 9a: one amd64 try, no rebuild"      "1 1" "$(log_n "$work" '|start|amd64$') $(calls "$work")"
+check "case 9a: the cut try is not kept"        "snaps=0" "$(snaps_line "$out")"
 rm -rf "$work"
 
 # --- D5 m4 (case 17): a file name from the network that is not <snap>_<version>_<arch>.snap is
@@ -1182,7 +1201,7 @@ done
 
 - [ ] **Step 2: Run it red**
 
-Run: SUITE. Expected FAILs, because Task 4's `fetch_arch` makes one try and does not validate, and `place` does not check:
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAILs, because Task 4's `fetch_arch` makes one try and does not validate, and `place` does not check:
 - `case 2: try 2 ok` (0) and `1 snapcraft call, 2 valid` (`2 snaps=2`);
 - `case 3: 3 tries in attempt 1` (1);
 - `case 4: try 1 refused` (0) and `1 snapcraft call` (2);
@@ -1241,7 +1260,7 @@ The budget test is written `[ "$left" -ge 1 ] || …`, not `if [ "$left" -lt 1 ]
 
 - [ ] **Step 4: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: all pass.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: all pass.
 
 - [ ] **Step 5: Mutants**
 
@@ -1252,16 +1271,17 @@ mutate "N7 skip snap_ok on a fetch"        's/if \[ "\$c" -eq 0 \] && snap_ok "\
 mutate "N17 skip the file-name check"      's/^    if [^\n]*   # N17$/    if false; then   # N17/m'
 ```
 
-Run: `for m in N5 N6 N7 N17; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. N5 is killed by case 9a's `--max-time is the 100 s left`, N6 by `case 3: 3 tries`, N7 by `case 4: try 1 refused`, and N17 by case 17's `nothing outside ./` and `./ holds only arm64`.
+Run: `. /tmp/claude-1000/w29-env.sh; for m in N5 N6 N7 N17; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. N5 is killed by case 9a's `--max-time is the 100 s left`, N6 by `case 3: 3 tries`, N7 by `case 4: try 1 refused`, and N17 by case 17's `nothing outside ./` and `./ holds only arm64`.
 
 - [ ] **Step 6: Show that M13 covers the "first Succeeded after a stop" mutant**
 
 Run a copy of the script with M13's edit against the suite and keep its FAIL lines:
 
 ```bash
-cp .github/scripts/remote-build.sh "$TMPDIR/m13.sh"
-perl -0pi -e 's/tail -n1 \| tr -d/head -n1 | tr -d/' "$TMPDIR/m13.sh"
-RB="$TMPDIR/m13.sh" bash .github/scripts/remote-build.test.sh | grep '^FAIL - case 3'
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
+cp .github/scripts/remote-build.sh "${TMPDIR:?}/m13.sh"
+perl -0pi -e 's/tail -n1 \| tr -d/head -n1 | tr -d/' "${TMPDIR:?}/m13.sh"
+RB="${TMPDIR:?}/m13.sh" bash .github/scripts/remote-build.test.sh | grep '^FAIL - case 3'
 ```
 
 Expected: `FAIL - case 3: then a new build of amd64 only` (the first state line, `Building: amd64; Succeeded: arm64`, does not list amd64). Then MUTATE: `All mutants killed.`
@@ -1269,6 +1289,7 @@ Expected: `FAIL - case 3: then a new build of amd64 only` (the first state line,
 - [ ] **Step 6b: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: fetch tries from byte 0 inside the budget, validated by unsquashfs, file name checked before it becomes a path (W-29 T5, D5/D6/D7)"
@@ -1516,7 +1537,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 2: Run it red**
 
-Run: HELPER. Expected: `FileNotFoundError` from `exec_module` (the module does not exist), so every test errors.
+Run: `. /tmp/claude-1000/w29-env.sh; HELPER`. Expected: `FileNotFoundError` from `exec_module` (the module does not exist), so every test errors.
 
 - [ ] **Step 3: Implement `.github/scripts/lp-cleanup.py`**
 
@@ -1680,7 +1701,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 4: Run it green**
 
-Run: HELPER. Expected: `OK`, 12 tests and their subtests.
+Run: `. /tmp/claude-1000/w29-env.sh; HELPER`. Expected: `OK`, 12 tests and their subtests.
 
 Then check, without any network, that the real login uses signatures that exist in snapcraft's Python:
 
@@ -1726,7 +1747,7 @@ mutate "H12 project from project_link"    's/    if link_parts\(recipe\.self_lin
 exit "$bad"
 ```
 
-Run: HMUTATE. Expected: `killed` for H1 to H12, except H6, H7 and H9 to H11, which Task 7 adds. The killers are:
+Run: `. /tmp/claude-1000/w29-env.sh; HMUTATE`. Expected: `killed` for H1 to H12, except H6, H7 and H9 to H11, which Task 7 adds. The killers are:
 - H1: the `~someone` subtest.
 - H2: `elsewhere`.
 - H3: `{NAME}0` and `-extra`.
@@ -1740,6 +1761,7 @@ Then `All mutants killed.`
 - [ ] **Step 6: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' .github/scripts/lp-cleanup.py
 find .github/scripts tests -name '__pycache__' -prune -print
@@ -1773,7 +1795,8 @@ git commit -m "feat: lp-cleanup.py attempt: delete one remote-build attempt's re
   - `::warning::skipped <kind> <name>: it changed since it was listed`;
   - `::warning::kept repository <name>: its recipe was not deleted`;
   - `still present: <r> recipes, <g> repositories`;
-  - `final pass: nothing left to delete`.
+  - `final pass: nothing left to delete`;
+  - `left after 5 rounds: <r> recipes, <g> repositories` *(plan rev 2)*: printed once when the fifth round has deleted, so the run's own log says what remains.
 
   Names are printed only after they matched `^snapcraft-<snap>-[0-9a-f]{32}$`. Owners, links and bodies are never printed.
 
@@ -1869,6 +1892,7 @@ class Sweep(unittest.TestCase):
         rc, lines = run_main(sweep_argv(delete=True), lp)
         self.assertIn("still present: 1 recipes, 0 repositories", lines)
         self.assertEqual(lp.deletes().count(("snap", N["a"])), 5)
+        self.assertEqual(lines[-1], "left after 5 rounds: 1 recipes, 0 repositories")   # plan rev 2
 
     def test_a_delete_run_that_empties_everything_says_so(self):
         lp = FakeLP(); lp.recipe(N["a"]); lp.repo(N["a"])
@@ -1884,7 +1908,7 @@ class Sweep(unittest.TestCase):
 
 - [ ] **Step 2: Run it red**
 
-Run: HELPER. Expected: every `Sweep` test errors or fails. `parse` knows no `sweep` (argparse exits 2: `SystemExit: 2` shows as an error), and `lpc.collect` is undefined (`AttributeError`). The `Attempt` tests still pass.
+Run: `. /tmp/claude-1000/w29-env.sh; HELPER`. Expected: every `Sweep` test errors or fails. `parse` knows no `sweep` (argparse exits 2: `SystemExit: 2` shows as an error), and `lpc.collect` is undefined (`AttributeError`). The `Attempt` tests still pass.
 
 - [ ] **Step 3: Implement**
 
@@ -1964,12 +1988,15 @@ def sweep(lp, snap, min_age_hours, delete, now, out):
     def list_repos():
         return lp.git_repositories.getRepositories(target=lp.projects[project])
 
-    for rnd in range(1, MAX_ROUNDS + 1):
+    def plan():
         everything = collect(list_recipes, lambda r: True)
         recipes = [r for r in everything if recipe_ok(r)]
         planned = {r.self_link for r in recipes}
         kept = {r.git_repository_link for r in everything if r.self_link not in planned}
-        repos = [g for g in collect(list_repos, repo_ok) if g.self_link not in kept]
+        return recipes, [g for g in collect(list_repos, repo_ok) if g.self_link not in kept]
+
+    for rnd in range(1, MAX_ROUNDS + 1):
+        recipes, repos = plan()
         if rnd == 1:
             for r in recipes:
                 states = ",".join(sorted({b.buildstate for b in r.builds})) or "none"
@@ -1993,6 +2020,9 @@ def sweep(lp, snap, min_age_hours, delete, now, out):
                 out(f"::warning::kept repository {g.name}: its recipe was not deleted")
                 continue
             delete_one(lp, g, "repository", repo_ok, out)
+    else:   # plan rev 2: the fifth round deleted; list once more so the log says what is left
+        recipes, repos = plan()
+        out(f"left after {MAX_ROUNDS} rounds: {len(recipes)} recipes, {len(repos)} repositories")
     return 0
 ```
 
@@ -2014,7 +2044,7 @@ In `parse`, add the `sweep` subparser (`--min-age-hours`, `type=int`, default 24
 
 - [ ] **Step 4: Run it green**
 
-Run: HELPER. Expected: `OK` (21 tests).
+Run: `. /tmp/claude-1000/w29-env.sh; HELPER`. Expected: `OK` (21 tests).
 
 - [ ] **Step 5: Mutants**
 
@@ -2028,7 +2058,7 @@ mutate "H10 no deduplication"              's/if e\.self_link in seen or not sel
 mutate "H11 a single listing pass"         's/for _ in range\(MAX_PASSES\):   # H11/for _ in range(1):   # H11/'
 ```
 
-Run: HMUTATE. Expected: H1 to H12 all `killed`, then `All mutants killed.` The new ones are killed by:
+Run: `. /tmp/claude-1000/w29-env.sh; HMUTATE`. Expected: H1 to H12 all `killed`, then `All mutants killed.` The new ones are killed by:
 - H6: the dry run's `deletes == []`;
 - H7: the dry run's candidate list (the young pair joins it);
 - H9: `no_delete_happens_while_a_listing_pass_is_paging`;
@@ -2038,6 +2068,7 @@ Run: HMUTATE. Expected: H1 to H12 all `killed`, then `All mutants killed.` The n
 - [ ] **Step 6: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/lp-cleanup.py tests/test_lp_cleanup.py .github/scripts/lp-cleanup.mutate.sh
 git commit -m "feat: lp-cleanup.py sweep: old frigate remote-build leftovers by deduplicated multi-pass listing, collect then delete, dry run unless --delete (W-29 T7, D18)"
@@ -2078,6 +2109,7 @@ active="$(cat "$W/curl.active" 2>/dev/null || echo 0)"
 cache=""; prev=""; for x in "$@"; do [ "$prev" = --cache-dir ] && cache="$x"; prev="$x"; done
 tok=0; [ -n "$cache" ] && grep -rqs SECRET-TOKEN "$(dirname "$cache")" && tok=1
 echo "$(seq_next)|$*|alive=$alive|active=$active|tmptoken=$tok" >> "$W/helper.calls"
+echo "$EPOCHSECONDS" >> "$W/helper.t0"   # plan rev 2: real start time (date is the fake clock), case 24
 [ -n "$cache" ] && mkdir -p "$cache" && echo cached > "$cache/stub-cache-file"
 case "${STUB_HELPER:-ok}" in
   ok) echo deleted ;;
@@ -2165,12 +2197,16 @@ done
 
 # --- D17 (case 24): a helper that hangs and ignores TERM is ended by its timeout; the run goes on ---
 work="$(setup lp)"
-t0=$SECONDS
 out="$(run "$work" amd64,arm64 STUB_HELPER=hang CLEANUP_TIMEOUT=2)"
-took=$((SECONDS - t0))
+t1=$EPOCHSECONDS
+# plan rev 2: time the cleanup span only, from the helper's own start to the run's end. Both fetches
+# are done by then, so only the script's last lines follow the cleanup. The hang stub runs about
+# 20 s unless it is killed at 2 + 5 s.
+span=$(( t1 - $(head -n1 "$work/helper.t0" 2>/dev/null || echo "$t1") ))
 check "case 24: ended, not run to its end"   "absent" "$( [ -e "$work/helper.selfend" ] && echo present || echo absent )"
 check "case 24: says it timed out"           "1" "$(warned "$out" 'cleanup attempt 1: timed out after 2s; left for the sweep')"
-check "case 24: within 2 + 5 s (+ slack)"    "yes" "$( [ "$took" -le 15 ] && echo yes || echo "no (${took}s)" )"
+check "case 24: helper started"              "1" "$(hcalls "$work")"
+check "case 24: cleanup within 2 + 5 s (+3 s slack)" "yes" "$( [ "$span" -le 10 ] && echo yes || echo "no (${span}s)" )"
 check "case 24: the run goes on"             "snaps=2" "$(snaps_line "$out")"
 rm -rf "$work"
 
@@ -2196,7 +2232,7 @@ rm -rf "$work"
 
 - [ ] **Step 3: Run it red**
 
-Run: SUITE. Expected FAILs, because there is no cleanup yet: every `case 20` check that needs a helper call (`called once`, `identity`, `group gone`, `after the last fetch`, `says it deleted`, `tmptoken`); the `case 21` checks; `case 23: one fixed warning`; the three `D17 (…)` lines; `case 24: says it timed out`; `case 25: one warning`; `case 26: the helper was called`. These pass already and stay as guards: case 22, `case 23` other than its warning, `case 24: ended` and `run goes on`, `case 25: no helper call`, the `case 26` content and xtrace checks (vacuously), and case 27.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`. Expected FAILs, because there is no cleanup yet: every `case 20` check that needs a helper call (`called once`, `identity`, `group gone`, `after the last fetch`, `says it deleted`, `tmptoken`); the `case 21` checks; `case 23: one fixed warning`; the three `D17 (…)` lines; `case 24: says it timed out` and *(plan rev 2)* `case 24: helper started`; `case 25: one warning`; `case 26: the helper was called`. These pass already and stay as guards: case 22, `case 23` other than its warning, `case 24: ended` and `run goes on`, `case 24: cleanup within …` (vacuously: no `helper.t0`, so the span is 0; plan rev 2), `case 25: no helper call`, the `case 26` content and xtrace checks (vacuously), and case 27.
 
 - [ ] **Step 4: Implement**
 
@@ -2270,7 +2306,7 @@ Extend the header comment with a short paragraph on the fetch (D2–D5) and the 
 
 - [ ] **Step 5: Run it green**
 
-Run: SUITE, then M-pattern uniqueness. Expected: `All remote-build tests passed.`
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then M-pattern uniqueness. Expected: `All remote-build tests passed.`
 
 - [ ] **Step 6: Mutants**
 
@@ -2287,12 +2323,12 @@ mutate "C8 launchpadlib cache in ./"         's/--cache-dir "\$TMPD\/lpcache"/--
 
 C6's second substitution anchors on `\ndone\n` at column 0. That is the attempt loop's own end: every function's `done` is indented. Check it with `grep -n '^done$' .github/scripts/remote-build.sh`, which must print exactly one line.
 
-Run: `for m in C1 C2 C3 C4 C5 C6 C7 C8; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. The killers:
+Run: `. /tmp/claude-1000/w29-env.sh; for m in C1 C2 C3 C4 C5 C6 C7 C8; do ONLY=$m bash .github/scripts/remote-build.mutate.sh; done`. Expected: each `killed`. The killers:
 - C1: `case 20: called once` and `group gone`;
 - C2: `case 20: called once` and `after the last fetch try`;
 - C3: `case 22 (STUB_EXIT75=1)` and `(STUB_FAIL_BEFORE_FETCH=1)`;
 - C4: `case 23: snaps= and exit 0`;
-- C5: `case 24: ended` and `within`;
+- C5: `case 24: ended` and `cleanup within` (the helper's own 20 s);
 - C6: `case 21: one cleanup per attempt`;
 - C7: `case 26: no xtrace line …`;
 - C8: `case 27: ./ holds only the snaps`.
@@ -2302,6 +2338,7 @@ Then MUTATE: `All mutants killed.`
 - [ ] **Step 7: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/scripts/remote-build.sh .github/scripts/remote-build.test.sh .github/scripts/remote-build.mutate.sh
 git commit -m "feat: clean up each attempt that reached Fetching with lp-cleanup.py, bounded, never deciding the build, nothing secret in the log (W-29 T8, D15-D17/D19)"
@@ -2382,7 +2419,7 @@ exit "$fail"
 
 - [ ] **Step 2: Run it red**
 
-Run: `PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh; echo "exit $?"`. Expected: `FAIL - no workflow file at …/lp-sweep.yml`, `exit 1`.
+Run: `. /tmp/claude-1000/w29-env.sh; PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh; echo "exit $?"`. Expected: `FAIL - no workflow file at …/lp-sweep.yml`, `exit 1`.
 
 - [ ] **Step 3: Implement**
 
@@ -2463,12 +2500,13 @@ jobs:
 
 - [ ] **Step 4: Run it green, with the neighbouring workflow tests**
 
-Run: `PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh && PATH=/snap/bin:$PATH bash .github/scripts/artifact-step.test.sh | tail -1`. Expected: `All w29-workflows tests passed.` and the artifact-step all-pass line. artifact-step's A6 scans every workflow for upload-artifact and local actions, and the new file has neither.
+Run: `. /tmp/claude-1000/w29-env.sh; PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh && PATH=/snap/bin:$PATH bash .github/scripts/artifact-step.test.sh | tail -1`. Expected: `All w29-workflows tests passed.` and the artifact-step all-pass line. artifact-step's A6 scans every workflow for upload-artifact and local actions, and the new file has neither.
 
 Then show W8 and W5 have teeth on scratch copies, outside the project dir:
 
 ```bash
-S="$TMPDIR/w29-wf"; mkdir -p "$S" && cp .github/workflows/*.yml "$S/"
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
+S="${TMPDIR:?}/w29-wf"; mkdir -p "$S" && cp .github/workflows/*.yml "$S/"
 perl -0pi -e 's/(    runs-on: ubuntu-latest\n)/$1    timeout-minutes: 350\n/' "$S/pr-build-snap.yml"
 PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh "$S" | grep '^FAIL'
 cp .github/workflows/pr-build-snap.yml "$S/"
@@ -2476,11 +2514,12 @@ perl -0pi -e 's/printf .%s\\n. "\$LAUNCHPAD_CREDENTIALS"/printf "%s\\n" "\${{ se
 PATH=/snap/bin:$PATH bash .github/scripts/w29-workflows.test.sh "$S" | grep '^FAIL'
 ```
 
-Expected: first `FAIL - W8 D9: no timeout-minutes on the job`; then `FAIL - W5 no secrets expression in a run`. (`"$S"` is a scratch dir under `$TMPDIR`. Remove it with `rm -rf "${S:?}"` as its own command.)
+Expected: first `FAIL - W8 D9: no timeout-minutes on the job`; then `FAIL - W5 no secrets expression in a run`. (`"$S"` is a scratch dir under `$TMPDIR`. *(plan rev 2)* `S` does not survive into the next Bash call, so remove it by its literal path, as its own command: `rm -rf /tmp/claude-1000/w29-build-tmp/w29-wf`.)
 
 - [ ] **Step 5: Lint and commit**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
 git add .github/workflows/lp-sweep.yml .github/scripts/w29-workflows.test.sh .github/workflows/lint-test.yml .github/workflows/pr-build-snap.yml
 git commit -m "feat: manual Launchpad sweep workflow (dry run unless delete), its static test, lint path; D9 pinned (W-29 T9, D18/D19/D9)"
@@ -2495,10 +2534,11 @@ git commit -m "feat: manual Launchpad sweep workflow (dry run unless delete), it
 - [ ] **Step 1: S1, red on main's script**
 
 ```bash
-git show origin/main:.github/scripts/remote-build.sh > "$TMPDIR/rb-main.sh"
-flock -w 3600 /tmp/claude-1000/chim-suites.lock env RB="$TMPDIR/rb-main.sh" bash .github/scripts/remote-build.test.sh > "$TMPDIR/s1-main.out" 2>&1; echo "exit $?"
-grep -c '^FAIL' "$TMPDIR/s1-main.out"
-grep '^FAIL - ' "$TMPDIR/s1-main.out" | sed -E 's/^FAIL - ([^:]+):.*/\1/' | sort | uniq -c
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
+git show origin/main:.github/scripts/remote-build.sh > "${TMPDIR:?}/rb-main.sh"
+flock -w 3600 /tmp/claude-1000/chim-suites.lock env RB="${TMPDIR:?}/rb-main.sh" bash .github/scripts/remote-build.test.sh > "${TMPDIR:?}/s1-main.out" 2>&1; echo "exit $?"
+grep -c '^FAIL' "${TMPDIR:?}/s1-main.out"
+grep '^FAIL - ' "${TMPDIR:?}/s1-main.out" | sed -E 's/^FAIL - ([^:]+):.*/\1/' | sort | uniq -c
 ```
 
 Expected: `exit 1`. FAILs include every group of spec §8's "Red first": `case 1` (1 snapcraft call, stopped, both fetched, snaps=2), `case 2` (re-fetched, no rebuild), `case 9a`/`9b` and `case 1`'s stall-limit and `--max-time` checks (curl's flags), and `D6a` (the budget). They also include `case 20`, `case 21` and `case 23` (the cleanup, spec "Red first" rev 3).
@@ -2507,17 +2547,18 @@ Expected: `exit 1`. FAILs include every group of spec §8's "Red first": `case 1
 
 - [ ] **Step 2: S1, green on the branch**
 
-Run: SUITE, then `grep -c '^ok' "$TMPDIR/suite.out"`. Expected: `All remote-build tests passed.`; record the count of `ok` lines and the wall time.
+Run: `. /tmp/claude-1000/w29-env.sh; SUITE`, then `grep -c '^ok' "${TMPDIR:?}/suite.out"`. Expected: `All remote-build tests passed.`; record the count of `ok` lines and the wall time.
 
 - [ ] **Step 3: S2, every mutant killed**
 
-Run: MUTATE, then HMUTATE. Expected: `All mutants killed.` twice. `remote-build.mutate.sh` lists 49 `killed` lines: M1–M22 (M8 as it was; M11a, M12, M15 and M19 re-expressed), N1–N12 and N14–N20 (N13 is M13's edit, Task 5 Step 6), and C1–C8. `lp-cleanup.mutate.sh` lists 12 (H1–H12). None says `NOT APPLIED` or `SURVIVED`. Paste both outputs in the report.
+Run: `. /tmp/claude-1000/w29-env.sh; MUTATE; HMUTATE`. Expected: `All mutants killed.` twice. `remote-build.mutate.sh` lists 49 `killed` lines: M1–M22 (M8 as it was; M11a, M12, M15 and M19 re-expressed), N1–N12 and N14–N20 (N13 is M13's edit, Task 5 Step 6), and C1–C8. `lp-cleanup.mutate.sh` lists 12 (H1–H12). None says `NOT APPLIED` or `SURVIVED`. Paste both outputs in the report.
 
 - [ ] **Step 4: Replay lint-test's parts that this branch touches**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 LINT
-PATH=/snap/bin:$PATH; for t in .github/scripts/*.test.sh; do echo "== $t"; flock -w 3600 /tmp/claude-1000/chim-suites.lock bash "$t" > "$TMPDIR/t.out" 2>&1 || { tail -20 "$TMPDIR/t.out"; echo "RED: $t"; }; tail -1 "$TMPDIR/t.out"; done
+PATH=/snap/bin:$PATH; for t in .github/scripts/*.test.sh; do echo "== $t"; flock -w 3600 /tmp/claude-1000/chim-suites.lock bash "$t" > "${TMPDIR:?}/t.out" 2>&1 || { tail -20 "${TMPDIR:?}/t.out"; echo "RED: $t"; }; tail -1 "${TMPDIR:?}/t.out"; done
 HELPER
 uv run --no-project --python 3.14 python -m unittest discover -s tests -p 'test_lp_cleanup.py' 2>&1 | tail -3
 ```
@@ -2527,6 +2568,7 @@ Expected: no shellcheck output; every `.github/scripts/*.test.sh` ends with its 
 - [ ] **Step 5: D13 and the public-repo rules**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 git diff --stat origin/main -- snap/                         # D13: must print nothing
 git status --porcelain                                       # the suites wrote nothing into the tree: must print nothing
 LP_OWNER="$(gh run view 47921161300 --log 2>/dev/null | grep -oE 'code\.launchpad\.net/~[A-Za-z0-9.+_-]+' | head -n1 | cut -d'~' -f2)"
@@ -2561,8 +2603,9 @@ If it conflicts, adapt this branch's code to main's shape; never restructure mai
 `pull_request` runs read the labels at event time, and `labeled` is not a trigger of pr-build-snap. So the label must be set in the `gh pr create` call itself, never added afterwards.
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
 git push -u origin fix/w29-download-stall
-cat > "$TMPDIR/pr-body.md" <<'EOF'
+cat > "${TMPDIR:?}/pr-body.md" <<'EOF'
 W-29: CI's remote build fetches the built snaps itself, inside a budget, and cleans up Launchpad.
 
 Why: snapcraft's two-file download opens both connections, then reads them one after the other;
@@ -2588,7 +2631,7 @@ This PR's own pr-build-snap run is the live proof (spec S4-S7), and its arm64 ar
 hub's sideload. Labelled snap-artifact at creation for that reason.
 EOF
 gh pr create --base main --head fix/w29-download-stall --label snap-artifact \
-  --title "W-29: fetch the built snaps ourselves, bounded; clean up Launchpad" --body-file "$TMPDIR/pr-body.md"
+  --title "W-29: fetch the built snaps ourselves, bounded; clean up Launchpad" --body-file "${TMPDIR:?}/pr-body.md"
 ```
 
 Check the PR text before sending: no owner name, no address, no token. The body above has none.
@@ -2627,8 +2670,10 @@ Not part of the build branch. It runs only after the maintainer has merged the P
 Run from a scratch dir outside the project. The owner name stays in a variable and in the scratch files and is never committed:
 
 ```bash
-S="$TMPDIR/w29-s8"; mkdir -p "$S"
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
+S="${TMPDIR:?}/w29-s8"; mkdir -p "$S"
 LP_OWNER="$(gh run view 47921161300 --log 2>/dev/null | grep -oE 'code\.launchpad\.net/~[A-Za-z0-9.+_-]+' | head -n1 | cut -d'~' -f2)"
+[ -n "$LP_OWNER" ] || { echo "owner not found in the kept logs"; exit 1; }   # plan rev 2: never list ~/ ; never echo the value
 API=https://api.launchpad.net/devel
 list_all() { # $1 first page -> "self_link<TAB>name" per entry, every page, one request a second
   local u="$1"
@@ -2657,11 +2702,13 @@ for kind in recipes repos; do
 done
 ```
 
-No query value here holds a `+` (R5: one would be sent as `%2B`); `+snaps` and `+git` are in the path. Expected: about 77–78 non-matching recipes and about 111 repositories (spec D18, 2026-12-08). Attach both `.nonmatching` files to the card with `wishlist_file`, one link per line, private to the card. The card's text names no owner.
+No query value here holds a `+` (R5: one would be sent as `%2B`); `+snaps` and `+git` are in the path. *(plan rev 2)* If the owner is not in the kept logs, the block stops with `owner not found in the kept logs`; put that on the card instead of counts. Expected: about 77–78 non-matching recipes and about 111 repositories (spec D18, 2026-12-08). Attach both `.nonmatching` files to the card with `wishlist_file`, one link per line, private to the card. The card's text names no owner.
 
 - [ ] **Step 2: S8.2, the dry run**
 
 ```bash
+. /tmp/claude-1000/w29-env.sh   # plan rev 2: the shared functions, TMPDIR and PATH
+S="${TMPDIR:?}/w29-s8"   # plan rev 2: a new Bash call; Step 1 made it
 gh workflow run lp-sweep.yml --ref main -f delete=false
 sleep 10; RUN=$(gh run list --workflow lp-sweep.yml --limit 1 --json databaseId -q '.[0].databaseId')
 gh run watch "$RUN" --exit-status; echo "sweep dry run exit $?"
