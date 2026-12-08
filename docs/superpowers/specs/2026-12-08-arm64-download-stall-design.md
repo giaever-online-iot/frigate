@@ -1,7 +1,7 @@
 # W-29 Design Spec — CI remote build: fetch the built snaps ourselves, bounded, instead of snapcraft's broken two-file download
 
 **Date:** 2026-12-08
-**Status:** draft for review (controller review first, then the maintainer).
+**Status:** rev 2, for re-review. Rev 1 (`fd9070d`) was reviewed `approve_with_changes` (W-29 A1: I1–I4, m1–m10). Every change in rev 2 is marked *(rev 2)*. The approach is unchanged.
 **Class:** bounded. Only `.github/**` and its tests change; no `snap/**` change, so the snap built from this branch is main's snap.
 **Branch:** `spec/w29-download-stall`, off `origin/main` at `a5b18d4` (W-27 and W-28 merged).
 **The maintainer's word:** W-28 Q3, 2026-12-08, option 1: «Fix the CI download first». The fix comes first; then one pull-request build brings the hub an arm64 snap that holds W-27 and W-28.
@@ -55,6 +55,8 @@ So the 16 min to 2 h "hang" is **file A downloading slowly**, and file B was alr
 
 `services/request.py` is byte-identical in craft-application 7.4.1 (snapcraft 9.2.2) and 7.5.1 (snapcraft 9.3.0, latest/stable today), and the same loop is on craft-application's default branch as fetched today. Upstream issue canonical/craft-application#993 (open, January 2026) reports the same `ChunkedEncodingError` from rockcraft with 6 files and asks for retries; it does not name the sequential drain. Upgrading snapcraft therefore does not help.
 
+*(rev 2, m7)* The workflow installs snapcraft from latest/stable, so the PR run of this fix (S4) will run **9.3.0**, not the 9.2.2 of the runs in §2. The parts this design reads are the same in both versions: `request.py` and `commands/remote.py` are byte-identical, and `remotebuild.py` differs only in a `datetime as dt` alias, which moves the debug line of §3.4 from :333 (9.2.2) to :332 (9.3.0). The reviewer checked this independently. The test stubs model the line formats that both versions print.
+
 ### 3.3 Local reproduction (run, not just read)
 
 A throttled local HTTP server sends 8 MB per request at 1 MB/s and closes a connection whose send blocks for 3 s. snapcraft 9.2.2's own `RequestService` was run under the snap's Python (`/snap/snapcraft/19607/bin/python`):
@@ -63,7 +65,9 @@ A throttled local HTTP server sends 8 MB per request at 1 MB/s and closes a conn
 - The control, `download_with_progress` called once per file: both arrived whole.
 - The control, two `curl` processes in parallel: both arrived whole (`200 8000000` each).
 
-This confirms the mechanism. It does not prove the librarian's exact drop rule, which cannot be seen from outside.
+This confirms the mechanism. It does not prove the librarian's exact drop rule, which cannot be seen from outside. The reviewer repeated it on snapcraft 9.3.0 and got the same result (W-29 A1, check 3).
+
+*(rev 2, m8)* The scripts are committed beside this spec, in `docs/superpowers/specs/2026-12-08-arm64-download-stall/`: `repro-server.py`, `repro-two-files.py` and `repro-one-file.py`. They are small, use only the standard library or snapcraft's own Python, and talk only to 127.0.0.1. To rerun: `python3 -I repro-server.py 18731 &`, then `/snap/snapcraft/current/bin/python -I repro-two-files.py 18731 <empty dir>`, then stop the server by its PID. Rerun from the committed files on snapcraft 9.3.0 (2026-12-08): the two-file call broke the same way (`IncompleteRead(1835008 bytes read, 6164992 more expected)`, one file whole), and both single-file calls arrived whole.
 
 ### 3.4 Launchpad facts this design relies on (three read-only probes, 2026-12-08)
 
@@ -91,7 +95,7 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 | (b′) | One snapcraft process per arch, so each process downloads one file | Rejected. It doubles the Launchpad repositories and recipes and needs a project-dir copy per arch so that the build ids differ. It rewrites the attempt loop and most tests. snapcraft's single-file download still has no stall timeout. |
 | (b″) | Upgrade snapcraft | Rejected: 9.3.0 has the same code (§3.2). |
 | (c) | A `timeout-minutes` on the job or step | Rejected (D9). It does not keep a run alive; the budget bound in D6 does. |
-| (d) | `BUILD_BUDGET` accounting so that attempt 2 always fits | Taken in part (D6). The fetch is now inside the budget. The rebuild rule is unchanged, but with (b) a rebuild is needed only after a real build failure on Launchpad or a fetch that fails all its tries. |
+| (d) | `BUILD_BUDGET` accounting so that attempt 2 always fits | Taken in part (D6, D6a *(rev 2)*). The fetch is now inside the budget, and the default budget leaves room for the uploads. The rebuild rule is unchanged, but with (b) a rebuild is needed only after a real build failure on Launchpad or a fetch that fails all its tries. |
 
 ## 6. Decisions
 
@@ -99,33 +103,70 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 
 **D2. `remote-build.sh` fetches the artifacts itself; snapcraft only builds and monitors.** When an attempt reaches snapcraft's `Fetching build artifacts...` line, the script finds the artifact URLs (D4). If it finds them, it stops snapcraft (D3) and downloads every missing requested arch that Launchpad built (D5). *Why:* it is the only option that removes the cause and turns a broken transfer into a re-fetch of seconds or minutes instead of a rebuild of about an hour (§5).
 
-**D3. snapcraft is stopped only after the URLs are in hand. If they are not, snapcraft goes on as today.** The script watches snapcraft's output line by line as it streams. Only snapcraft's own process, by the PID the script started it under, gets `SIGTERM`; snapcraft has no `SIGTERM` handler, so it ends at once and skips its cleanup. If snapcraft has already exited (a fast download), nothing is signalled. If the URLs cannot be found (no path, an API error, or `jq` or `curl` missing), the script prints `::warning::could not resolve the artifact URLs (<reason>); snapcraft fetches them` and leaves snapcraft to download, with today's behaviour, bounded by D6. *Why:* the new path can only add. The worst case is today's case, now with a hard time limit.
+**D3. snapcraft is stopped only after the URLs are in hand. If they are not, snapcraft goes on as today.** The script watches snapcraft's output line by line as it streams. If the URLs cannot be found (no path, an API error, or `jq` or `curl` missing), the script prints `::warning::could not resolve the artifact URLs (<reason>); snapcraft fetches them` and leaves snapcraft to download with today's behaviour, bounded by D6. *Why:* the new path can only add. The worst case is today's case, now with a hard time limit.
+
+**D3a *(rev 2, I1)*. How snapcraft is stopped, and the rule that nothing is moved into `./` while it lives.**
+- snapcraft and its `timeout` wrapper (D6) run in a process group of their own, started with `setsid`. The script records that group's id (`<pgid>`). Rev 1 said to signal "the PID the script started it under", but with D6's wrapper that PID is `timeout`'s, and inside today's pipeline `$!` would be `tee`'s. Rev 2 signals the group.
+- The stop is: `kill -TERM -- -<pgid>`. Then up to `STOP_GRACE` s (default 10) for the group to empty. Then `kill -KILL -- -<pgid>`. Then the script waits until no process of the group is left (`kill -0 -- -<pgid>` fails) and reaps its child with `wait`. Only the script's own group is signalled, by its id; nothing is matched by name.
+- The protocol relies on neither `timeout` forwarding a signal nor on snapcraft obeying `TERM`. snapcraft has no `TERM` handler, so in practice it ends at the first `TERM` and skips its cleanup; the reviewer confirmed that the shell's PID through `snap run` is snapcraft's own Python, with no children at that stage.
+- **No `mv` into `./` happens before snapcraft's group is gone.** curl may run, and validation may run into the script's temp dir, but moving a file into place waits for the stop to complete. *Why:* snapcraft opens every destination `./frigate_*_<arch>.snap` with `"wb"` about 3 s after `Fetching build artifacts...` (the first `next(dl)`). A snapcraft that is still alive could truncate a file that has already been validated and moved, or write into it during the upload step.
+- If snapcraft has already exited on its own (a fast or broken download), there is nothing to signal; the same "gone" check passes at once.
 
 **D4. The URLs come from Launchpad's anonymous API, found from the build's path in snapcraft's own output.**
-1. The path `/~<owner>/<project>/+git/<build-name>` is taken from the attempt's snapcraft log file, named by its `Logging execution to '<file>'` line: the `path='...'` field of the `Using https url for public repository:` line. If that is missing, it is taken from the console's `To https://git.launchpad.net/~...` or merge-proposal line. The extraction is a strict pattern that keeps only `~<owner>/<project>/+git/<build-name>` (characters `[A-Za-z0-9.+_-]` per segment, and `<build-name>` must start with `snapcraft-`). **The matched line is never printed, logged or stored**, because its netloc holds a git access token (§3.4).
-2. `GET https://api.launchpad.net/devel/~<owner>/<project>/+snap/<build-name>/builds`. For each entry with `buildstate == "Successfully built"` whose `arch_tag` is requested and still missing: `GET <self_link>?ws.op=getFileUrls`, and keep the URL ending in `.snap`.
-3. Each API call: `curl --fail --silent --show-error --max-time 60`, up to 3 tries.
+1. The path `/~<owner>/<project>/+git/<build-name>` is taken from the attempt's snapcraft log file, named by its `Logging execution to '<file>'` line: the `path='...'` field of the `Using https url for public repository:` line. If that is missing, it is taken from the console. *(rev 2, m10)* Both console forms are accepted, because each one has been missing on its own: git's `To https://git.launchpad.net/~...` line (absent in job 147180535860) and Launchpad's merge-proposal hint `https://code.launchpad.net/~.../+git/<build-name>/+ref/...`. The extraction is a strict pattern that keeps only `~<owner>/<project>/+git/<build-name>` (characters `[A-Za-z0-9.+_-]` per segment, and `<build-name>` must start with `snapcraft-`). It cannot capture `:` or `@`, so it cannot capture the netloc. **The matched line is never printed, logged or stored**, because its netloc holds a git access token (§3.4).
+2. `GET https://api.launchpad.net/devel/~<owner>/<project>/+snap/<build-name>/builds`. For each entry with `buildstate == "Successfully built"` whose `arch_tag` is requested and still missing: `GET <self_link>?ws.op=getFileUrls`, and keep the URL ending in `.snap`. *(rev 2, m6)* If `/builds` lists more than one `Successfully built` entry for an arch (for example a Launchpad retry), the one with the newest `datebuilt` is used. A build without `datebuilt` is the oldest.
+3. Each API call: `curl --fail --silent --show-error --max-time <min(60, budget left)>`, up to 3 tries, and no try starts with less than 1 s of budget left. *(rev 2, m5)* So the API calls are inside the budget like the fetches (D6). Rev 1 allowed 3 × 60 s per call outside it.
 
 *Why:* no credentials are needed (verified, §3.4). It is exact: the name is snapcraft's own, and there is no hash to replicate. It is pure `curl` and `jq` (both on the runner image), so it can be tested with stubs in the house style. The log file is the primary source because the console lines were missing in 1 of 7 attempts.
 
 **D5. One curl per arch, all in parallel, each with a stall limit, validated, retried from byte 0.**
 - `curl --fail --location --silent --show-error --speed-limit "$FETCH_STALL_RATE" --speed-time "$FETCH_STALL_SECS" --max-time <budget left> -o <tmp>`. `<tmp>` is outside the project dir, in the script's own temp dir. curl fails on a body shorter than its `Content-Length` (exit 18), and that is the idle-drop case.
-- Accept a file only if curl exits 0 **and** `snap_ok` passes; then `mv` it to `./<file name from the URL>`. A partial file that snapcraft left under that name is removed first.
+- Accept a file only if curl exits 0 **and** `snap_ok` passes; then, once snapcraft is gone (D3a), `mv` it to `./<file name from the URL>`. A partial file that snapcraft left under that name is removed first.
+- *(rev 2, m4)* The file name is network data that becomes a path in the project dir, so it is checked before use. Take the last path segment of the URL and URL-decode it, as snapcraft does (`urllib.parse.unquote`). It must then match `^frigate_[A-Za-z0-9.+~_-]+_<arch>\.snap$` for the arch it was fetched for, and it contains no `/`. If not, the arch counts as not fetched, and a `::warning::` names the arch (not the name).
 - Up to `FETCH_ATTEMPTS` tries per arch. Each try starts from byte 0 (no `-C -`: the librarian ignores ranges, §3.4), after `RETRY_DELAY`, and only while at least 1 s of budget is left.
 - Defaults: `FETCH_STALL_RATE=10240` (B/s), `FETCH_STALL_SECS=300`, `FETCH_ATTEMPTS=3`. They are validated by `int_or_default` like the existing variables.
 - One line per try: `fetch <arch> try <k>/<n>: ok in <s>s (<bytes> bytes)` or `... failed: curl exit <c>` (the URL may be printed; it holds no secret).
 
 *Why:* parallel, because the librarian is slow per connection (§3.4) and the two files then take the time of the slower one, not the sum. The stall limit is 16 times below the slowest healthy rate in these logs (about 163 KB/s), and 5 min allows for a pause. Today's failure (an idle drop) shows as a curl error within seconds, so a re-fetch starts at once.
 
-**D6. The fetch and the whole snapcraft process are inside `BUILD_BUDGET`.** Each curl's `--max-time` is the budget left when that try starts. snapcraft runs under `timeout -s TERM <left + 60>`, so even the fallback download of D3 ends by then. snapcraft's own `--launchpad-timeout=<left>` still fires first in the deadline case and keeps its exit 75. The remote-build step therefore ends within about `BUILD_BUDGET + 60 s`, plus seconds for validation. With today's 18000 s budget that leaves at least 59 min of the 6 h for setup (about 1 min) and the uploads (about 13 to 18 min per arch in these logs). The rebuild rule of W-24 D6 is unchanged; an attempt's `took` now includes the fetch. *Why:* run 47921161300 #1 ended its build step at 21528 s, because nothing bounded the download, and it died in the upload (§2). W-24 §6 had assumed "the last push and fetch (minutes)", and that assumption was wrong.
+**D6. The fetch and the whole snapcraft process are inside `BUILD_BUDGET`.** Each curl's `--max-time` is the budget left when that try starts (API calls too, D4.3). snapcraft runs under `timeout -s TERM -k 30 <left + 60>` *(rev 2: `-k 30` added)*, inside the process group of D3a, so even the fallback download of D3 ends by then. snapcraft's own `--launchpad-timeout=<left>` still fires first in the deadline case and keeps its exit 75. The remote-build step therefore ends within about `BUILD_BUDGET + 60 s + 30 s`, plus seconds for validation and the API calls. The rebuild rule of W-24 D6 is unchanged; an attempt's `took` now includes the fetch. *Why:* run 47921161300 #1 ended its build step at 21528 s, because nothing bounded the download, and it died in the upload (§2). W-24 §6 had assumed "the last push and fetch (minutes)", and that assumption was wrong.
 
-**D7. How an attempt that the script stopped is classified.** If the script stopped snapcraft (D3), or `timeout` ended it (exit 124), the attempt goes down the existing non-75 path: `prune_corrupt`, then `rebuild_archs` from the last `Succeeded:` line. An arch that Launchpad built but that no fetch try delivered is rebuilt if the budget fits. An arch Launchpad reported `Stopped` is never fetched (D4 keeps only `Successfully built`) and never rebuilt. Exit-75 handling (W-24 Amendment 1, D12) is unchanged. *Why:* it reuses the tested decisions and keeps the promises in §4.
+**D6a *(rev 2, I3)*. The default `BUILD_BUDGET` leaves room for the uploads: `21600 − 1200 − 2400 × <number of requested archs>` s.** For the two archs built today that is **15600 s (4 h 20 min)**, down from 18000 s. For one arch it stays 18000 s, so W-24's single-arch arithmetic is unchanged. An explicit `BUILD_BUDGET` in the environment still overrides it, and is validated as now.
+- **The measured uploads** (`Uploading ...` to `Revision ... created`, from the job logs; no upload retry happened in any of them):
+
+  | Job | amd64 | arm64 |
+  |---|---|---|
+  | 146610307144 (run 47813691038) | **37 min 56 s** | 28 min 33 s |
+  | 146769785599 (run 47859595923) | 15 min 10 s | 17 min 59 s |
+  | 146776497585 (run 47861497661) | 13 min 5 s | 12 min 45 s |
+  | 147180535860 (run 47921161300 #2) | 13 min 51 s | — |
+
+  So the typical range is 13 to 18 min per arch, and up to 38 min has been seen. The two uploads together took up to 3989 s.
+- **The reserve.** 2400 s (40 min) per arch covers the slowest upload seen. The fixed 1200 s covers:
+  - the job's setup before the step (about 90 s);
+  - the step's own overshoot (D6: 60 s + 30 s, plus about 60 s for the API calls and validation);
+  - the steps after the uploads (about 30 s);
+  - `retry.sh 3 15`'s delays (2 × 15 s per arch);
+  - and about 14 min of margin, for example for an upload that `retry.sh` restarts part of the way through.
+- **The arithmetic for two archs:**
+  - Worst case at 40 min per upload: 90 + 15600 + 150 + 2 × 2400 + 30 = **20670 s ≤ 21600 s**, with 15 min to spare.
+  - With the slowest pair seen (3989 s): 19859 s, with 29 min to spare.
+  - Rev 1's 18000 s gave 18000 + 150 + 90 + 3989 = 22229 s, more than 6 h. The reviewer found this (I3).
+- **The cost.** For a two-arch build, the longest Launchpad wait snapcraft will sit through drops from 5 h to 4 h 20 min. The waits seen were 39 to 76 min, plus one of 4 h 59 min (47921161300 #1), which lost its upload anyway.
+- *Why a formula and not a lower constant:* the reserve really does grow with each arch uploaded, and a constant would have to be recomputed by hand when an arch is added.
+
+**D7. How an attempt that the script stopped is classified.** If the script stopped snapcraft (D3), or `timeout` ended it (exit 124, or 137 after `-k`; *(rev 2)*), the attempt goes down the existing non-75 path: `prune_corrupt`, then `rebuild_archs` from the last `Succeeded:` line. An arch that Launchpad built but that no fetch try delivered is rebuilt if the budget fits. An arch Launchpad reported `Stopped` is never fetched (D4 keeps only `Successfully built`) and never rebuilt. Exit-75 handling (W-24 Amendment 1, D12) is unchanged. *Why:* it reuses the tested decisions and keeps the promises in §4.
 
 **D8. Rejected: (a), (b′), (b″).** The reasons are in §5.
 
-**D9. Rejected: `timeout-minutes` (option c).** A job-level limit only moves GitHub's 6 h kill earlier. A step-level limit on the build step would end the step without writing `snaps=`. The upload step's condition `steps.build.outputs.snaps != '0'` is *true* for an empty value, so it would then upload whatever `*.snap` files exist, unvalidated. D6 is the bound instead, and GitHub's 6 h remains the outer backstop. (The condition's latent hazard is recorded as follow-up F2.)
+**D9. Rejected: `timeout-minutes` (option c).** *(rev 2, I2: the reason is rewritten; rev 1's reason was wrong.)* A job-level limit only moves GitHub's 6 h kill earlier. A step-level limit on the build step would make the step fail when it fires. The upload step's `if:` holds no status-check function, so GitHub applies `success()` to it, and after a failed build step **the upload step is skipped**. The archs that *did* arrive whole would then not be uploaded either. D6 and D6a bound the step from inside and keep those uploads, and GitHub's 6 h remains the outer backstop. Rev 1 said that the upload step would instead "upload whatever `*.snap` files exist, unvalidated". That is false, because of the implicit `success()`, and rev 1's follow-up F2 built on it is dropped (§13).
 
-**D10. Launchpad cleanup is not added.** A stopped snapcraft skips `cleanup()`, so the recipe and the git repository of each attempt stay on Launchpad. Every failed attempt leaves them today too, and snapcraft deletes a same-named recipe when it starts. Deleting them needs credentials, which this design otherwise avoids. *Why:* it keeps the change credential-free; the leftovers are public copies of an already public source. Follow-up F3.
+**D10. Launchpad cleanup is not added in this wish, and the side effect is stated plainly.** *(rev 2, I4: rewritten.)*
+- **After this change, every attempt that reaches the download leaves its Launchpad snap recipe and its git repository behind,** because a stopped snapcraft skips `cleanup()`. That includes every successful two-arch build. Each build id is a hash of the tree, so it is new for every commit, and snapcraft's "delete a same-named recipe at start" never removes them.
+- Today the count is nearly the same, for a different reason. Attempt 1 of every two-arch build fails in the download (7 of 7, §2) and leaves its recipe and repository. Only a single-arch rebuild that succeeds cleans up after itself, and only its own. So today about one leftover per two-arch build; after the change, exactly one per attempt. Rebuilds become rare, so that is also about one per build.
+- What is left: a public git repository holding a copy of this already public source tree, and a recipe with its builds and their files under the CI's Launchpad account. No credential is in either.
+- Deleting them needs Launchpad credentials, which this design otherwise avoids entirely.
+- *Why it is not done here:* it keeps the fix credential-free and small. The leftovers are public copies of public source. **The controller puts this side effect in front of the maintainer with the approval request.** Cleanup is follow-up F3, priority **next**: it should land before the leftovers reach the hundreds.
 
 **D11. Tests in the house style, red first, with mutants** (§8). *Why:* it is the W-24 standard; `remote-build.mutate.sh` already guards 22 decisions.
 
@@ -143,7 +184,8 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 | All fetch tries fail for an arch | n/a | the existing rule: rebuild if Launchpad built it and the budget fits |
 | An arch `Stopped` on Launchpad | kept missing, tolerated | same |
 | URLs cannot be resolved | n/a | warning; snapcraft downloads as today, bounded by D6 |
-| Launchpad queue takes ~5 h (47921161300 #1) | the download overran the budget by 1 h; the job died mid-upload | the fetch gets only what is left of the budget; what does not arrive is missing; the step ends by about 18060 s; uploads and the gate run |
+| Launchpad queue takes ~5 h (47921161300 #1) | the download overran the budget by 1 h; the job died mid-upload | snapcraft's own deadline (4 h 20 min for two archs, D6a *(rev 2)*) ends the wait with exit 75 and nothing is fetched; the step ends by about 15750 s; the gate runs and goes red, which is a visible failure instead of a job killed mid-upload |
+| snapcraft ignores `TERM` *(rev 2)* | n/a | `KILL` after 10 s (D3a); nothing is moved into `./` before its group is gone |
 | Exit 75 (any) | W-24 rules | unchanged |
 
 ## 8. Tests (`remote-build.test.sh`, `remote-build.mutate.sh`)
@@ -151,7 +193,7 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 **Stubs** (no network, as now):
 - `snapcraft`: new modes print `Logging execution to '<file>'` and write that file with a `Using https url for public repository: ParseResult(scheme='https', netloc='user:SECRET-TOKEN@git.launchpad.net', path='/~owner/project/+git/snapcraft-frigate-<id>', ...)` line. Each mode also prints the push lines (or omits them), the state lines, and `Fetching build artifacts...`. It then blocks in a real wait (not the `sleep` stub) "downloading", writes a partial `frigate_*_<arch>.snap`, and records in `$work/stopped` that it got `SIGTERM`. Variants: no path anywhere; the path only on the console; snapcraft finishes its download before it can be stopped.
 - `curl`: it answers the API URLs from JSON fixtures (builds with `Successfully built` or `Failed to build`, and `getFileUrls`). For file URLs, per-arch modes: `ok`, `cut` (writes part, exit 18), `stall` (exit 28), `corrupt` (exit 0, bad content), `ok-after-<k>`. It ignores `Range` and `-C` (it writes the full body, as the librarian does). It records each call's arguments and start/end order in `$work/curl`, and advances the fake clock by `STUB_FETCH_COST`.
-- `timeout`: real, with a test-only grace (`TIMEOUT_GRACE`, default 60) so that a hang test ends in seconds.
+- `timeout`: real, with a test-only grace (`TIMEOUT_GRACE`, default 60) so that a hang test ends in seconds. *(rev 2)* `setsid` and `kill` are real too. Because `lint-test` runs this suite on the runner (ubuntu-26.04), **that job is where the runner's own `timeout` gets exercised**. That `timeout` may be the uutils one, and how it handles signals has not been checked (§12). D3a does not depend on it forwarding signals, but D6's deadline does depend on it signalling its child when it expires, and on `-k`.
 
 **Red first.** On the main script these fail: "two archs built: 1 snapcraft call, snaps=2, snapcraft stopped, both fetched by curl"; "a cut fetch is re-fetched, no rebuild"; "fetch uses `--speed-limit`/`--speed-time` and `--max-time` ≤ budget left"; "no output line contains `SECRET-TOKEN`"; "the fallback download ends by the budget".
 
@@ -168,22 +210,34 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 10. Secrets: `SECRET-TOKEN` appears in no output line and in no file the script writes.
 11. Parallel: the stub records overlapping starts: the second fetch starts before the first ends.
 12. Input guard: `FETCH_ATTEMPTS`, `FETCH_STALL_RATE` and `FETCH_STALL_SECS` with bad values warn and use the defaults.
+13. *(rev 2, I1)* A snapcraft stub that **ignores `TERM`** and keeps writing to its `./frigate_*_<arch>.snap` until it is killed. The run still ends with a valid file in place: `KILL` follows after `STOP_GRACE`, the `mv` happens only after the group is gone, and the file's content after the run is the fetched content, with no stub write after the `mv` (the stub logs every write with a sequence number, and the script's `mv` is recorded against it).
+14. *(rev 2, m2)* snapcraft **exits on its own** with one arch cut (today's error), after the URLs were resolved and before the stop: the script fetches the missing arch, with no rebuild and one snapcraft call.
+15. *(rev 2, m10)* The path only in the merge-proposal line (no `To https://...` line, no log-file line) is resolved. So is the path only in the `To` line.
+16. *(rev 2, m6)* Two `Successfully built` entries for one arch: the newer `datebuilt` is fetched.
+17. *(rev 2, m4)* A `getFileUrls` answer whose last segment is not a valid snap file name (for example `..%2Fx.snap` or `frigate_1_arm64.snap` for amd64) is refused; nothing is written outside the temp dir.
+18. *(rev 2, m5)* With 30 s of budget left, the API calls get `--max-time 30`; with 0 left, none is made.
+19. *(rev 2, I3)* With no `BUILD_BUDGET` set, two archs get `--launchpad-timeout=15600` and one arch gets 18000.
 
-**New mutants** (each must turn the suite red, as M1–M22 do): never stop snapcraft; stop it before the URLs are resolved (the fallback is lost); serial fetch; drop `--speed-limit`/`--speed-time`; `--max-time` the whole budget instead of what is left; unbounded fetch tries; skip `snap_ok` on a fetched file; download into the project dir; add `-C -`; fetch `Stopped`/failed builds too; print the matched push-URL line; drop the `timeout` wrapper; take the first `Succeeded` line instead of the last after a stop.
+**New mutants** (each must turn the suite red, as M1–M22 do): never stop snapcraft; stop it before the URLs are resolved (the fallback is lost); serial fetch; drop `--speed-limit`/`--speed-time`; `--max-time` the whole budget instead of what is left; unbounded fetch tries; skip `snap_ok` on a fetched file; download into the project dir; add `-C -`; fetch `Stopped`/failed builds too; print the matched push-URL line; drop the `timeout` wrapper; take the first `Succeeded` line instead of the last after a stop. *(rev 2)* Also: **no wait before `mv`** (I1); `TERM` only, no `KILL` escalation; signal `$!` instead of the group; skip the file-name check (m4); take the oldest of two successful builds (m6); API calls with a fixed 60 s instead of the budget left (m5); default budget 18000 s for two archs (I3).
+
+**Notes for the plan** *(rev 2)*:
+- *(m1)* Mutants M8, M12, M15 and M19 match the literal `snapcraft ... --launchpad-timeout="$left" 2>&1 | tee "$LOG" || rc="${PIPESTATUS[0]}"` (`remote-build.mutate.sh:27,32,35,39`). The restructured call (D3a, D6) changes that line, so those four would report `NOT APPLIED`, which `mutate.sh` counts as a failure. The plan re-expresses them against the new code with the same intent: drop `--launchpad-timeout`; append to `$LOG` instead of truncating it; leave stderr unread; lose the exit code. S2 counts them as re-expressed, not new.
+- *(m3)* The fake clock's `date` stub does a read-modify-write of `$work/clock`. With two `curl` stubs running at once, an update can be lost and the budget tests can flake. The plan serialises the clock with `flock` (or gives each arch its own clock offset that the stub sums).
+- The streaming mechanism is left to the plan: how the script reads snapcraft's lines live while keeping `$LOG` and the exit code (`coproc`, a FIFO or process substitution).
 
 ## 9. Acceptance steps (proposed; agent steps, none needs the maintainer's eyes)
 
 - **S1** Agent: `bash .github/scripts/remote-build.test.sh` fails on `origin/main`'s `remote-build.sh` in the new cases (§8 "Red first") and passes on the branch, every case green.
 - **S2** Agent: `bash .github/scripts/remote-build.mutate.sh` reports every mutant killed: M1–M22 and the new ones.
 - **S3** Agent: the PR's `lint-test` run is green (shellcheck on the changed scripts included).
-- **S4** Agent: the PR's `pr-build-snap` run, attempt 1: the log shows `Fetching build artifacts...`, then the script stopping snapcraft and fetching both archs itself (`fetch amd64 ... ok`, `fetch arm64 ... ok`), `valid snaps after attempt 1: 2/2`, no rebuild, and the step ends before `BUILD_BUDGET + 60 s`. If Launchpad itself fails or times out a build, that is recorded and not counted against the fix.
+- **S4** Agent: the PR's `pr-build-snap` run, attempt 1: the log shows `Fetching build artifacts...`, then the script stopping snapcraft and fetching both archs itself (`fetch amd64 ... ok`, `fetch arm64 ... ok`), `valid snaps after attempt 1: 2/2`, no rebuild, and the step ends before `BUILD_BUDGET + 150 s` *(rev 2; 15600 + 150 s for two archs, D6a)*. If Launchpad itself fails or times out a build, that is recorded and not counted against the fix. *(rev 2, m7)* The run uses snapcraft 9.3.0 from latest/stable; the version line is recorded.
 - **S5** Agent: both archs are uploaded to `latest/edge/PR<N>` (two `Revision ... created` lines), and the `snap-artifact` artifact holds both `.snap` files. The arm64 file's size and sha256 are recorded on the card, and `unsquashfs -l` passes on it.
-- **S6** Agent: the PR run's log contains no Launchpad token: `grep -c '@git.launchpad.net'` and `grep -c "netloc='"` over the build step's output are 0.
+- **S6** Agent: the PR run's log contains no Launchpad token: `grep -c '@git.launchpad.net'` and `grep -c "netloc='"` over the **whole job log, every step** *(rev 2, m9)* are 0. If the `Dump snapcraft log on build failure` step ran (snaps=0), its hits are recorded as F1's pre-existing leak, not as a failure of this fix, and the count is taken over the other steps.
 
 ## 10. Timing (6 h = 21600 s)
 
-- Typical, from these runs: Launchpad 39 to 76 min, then a parallel fetch at the slower of two librarian rates. From the logs that is 1 to 120 min for a 1 GB file; a re-fetch adds at most one more such time. Then 2 uploads of about 15 min each. That is about 1.5 to 4.5 h, inside 6 h, with no rebuild.
-- Worst case: the step ends by about 18060 s; uploads and the gate take about 36 min more; the job ends by about 5 h 38 min.
+- Typical, from these runs: Launchpad 39 to 76 min, then a parallel fetch at the slower of two librarian rates. From the logs that is 1 to 120 min for a 1 GB file; a re-fetch adds at most one more such time, inside the budget. Then 2 uploads of 13 to 18 min each, or up to 38 min (D6a). That is about 1.5 to 4.5 h, inside 6 h, with no rebuild.
+- Worst case *(rev 2, I3)*: about 90 s of setup, the step ending by 15600 + 150 s, two uploads at 40 min each and about 30 s after them: 20670 s ≈ **5 h 45 min**. With the slowest pair of uploads seen, 19859 s ≈ 5 h 31 min. Rev 1's worst case went over 6 h (D6a).
 - Today's two-arch run (47921161300 #2) would have been: 65 min of Launchpad, then about 2 h for both files in parallel (amd64, the larger, took 2 h at 0.16 MB/s in that run), then about 30 min of uploads, ≈ 3 h 40 min with both archs, against 3 h 20 min and arm64 missing.
 
 ## 11. Records to correct
@@ -198,10 +252,12 @@ This confirms the mechanism. It does not prove the librarian's exact drop rule, 
 - The librarian's exact rule for dropping a stalled connection: not visible from outside. The design does not depend on it, because it never leaves a connection unread.
 - That parallel fetches are faster than serial on the runner: inferred from per-connection rates (§3.4). S4's timings will show it. Serial would still be correct, only slower.
 - That the log-file path line is present in every 9.2.2 attempt: read in the source (`remotebuild.py:333`, an unconditional `emit.debug` that craft-cli always writes to the log file) and seen in one dumped log. Cases 6 and 7 cover its absence, and S4 shows it live.
+- *(rev 2)* How the runner's `timeout` (ubuntu-26.04, possibly the uutils one) handles `-s TERM -k 30` and signals its child: not verified. The lint-test run (S3) is the first place it runs (§8). D3a does not rely on it.
+- *(rev 2)* That 40 min per arch always covers an upload: 38 min is the slowest seen, in 7 uploads. A slower one would eat into D6a's 14 min margin first.
 
 ## 13. Follow-ups (not in this wish)
 
 - **F1** (pre-existing, security): the `Dump snapcraft log on build failure` step prints the whole snapcraft log, including the push URL's netloc with a Launchpad git access token, into the public job log and the PR comment. Run 43838113093 line 981 shows it. The token expires 300 s after creation, so a dump happens after it is dead, but the step should redact `netloc='...'` and `//...@` anyway.
-- **F2** (pre-existing): the upload condition `steps.build.outputs.snaps != '0'` is true when the build step wrote no output. Use `!= '' && != '0'`, or fail closed.
-- **F3**: stopped and failed attempts leave Launchpad recipes and repositories behind (D10); a periodic cleanup with credentials could remove them.
+- **F2** *(rev 2, I2: dropped)*. Rev 1 claimed that the upload step would upload unvalidated files when the build step writes no output. That is false: the step's implicit `success()` skips the upload when the build step fails, and `remote-build.sh` always exits 0 and writes `snaps=`. Nothing is left of it.
+- **F3** *(rev 2, I4: priority next)*: every attempt that reaches the download now leaves a Launchpad recipe and git repository (D10). Add a cleanup that deletes them with credentials, either as a step after the fetch or as a periodic job, before they accumulate into the hundreds.
 - **F4** (outward-facing, needs the maintainer's go): add the root cause (§3.1, §3.3) to canonical/craft-application#993.
