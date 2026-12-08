@@ -65,8 +65,8 @@ tree_id() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r 
 # state), $work/proj (the project dir: one tracked file and a .git dir, as a checkout has).
 setup() {
   local mode="$1" work bin
-  work="$(mktemp -d)"; bin="$work/bin"; mkdir -p "$bin" "$work/proj/.git"
-  echo 'name: frigate' > "$work/proj/snapcraft.yaml"
+  work="$(mktemp -d)"; bin="$work/bin"; mkdir -p "$bin" "$work/proj/.git" "$work/proj/snap" "$work/home"
+  echo 'name: frigate' > "$work/proj/snap/snapcraft.yaml"
   echo 'ref: refs/heads/main' > "$work/proj/.git/HEAD"
   echo 1000000 > "$work/clock"
   cat > "$bin/unsquashfs" <<'EOF'
@@ -78,8 +78,10 @@ exit 0
 EOF
   cat > "$bin/date" <<EOF
 #!/usr/bin/env bash
-# stub: \`date +%s\` reads the fake clock (then ticks it); anything else is the real date
+# stub: \`date +%s\` reads the fake clock (then ticks it) under a lock, because parallel fetch
+# stubs advance it too; anything else is the real date
 if [ "\${1:-}" = "+%s" ]; then
+  exec 9>"$work/clock.lock"; flock 9
   c="\$(cat "$work/clock")"; echo "\$c"; echo \$(( c + \${STUB_DATE_TICK:-0} )) > "$work/clock"
 else exec /bin/date "\$@"; fi
 EOF
@@ -91,6 +93,7 @@ EOF
   cat > "$bin/snapcraft" <<EOF
 #!/usr/bin/env bash
 n=0; [ -f "$work/n" ] && n="\$(cat "$work/n")"; n=\$((n+1)); echo "\$n" > "$work/n"
+clock_add() { ( flock 9; echo \$(( \$(cat "$work/clock") + \$1 )) > "$work/clock" ) 9>"$work/clock.lock"; }
 [ "\$n" -gt 10 ] && { echo "stub: runaway, call \$n" >&2; exit 1; }
 recover=0; bf=""; to=""
 for a in "\$@"; do
@@ -118,7 +121,7 @@ fi
 IFS=',' read -ra req <<< "\$bf"
 first="\${req[0]}"
 if [ -n "\$to" ] && [ "\$to" -gt 0 ] && [ "\$cost" -gt "\$to" ]; then
-  echo \$(( \$(cat "$work/clock") + to )) > "$work/clock"
+  clock_add \$to
   echo "Succeeded: \$first" >&2
   echo "Timed out waiting for build."
   echo "To resume, run 'snapcraft remote-build --recover'"
@@ -131,7 +134,7 @@ case "$mode" in
   cutthen75) [ "\$n" -eq 2 ] && early=1 ;;
 esac
 if [ "\$early" -eq 1 ]; then
-  echo \$(( \$(cat "$work/clock") + cost )) > "$work/clock"
+  clock_add \$cost
   echo "Pending: \$(echo "\$bf" | sed 's/,/, /g')" >&2
   rest="\$(IFS=,; echo "\${req[*]:1}" | sed 's/,/, /g')"
   if [ "$mode" = early75stopped ]; then
@@ -143,7 +146,7 @@ if [ "\$early" -eq 1 ]; then
   echo "To resume, run 'snapcraft remote-build --recover'"
   exit 75
 fi
-echo \$(( \$(cat "$work/clock") + cost )) > "$work/clock"
+clock_add \$cost
 if [ "$mode" = buildfail ]; then
   ok=(); for a in "\${req[@]}"; do [ "\$a" = amd64 ] || ok+=("\$a"); done
   echo "Stopped: amd64; Succeeded: \$(IFS=,; echo "\${ok[*]}" | sed 's/,/, /g')" >&2
@@ -169,7 +172,9 @@ EOF
 
 run() { # $1 = work, $2 = archs, then env assignments -> stdout+stderr of the script
   local work="$1" archs="$2"; shift 2
-  ( cd "$work/proj" && env PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
+  ( cd "$work/proj" && env PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" \
+      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" HOME="$work/home" \
+      "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
 }
 snaps_line() { printf '%s\n' "$1" | grep -oE 'snaps=[0-9]+' | tail -1; }
 calls()      { [ -f "$1/calls" ] && wc -l < "$1/calls" | tr -d ' ' || echo 0; }
@@ -338,8 +343,8 @@ rm -rf "$work"
 for bad in 0 -100 5h; do
   work="$(setup cut)"
   out="$(run "$work" amd64,arm64 BUILD_BUDGET="$bad")"
-  check "BUILD_BUDGET=$bad: warns"               "1"       "$(warned "$out" "BUILD_BUDGET='$bad' is not an integer >= 1; using 18000")"
-  check "BUILD_BUDGET=$bad: call 1 gets 18000"   "18000"   "$(field "$work" 1 5)"
+  check "BUILD_BUDGET=$bad: warns"               "1"       "$(warned "$out" "BUILD_BUDGET='$bad' is not an integer >= 1; using 15600")"
+  check "BUILD_BUDGET=$bad: call 1 gets 15600"   "15600"   "$(field "$work" 1 5)"
   check "BUILD_BUDGET=$bad: still completes"     "snaps=2" "$(snaps_line "$out")"
   rm -rf "$work"
 done
@@ -363,6 +368,31 @@ echo 2 > "$work/proj/.git/remote-build-attempt"
 run "$work" amd64 >/dev/null
 check "stale marker: attempt 1 id is the clean tree's" "$clean_id" "$(field "$work" 1 2)"
 rm -rf "$work"
+
+# --- D6a (case 19): with no BUILD_BUDGET, the default leaves 2400 s per arch for its upload
+#     and 1200 s for the rest of the job: 21600 - 1200 - 2400 x archs ---
+for spec in "amd64:18000" "amd64,arm64:15600" "amd64,arm64,armhf:13200"; do
+  work="$(setup cut)"
+  out="$(run "$work" "${spec%%:*}")"
+  check "D6a: ${spec%%:*} gets --launchpad-timeout=${spec##*:}" "${spec##*:}" "$(field "$work" 1 5)"
+  rm -rf "$work"
+done
+# --- Review Focus 2: 9 archs would make the formula negative; never a timeout below 1 ---
+work="$(setup cut)"
+out="$(run "$work" a1,a2,a3,a4,a5,a6,a7,a8,a9)"
+check "D6a: 9 archs: no call gets a timeout below 1" "yes" "$( [ "$(min_timeout "$work")" -ge 1 ] 2>/dev/null && echo yes || echo "no ($(min_timeout "$work"))" )"
+rm -rf "$work"
+
+# --- case 12: the new knobs are validated like the old ones ---
+for kv in FETCH_ATTEMPTS=x:3:1 FETCH_STALL_RATE=0:10240:1 FETCH_STALL_SECS=-1:300:1 \
+          STOP_GRACE=x:10:0 TIMEOUT_GRACE=1m:60:0 CLEANUP_TIMEOUT=0:60:1; do
+  IFS=: read -r assign def min <<< "$kv"
+  work="$(setup cut)"
+  out="$(run "$work" amd64,arm64 "$assign")"
+  check "${assign}: warns and uses ${def}" "1" "$(warned "$out" "${assign%%=*}='${assign#*=}' is not an integer >= ${min}; using ${def}")"
+  check "${assign}: still completes"       "snaps=2" "$(snaps_line "$out")"
+  rm -rf "$work"
+done
 
 # --- GITHUB_OUTPUT receives the count ---
 work="$(setup cut)"; gho="$work/gho"

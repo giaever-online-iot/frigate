@@ -8,6 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 M="$(mktemp -d)"; trap 'rm -rf "$M"' EXIT
 bad=0
 mutate() { # name, perl substitution applied to a copy of remote-build.sh
+  case "$1" in "${ONLY:-}"*) ;; *) return ;; esac   # ONLY=<prefix> runs only matching mutants
   cp "$HERE/remote-build.sh" "$M/rb.sh"
   perl -0pi -e "$2" "$M/rb.sh"
   if cmp -s "$HERE/remote-build.sh" "$M/rb.sh"; then echo "NOT APPLIED - $1"; bad=1; return; fi
@@ -27,8 +28,9 @@ mutate "M7 drop the budget guard"        's/if \[ \$\(\(used \+ RETRY_DELAY \+ t
 mutate "M8 drop --launchpad-timeout"     's/ \\\n\s*--launchpad-timeout="\$left"//'
 mutate "M9 keep a stale marker"          's/^rm -f "\$MARK"\n//m'
 mutate "M10 snapcraft output in ./"      's/mktemp "\$\{TMPDIR:-\/tmp\}\/remote-build-out/mktemp ".\/remote-build-out/'
-mutate "M11a drop the input validation"  's/^int_or_default BUILD_BUDGET 18000 1$/BUILD_BUDGET="\$\{BUILD_BUDGET:-18000\}"/m'
+mutate "M11a drop the input validation"  's/^int_or_default BUILD_BUDGET "\$DEFAULT_BUDGET" 1$/BUILD_BUDGET="\$\{BUILD_BUDGET:-\$DEFAULT_BUDGET\}"/m'
 mutate "M11b start with < 1 s left"      's/if \[ "\$left" -lt 1 \]; then/if false; then/'
+mutate "N20 default budget 18000 for two archs" 's/^DEFAULT_BUDGET=\$\(\(21600 - 1200 - 2400 \* want\)\)   # D6a$/DEFAULT_BUDGET=18000   # D6a/m'
 mutate "M12 tee -a (parse old attempts)" 's/\| tee "\$LOG"/| tee -a "\$LOG"/'
 mutate "M13 first state line, not last"  's/tail -n1 \| tr -d/head -n1 | tr -d/'
 mutate "M14 marker on attempt 1 too"     's/if \[ "\$attempt" -gt 1 \] && \[ -d \.git \]/if [ "\$attempt" -ge 1 ] \&\& [ -d .git ]/'

@@ -40,7 +40,14 @@
 #
 # Usage:  remote-build.sh <comma-separated-archs>        # e.g. amd64,arm64,armhf
 # Env:    MAX_ATTEMPTS (default 3), RETRY_DELAY seconds (default 15),
-#         BUILD_BUDGET seconds for all attempts (default 18000 = 5 h)
+#         BUILD_BUDGET seconds for all attempts (default 21600 - 1200 - 2400 x archs, D6a:
+#           15600 s for two archs; leaves each arch's upload and the rest of the job their time),
+#         FETCH_ATTEMPTS tries per artifact download (default 3),
+#         FETCH_STALL_RATE bytes/s below which a download counts as stalled (default 10240),
+#         FETCH_STALL_SECS seconds of stall before a download is cut (default 300),
+#         STOP_GRACE seconds a stopped child gets before KILL (default 10),
+#         TIMEOUT_GRACE seconds added to the budget left for the snapcraft timeout (default 60),
+#         CLEANUP_TIMEOUT seconds the Launchpad cleanup may take (default 60)
 #         (a value that is not an integer in range gets a ::warning:: and the default)
 #         GITHUB_OUTPUT (optional) — receives "snaps=<valid-count>"
 # Exit:   0 always (partial-tolerant).
@@ -59,12 +66,22 @@ int_or_default() {
     echo "::warning::$1='$v' is not an integer >= $3; using $2"
     printf -v "$1" '%s' "$2"
 }
-int_or_default MAX_ATTEMPTS 3 1
-int_or_default RETRY_DELAY 15 0
-int_or_default BUILD_BUDGET 18000 1
-
 IFS=',' read -ra WANT <<< "$ARCHS"
 want="${#WANT[@]}"
+# D6a: the default budget leaves room for the uploads after this step: GitHub's 21600 s job
+# limit, minus 1200 s (setup, this step's overshoot, cleanup, the steps after, margin), minus
+# 2400 s per arch uploaded (the slowest upload seen took 38 min). At least 1 s.
+DEFAULT_BUDGET=$((21600 - 1200 - 2400 * want))   # D6a
+[ "$DEFAULT_BUDGET" -ge 1 ] || DEFAULT_BUDGET=1
+int_or_default MAX_ATTEMPTS 3 1
+int_or_default RETRY_DELAY 15 0
+int_or_default BUILD_BUDGET "$DEFAULT_BUDGET" 1
+int_or_default FETCH_ATTEMPTS 3 1
+int_or_default FETCH_STALL_RATE 10240 1
+int_or_default FETCH_STALL_SECS 300 1
+int_or_default STOP_GRACE 10 0
+int_or_default TIMEOUT_GRACE 60 0
+int_or_default CLEANUP_TIMEOUT 60 1
 
 # 0 iff $1 is a complete, readable squashfs. `unsquashfs -l` reads the inode and
 # directory tables (near the END of the archive), so a truncated download fails
