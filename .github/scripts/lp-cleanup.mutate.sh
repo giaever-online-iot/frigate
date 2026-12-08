@@ -25,5 +25,10 @@ mutate "H4 drop the build-state check"    's/        if b\.buildstate not in FIN
 mutate "H5 repository before recipe"      's/for obj in \(recipe, repo\):   # H5/for obj in (repo, recipe):   # H5/'
 mutate "H8 print the exception text"      's/^    return f"error http \{st\}"[^\n]*   # H8$/    return f"error {exc}"   # H8/m'
 mutate "H12 project from project_link"    's/    if link_parts\(recipe\.self_link, "snap"\) != \(me, project, name\):   # H12/    if recipe.project_link.rsplit("\/", 1)[-1] != project:   # H12/'
+mutate "H6 sweep deletes without --delete" 's/if not delete or not \(recipes or repos\):   # H6/if not (recipes or repos):   # H6/'
+mutate "H7 sweep minimum age 0"            's/min_age = datetime\.timedelta\(hours=min_age_hours\)   # H7/min_age = datetime.timedelta(hours=0)   # H7/'
+mutate "H9 delete while paging"            's/for r in recipes:   # H9/for r in (x for x in list_recipes() if recipe_ok(x)):   # H9/'
+mutate "H10 no deduplication"              's/if e\.self_link in seen or not select\(e\):   # H10/if not select(e):   # H10/'
+mutate "H11 a single listing pass"         's/for _ in range\(MAX_PASSES\):   # H11/for _ in range(1):   # H11/'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

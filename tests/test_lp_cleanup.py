@@ -224,5 +224,142 @@ class Attempt(unittest.TestCase):
         self.assertFalse(any(ME in line for line in lines))
 
 
+N = {c: f"snapcraft-frigate-{c * 32}" for c in "abcdef0123456789"}
+
+
+def sweep_argv(delete=False, hours="24"):
+    return (["sweep", "--snap-name", "frigate", "--min-age-hours", hours, "--credentials", "/nonexistent/creds",
+             "--cache-dir", "/nonexistent/cache"] + (["--delete"] if delete else []))
+
+
+def candidates(lines):
+    return [l.split(" created")[0] for l in lines if l.startswith("candidate ")]
+
+
+class Sweep(unittest.TestCase):
+    def test_dry_run_lists_only_old_final_own_frigate_objects_and_deletes_nothing(self):
+        lp = FakeLP()
+        lp.recipe(N["a"]); lp.repo(N["a"])                                        # the one candidate pair
+        lp.recipe(N["b"], created=YOUNG); lp.repo(N["b"], created=YOUNG)          # younger than 24 h
+        lp.recipe(f"snapcraft-other-{HEX}"); lp.repo(f"snapcraft-other-{HEX}")    # another snap's
+        lp.recipe(N["c"], project="elsewhere")                                    # another project's
+        lp.recipe(N["d"], builds=["Currently building"]); lp.repo(N["d"])         # busy: it and its repository stay
+        lp.repo(N["e"], owner="someone", project="someone-craft-remote-build")    # someone else's
+        rc, lines = run_main(sweep_argv(), lp)
+        self.assertEqual(rc, 0)
+        self.assertEqual(lp.deletes(), [])
+        self.assertEqual(candidates(lines), [f"candidate recipe {N['a']}", f"candidate repository {N['a']}"])
+        self.assertIn("totals: 1 recipes, 1 repositories (dry run, nothing deleted)", lines)
+        self.assertFalse(any(ME in l or "someone" in l or API in l for l in lines))
+
+    def test_delete_recipes_first_then_repositories_and_go_on_after_a_failure(self):
+        lp = FakeLP()
+        lp.recipe(N["a"], fail=500); lp.repo(N["a"])
+        lp.recipe(N["b"]); lp.repo(N["b"])
+        lp.recipe(N["c"]); lp.repo(N["c"])
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertEqual(rc, 0)
+        self.assertEqual(lp.deletes()[:5], [("snap", N["a"]), ("snap", N["b"]), ("snap", N["c"]),
+                                            ("git", N["b"]), ("git", N["c"])])
+        self.assertNotIn(("git", N["a"]), lp.deletes())          # its recipe is still there
+        self.assertIn(f"::warning::recipe {N['a']}: error http 500", lines)
+        self.assertEqual(lp.deletes().count(("snap", N["a"])), 5)  # one try per round, at most 5 rounds
+
+    def test_an_entry_listed_twice_is_one_candidate(self):
+        lp = FakeLP()
+        for c in "abc":
+            lp.recipe(N[c]); lp.repo(N[c])
+        lp.repeat = {N["a"]}
+        rc, lines = run_main(sweep_argv(), lp)
+        self.assertEqual(candidates(lines).count(f"candidate recipe {N['a']}"), 1)
+        self.assertEqual(candidates(lines).count(f"candidate repository {N['a']}"), 1)
+
+    def test_an_entry_missing_from_the_first_pass_is_still_listed(self):
+        lp = FakeLP()
+        for c in "abc":
+            lp.recipe(N[c]); lp.repo(N[c])
+        lp.hidden_in_pass = {("snap", 1): {N["b"]}, ("git", 1): {N["b"]}}
+        rc, lines = run_main(sweep_argv(), lp)
+        self.assertIn(f"candidate recipe {N['b']}", candidates(lines))
+        self.assertIn(f"candidate repository {N['b']}", candidates(lines))
+
+    def test_no_delete_happens_while_a_listing_pass_is_paging(self):
+        lp = FakeLP()
+        for c in "abcde":
+            lp.recipe(N[c]); lp.repo(N[c])
+        run_main(sweep_argv(delete=True), lp)
+        for kind in ("snap", "git"):
+            for p in {c[2] for c in lp.calls if c[0] == "page" and c[1] == kind}:
+                idx = [i for i, c in enumerate(lp.calls) if c[:3] == ("page", kind, p)]
+                between = lp.calls[idx[0]:idx[-1] + 1]
+                self.assertFalse(any(c[0] == "delete" for c in between), (kind, p))
+        self.assertEqual(sorted(n for k, n in lp.deletes() if k == "snap"), sorted(N[c] for c in "abcde"))
+
+    def test_passes_stop_after_one_that_adds_nothing_and_never_exceed_five(self):
+        lp = FakeLP(); lp.recipe(N["a"])
+        lpc.collect(lambda: lp.snaps.findByOwner(owner=lp.me), lambda r: True)
+        self.assertEqual(lp.passes["snap"], 2)
+        lp2 = FakeLP(); names = [N[c] for c in "0123456789"]
+        for n in names:
+            lp2.recipe(n)
+        lp2.hidden_in_pass = {("snap", k): set(names[k:]) for k in range(1, 11)}   # pass k shows k entries
+        found = lpc.collect(lambda: lp2.snaps.findByOwner(owner=lp2.me), lambda r: True)
+        self.assertEqual((lp2.passes["snap"], len(found)), (5, 5))
+
+    def test_an_object_still_present_after_its_delete_is_deleted_again_at_most_five_rounds(self):
+        lp = FakeLP(); lp.recipe(N["a"], sticky=True); lp.repo(N["a"])
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertIn("still present: 1 recipes, 0 repositories", lines)
+        self.assertEqual(lp.deletes().count(("snap", N["a"])), 5)
+        self.assertEqual(lines[-1], "left after 5 rounds: 1 recipes, 0 repositories")   # plan rev 2
+
+    def test_a_delete_run_that_empties_everything_says_so(self):
+        lp = FakeLP(); lp.recipe(N["a"]); lp.repo(N["a"])
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertEqual(lp.deletes(), [("snap", N["a"]), ("git", N["a"])])
+        self.assertEqual(lines[-1], "final pass: nothing left to delete")
+
+    def test_min_age_below_one_hour_is_refused(self):
+        lp = FakeLP(); lp.recipe(N["a"], created=YOUNG)
+        rc, lines = run_main(sweep_argv(delete=True, hours="0"), lp)
+        self.assertEqual((rc, lp.deletes()), (2, []))
+
+    def test_me_that_fails_stops_the_sweep_with_one_fixed_line(self):
+        for exc, want in ((FakeHTTPError(503, "SECRET-BODY"), "error http 503"), (TimeoutError("SECRET-BODY"), "error TimeoutError")):
+            with self.subTest(want=want):
+                lp = FakeLP(); lp.recipe(N["a"]); lp.repo(N["a"])
+                type(lp).me = property(lambda self, e=exc: (_ for _ in ()).throw(e))
+                try:
+                    rc, lines = run_main(sweep_argv(delete=True), lp)
+                finally:
+                    del type(lp).me
+                self.assertEqual((rc, lines), (1, [f"::error::sweep stopped: {want}"]))
+                self.assertEqual(lp.deletes(), [])
+
+    def test_a_listing_that_fails_stops_the_sweep_with_a_fixed_line_and_deletes_nothing(self):
+        lp = FakeLP(); lp.recipe(N["a"]); lp.repo(N["a"])
+        def broken(owner):
+            raise FakeHTTPError(502, "SECRET-BODY")
+        lp.snaps.findByOwner = broken
+        rc, lines = run_main(sweep_argv(delete=True), lp)
+        self.assertEqual((rc, lines), (1, ["::error::sweep stopped: error http 502"]))
+        self.assertEqual(lp.deletes(), [])
+
+    def test_one_object_that_cannot_be_read_warns_and_the_sweep_goes_on(self):
+        lp = FakeLP(); lp.recipe(N["a"]); lp.repo(N["a"]); lp.recipe(N["b"]); lp.repo(N["b"])
+        bad = lp.recipes[0]
+        type(bad).builds = property(lambda self: (_ for _ in ()).throw(FakeHTTPError(500, "SECRET-BODY"))
+                                    if self.name == N["a"] else [SimpleNamespace(buildstate="Successfully built")])
+        try:
+            rc, lines = run_main(sweep_argv(delete=True), lp)
+        finally:
+            del type(bad).builds
+        self.assertEqual(rc, 0)
+        self.assertIn(f"::warning::recipe {N['a']}: error http 500", lines)
+        self.assertIn(("snap", N["b"]), lp.deletes())
+        self.assertNotIn(("snap", N["a"]), lp.deletes())
+        self.assertFalse(any("SECRET-BODY" in l for l in lines))
+
+
 if __name__ == "__main__":
     unittest.main()
