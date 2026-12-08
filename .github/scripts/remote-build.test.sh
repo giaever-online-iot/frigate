@@ -61,6 +61,7 @@ tree_id() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r 
 # mode=alwaysearly75: every call ends as early75's call 1 does.
 # mode=cutthen75:   call 1 as cut (the first requested arch cut, the others whole); call 2
 #                   ends as early75's call 1 does; later calls fetch everything whole.
+# mode=lp:         the W-29 stub, see bin/snapcraft-lp's header.
 # Layout: $work/bin (stubs), $work/calls + $work/n + $work/clock (+ stray, sleeps) (stub
 # state), $work/proj (the project dir: one tracked file and a .git dir, as a checkout has).
 setup() {
@@ -90,6 +91,82 @@ EOF
 # stub: record the delay, do not wait
 echo "\$*" >> "$work/sleeps"
 EOF
+  cat > "$bin/stub-lib.sh" <<'EOF'
+# sourced by the W-29 stubs; STUB_WORK is the test's work dir (run() exports it)
+W="$STUB_WORK"
+seq_next()  { ( flock 9; s=$(( $(cat "$W/seq" 2>/dev/null || echo 0) + 1 )); echo "$s" > "$W/seq"; echo "$s" ) 9>"$W/seq.lock"; }
+clock_add() { ( flock 9; echo $(( $(cat "$W/clock") + $1 )) > "$W/clock" ) 9>"$W/clock.lock"; }
+EOF
+  cat > "$bin/snapcraft-lp" <<'EOF'
+#!/usr/bin/env bash
+# snapcraft stub, mode lp (W-29). Args: n id build-for launchpad-timeout. As far as
+# remote-build.sh can see, it does what snapcraft 9.2.2 and 9.3.0 do:
+# - prints "Logging execution to '<file>'"; the file holds the push URL's debug line, whose netloc
+#   is a git token (SECRET-TOKEN), if STUB_PATH_IN has "log";
+# - prints git's "To https://git.launchpad.net/~owner/project/+git/<name>" ("to") and Launchpad's
+#   merge-proposal hint ("mp") on stderr. STUB_PATH_IN defaults to log,to,mp; "none" prints no path;
+# - writes this attempt's Launchpad builds for the curl stub to $W/lp/<name>.builds, as lines
+#   "arch|state|datebuilt|k". STUB_STOPPED_ARCH makes one arch fail to build; STUB_DUP_BUILD adds
+#   an older second successful build of that arch, listed last;
+# - prints the state lines, then "Fetching build artifacts...", then "downloads": every 0.1 s it
+#   re-opens (truncates) each built ./frigate_0.18.2_<arch>.snap, as snapcraft's "wb" open does,
+#   and logs "<seq>|write|<file>" in $W/writes. It does this for STUB_DL_SECS real seconds
+#   (default 8). On TERM it logs "TERM n=<n>" in $W/stopped and exits 143, unless
+#   STUB_IGNORE_TERM is set;
+# - if the download ran to its end ($W/selfend), it leaves whole files. STUB_CUT_FIRST=1 (the
+#   default) cuts the first built arch on call 1 only, "all" cuts it on every call, 0 never.
+#   A cut is today's ChunkedEncodingError and exit 1.
+# STUB_EXIT75: exits 75 after the push ("Timed out waiting for build."). STUB_FAIL_BEFORE_FETCH:
+# an error after the push, before Fetching, exit 1. STUB_NO_EOL: the last console line has no newline.
+. "$STUB_WORK/bin/stub-lib.sh"
+n="$1"; id="$2"; bf="$3"; to="$4"; cost="${STUB_COST:-60}"
+name="snapcraft-frigate-$id"; echo "$$" > "$W/sc.pid"
+mkdir -p "$W/sclog" "$W/lp"
+in=",${STUB_PATH_IN:-log,to,mp},"
+log="$W/sclog/$n.log"; : > "$log"
+case "$in" in *,log,*) printf "2026-12-08 10:00:00.000 Using https url for public repository: ParseResult(scheme='https', netloc='user:SECRET-TOKEN@git.launchpad.net', path='/~owner/project/+git/%s', params='', query='', fragment='')\n" "$name" >> "$log" ;; esac
+echo "Logging execution to '$log'"
+case "$in" in *,to,*) echo "To https://git.launchpad.net/~owner/project/+git/$name" >&2 ;; esac
+case "$in" in *,mp,*) echo "remote:       https://code.launchpad.net/~owner/project/+git/$name/+ref/main/+register-merge" >&2 ;; esac
+IFS=',' read -ra req <<< "$bf"
+if [ -n "${STUB_FAIL_BEFORE_FETCH:-}" ]; then echo "Craft error: the build request failed" >&2; exit 1; fi
+if [ -n "${STUB_EXIT75:-}" ]; then clock_add "$cost"; echo "Building: ${bf//,/, }" >&2; echo "Timed out waiting for build."; exit 75; fi
+if [ -n "$to" ] && [ "$to" -gt 0 ] && [ "$cost" -gt "$to" ]; then
+  clock_add "$to"; echo "Building: ${bf//,/, }" >&2; echo "Timed out waiting for build."; exit 75
+fi
+clock_add "$cost"
+: > "$W/lp/$name.builds"; ok=(); i=0
+for a in "${req[@]}"; do
+  k=$(( n * 10 + i )); i=$((i + 1))
+  if [ "$a" = "${STUB_STOPPED_ARCH:-}" ]; then echo "$a|Failed to build||$k" >> "$W/lp/$name.builds"; continue; fi
+  echo "$a|Successfully built|2026-12-08T1${n}:00:00+00:00|$k" >> "$W/lp/$name.builds"; ok+=("$a")
+done
+[ -n "${STUB_DUP_BUILD:-}" ] && echo "$STUB_DUP_BUILD|Successfully built|2026-12-08T0${n}:00:00+00:00|$(( n * 10 + 9 ))" >> "$W/lp/$name.builds"
+okl="$(IFS=,; echo "${ok[*]}")"
+if [ -n "${STUB_STOPPED_ARCH:-}" ]; then
+  echo "Stopped: $STUB_STOPPED_ARCH; Succeeded: ${okl//,/, }" >&2
+else
+  [ "${#req[@]}" -gt 1 ] && echo "Building: ${req[0]}; Succeeded: $(IFS=,; echo "${req[*]:1}" | sed 's/,/, /g')" >&2
+  echo "Succeeded: ${okl//,/, }" >&2
+fi
+trap 'echo "TERM n=$n" >> "$W/stopped"; [ -n "${STUB_IGNORE_TERM:-}" ] || exit 143' TERM
+echo "Fetching build artifacts..." >&2
+for ((t = 0; t < ${STUB_DL_SECS:-8} * 10; t++)); do
+  for a in "${ok[@]}"; do f="frigate_0.18.2_${a}.snap"; printf 'PARTIAL CORRUPT' > "$f"; echo "$(seq_next)|write|$f" >> "$W/writes"; done
+  /bin/sleep 0.1 & wait $!
+done
+echo "n=$n" >> "$W/selfend"
+for a in "${ok[@]}"; do printf 'OK' > "frigate_0.18.2_${a}.snap"; done
+cut="${STUB_CUT_FIRST:-1}"; rc=0
+if [ "${#ok[@]}" -gt 0 ] && { [ "$cut" = all ] || { [ "$cut" = 1 ] && [ "$n" -eq 1 ]; }; }; then
+  printf 'CORRUPT' > "frigate_0.18.2_${ok[0]}.snap"
+  echo "snapcraft internal error: ChunkedEncodingError(ProtocolError('Connection broken: IncompleteRead(102400 bytes read, 978464768 more expected)'))" >&2
+  rc=1
+fi
+[ -n "${STUB_NO_EOL:-}" ] && printf 'stub-last-line'
+exit "$rc"
+EOF
+  chmod +x "$bin/snapcraft-lp"
   cat > "$bin/snapcraft" <<EOF
 #!/usr/bin/env bash
 n=0; [ -f "$work/n" ] && n="\$(cat "$work/n")"; n=\$((n+1)); echo "\$n" > "$work/n"
@@ -115,6 +192,7 @@ if [ "\$recover" -eq 1 ]; then
   echo "Recovering build snapcraft-frigate-\$id"
   echo "Could not find repository at path ~owner/+git/snapcraft-frigate-\$id" >&2; exit 1
 fi
+if [ "$mode" = lp ]; then exec "$work/bin/snapcraft-lp" "\$n" "\$id" "\$bf" "\$to"; fi
 if [ "$mode" = authfail ] || { [ "$mode" = cutthenfail ] && [ "\$n" -gt 1 ]; }; then
   echo "Craft error: authorization failed" >&2; exit 1
 fi
@@ -177,6 +255,7 @@ run() { # $1 = work, $2 = archs, then env assignments -> stdout+stderr of the sc
       "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
 }
 snaps_line() { printf '%s\n' "$1" | grep -oE 'snaps=[0-9]+' | tail -1; }
+stopped_by() { sort -u "$1/stopped" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }   # work -> "TERM n=1" etc., once each
 calls()      { [ -f "$1/calls" ] && wc -l < "$1/calls" | tr -d ' ' || echo 0; }
 field()      { sed -n "${2}p" "$1/calls" | cut -d'|' -f"$3"; }   # work, call n, field
 on_disk()    { (cd "$1/proj" && ls -1 ./*.snap 2>/dev/null | sed 's|^\./||' | tr '\n' ' ' | sed 's/ $//'); }
@@ -398,6 +477,26 @@ done
 work="$(setup cut)"; gho="$work/gho"
 run "$work" amd64,arm64 GITHUB_OUTPUT="$gho" >/dev/null
 check "writes snaps= to GITHUB_OUTPUT"          "snaps=2" "$(grep -oE 'snaps=[0-9]+' "$gho" | tail -1)"
+rm -rf "$work"
+
+# --- D6 (case 9b): a download that never ends is ended by timeout at the budget + grace,
+#     inside snapcraft's process group (the stub's sleep children go with it) ---
+work="$(setup lp)"
+t0=$SECONDS
+out="$(run "$work" amd64 BUILD_BUDGET=3 STUB_COST=2 TIMEOUT_GRACE=1 STUB_PATH_IN=none STUB_DL_SECS=30)"
+took=$((SECONDS - t0))
+check "9b: snapcraft got TERM from timeout"        "TERM n=1" "$(stopped_by "$work")"
+check "9b: its download did not run to its end"    "absent"   "$( [ -e "$work/selfend" ] && echo present || echo absent )"
+check "9b: the step ended by budget + grace + 10 s" "yes"     "$( [ "$took" -le 14 ] && echo yes || echo "no (${took}s)" )"
+check "9b: nothing valid, tolerated"               "snaps=0"  "$(snaps_line "$out")"
+check "9b: no rebuild (the budget is used)"        "1"        "$(calls "$work")"
+check "9b: no temp files left behind"              "0"        "$(find "$work" -maxdepth 1 -name 'remote-build-*' | wc -l | tr -d ' ')"
+rm -rf "$work"
+
+# --- Review Focus 4: a last console line without a newline is read and logged as a line ---
+work="$(setup lp)"
+out="$(run "$work" amd64 STUB_DL_SECS=0 STUB_CUT_FIRST=0 STUB_NO_EOL=1 STUB_PATH_IN=none)"
+check "no-EOL: the last line is kept as its own line" "1" "$(printf '%s\n' "$out" | grep -cx 'stub-last-line')"
 rm -rf "$work"
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."

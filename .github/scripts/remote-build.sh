@@ -138,13 +138,21 @@ MARK=.git/remote-build-attempt
 # so a file here would be pushed to the public Launchpad repository and change the
 # build id. `tee` (no -a) truncates it, so each attempt is parsed on its own.
 LOG="$(mktemp "${TMPDIR:-/tmp}/remote-build-out.XXXXXX")"
+# Everything else the script writes lives here, never in ./ (W-24 D5a): the FIFO, fetches (D5),
+# API answers (D4), the helper's stderr and cache (D16).
+TMPD="$(mktemp -d "${TMPDIR:-/tmp}/remote-build-tmp.XXXXXX")"   # N8
 rm -f "$MARK"
-trap 'rm -f "$MARK" "$LOG"' EXIT
+trap 'rm -f "$MARK" "$LOG"; rm -rf "${TMPD:?}"' EXIT
+FIFO="$TMPD/out"; mkfifo "$FIFO" "$TMPD/nap"
+exec {NAP_FD}<>"$TMPD/nap"   # a FIFO no one writes: read -t on it is a sleep without `sleep`
+nap() { read -r -t "$1" -u "$NAP_FD" _ || :; }
+budget_left() { echo $((BUILD_BUDGET - ($(date +%s) - start))); }
 [ -d .git ] || echo "::warning::.git is not a directory; a rebuild would reuse attempt 1's build id"
 
 start="$(date +%s)"
 build_for="$ARCHS"
 attempt=1
+# shellcheck disable=SC2034  # fetching, path: read by on_fetching (Task 3)
 while :; do
     left=$((BUILD_BUDGET - ($(date +%s) - start)))
     if [ "$left" -lt 1 ]; then
@@ -158,9 +166,21 @@ while :; do
     # below.
     if [ "$attempt" -gt 1 ] && [ -d .git ]; then echo "$attempt" > "$MARK"; fi
     t0="$(date +%s)"
-    rc=0
-    snapcraft remote-build -v --launchpad-accept-public-upload --build-for="$build_for" \
-        --launchpad-timeout="$left" 2>&1 | tee "$LOG" || rc="${PIPESTATUS[0]}"
+    : > "$LOG"   # M12: each attempt is parsed on its own
+    fetching=0; stopped=0; path=""
+    # D6, D3a: snapcraft and its timeout in a process group of their own. setsid, run in a child
+    # that leads no group, makes that child the group's leader, so $! is the group's id. The
+    # timeout ends even snapcraft's own (fallback) download by left + TIMEOUT_GRACE, KILL 30 s on.
+    setsid timeout -s TERM -k 30 "$((left + TIMEOUT_GRACE))" \
+        snapcraft remote-build -v --launchpad-accept-public-upload --build-for="$build_for" \
+        --launchpad-timeout="$left" >"$FIFO" 2>&1 &
+    sc_pid=$!
+    # Read in this shell, not in a pipeline: on_fetching's variables must outlive the loop.
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line"
+        printf '%s\n' "$line" >> "$LOG"
+    done < "$FIFO"
+    wait "$sc_pid"; rc=$?
     t1="$(date +%s)"
     echo "::endgroup::"
     took=$((t1 - t0)); used=$((t1 - start))
