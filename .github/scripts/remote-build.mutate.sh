@@ -47,5 +47,14 @@ mutate "N10 fetch failed builds too"       's/ and \.buildstate == "Successfully
 mutate "N11 print the matched push-URL line" "s/grep -F 'Using https url for public repository:' \"\\\$f\" \\|/grep -F 'Using https url for public repository:' \"\\\$f\" | tee \\/dev\\/stderr |/"
 mutate "N18 the oldest of two builds"      's/\| sort_by\(\.datebuilt \/\/ ""\) \| last \|/| sort_by(.datebuilt \/\/ "") | first |/'
 mutate "N19 API calls with a fixed 60 s"   's/--max-time "\$\(\( left < 60 \? left : 60 \)\)"/--max-time 60/'
+mutate "N1 never stop snapcraft"          's/    if ! stop_group "\$sc_pid"; then return 0; fi   # N1[^\n]*/    :   # N1/'
+mutate "N2 stop before the URLs are resolved" 's/(on_fetching\(\) \{\n)/$1    stop_group "\$sc_pid"\n/'
+mutate "N3 serial fetch"                  's/(fetch_arch "\$a" "\$\(cat "\$TMPD\/url\.\$a"\)" "\$TMPD\/fetch\.\$a") &   # N3/$1   # N3/'
+mutate "N4 no stall limit"                's/ --speed-limit "\$FETCH_STALL_RATE" --speed-time "\$FETCH_STALL_SECS"//'
+mutate "N8 download into the project dir" 's/TMPD="\$\(mktemp -d "\$\{TMPDIR:-\/tmp\}\/remote-build-tmp\.XXXXXX"\)"   # N8/TMPD="\$(mktemp -d ".\/remote-build-tmp.XXXXXX")"   # N8/'
+mutate "N9 resume with -C -"              's/-o "\$dest" "\$url"/-C - -o "\$dest" "\$url"/'
+mutate "N14 fetch and mv before the stop" 's/    if ! stop_group "\$sc_pid"; then return 0; fi   # N1[^\n]*\n    prune_corrupt   # D3a[^\n]*\n    fetch_missing\n/    fetch_missing\n    stop_group "\$sc_pid"\n/'
+mutate "N15 TERM only, no KILL"           's/\n    kill -KILL -- "\$target" 2>\/dev\/null   # N15[^\n]*//'
+mutate "N16 signal the PID, not the group" 's/local target="-\$1" i   # N16/local target="\$1" i   # N16/'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

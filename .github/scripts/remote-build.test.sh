@@ -326,7 +326,16 @@ case "$kind" in
     exit "$rc" ;;
 esac
 EOF
-  chmod +x "$bin/curl"
+  cat > "$bin/mv" <<'EOF'
+#!/usr/bin/env bash
+# mv stub (W-29): moves, then logs "<seq>|mv|<target's base name>" in $W/writes, so a test can see
+# whether snapcraft's stub wrote to a file after the script moved it into place.
+. "$STUB_WORK/bin/stub-lib.sh"
+/bin/mv "$@" || exit
+for last; do :; done
+echo "$(seq_next)|mv|$(basename "$last")" >> "$W/writes"
+EOF
+  chmod +x "$bin/curl" "$bin/mv"
   chmod +x "$bin/unsquashfs" "$bin/date" "$bin/sleep" "$bin/snapcraft"
   echo "$work"
 }
@@ -350,6 +359,12 @@ on_disk()    { (cd "$1/proj" && ls -1 ./*.snap 2>/dev/null | sed 's|^\./||' | tr
 corrupt()    { grep -l CORRUPT "$1"/proj/*.snap 2>/dev/null | wc -l | tr -d ' '; }
 strays()     { [ -f "$1/stray" ] && wc -l < "$1/stray" | tr -d ' ' || echo 0; }
 warned()     { printf '%s\n' "$1" | grep -c -- "^::warning::$2"; }       # output, warning prefix
+written_after_mv() { # work -> number of stub writes to a file after the script's mv of that file
+  [ -f "$1/writes" ] || { echo 0; return; }
+  awk -F'|' '$2 == "mv" {mv[$3] = $1 + 0} $2 == "write" {s[NR] = $1 + 0; f[NR] = $3}
+             END {n = 0; for (i in s) if ((f[i] in mv) && s[i] > mv[f[i]]) n++; print n}' "$1/writes"
+}
+content() { cat "$1/proj/frigate_0.18.2_$2.snap" 2>/dev/null; }   # work, arch
 min_timeout() { cut -d'|' -f5 "$1/calls" | sort -n | head -1; }
 
 # --- PR 10's case: amd64 download cut, arm64 whole -> one NEW build of amd64 only ---
@@ -607,7 +622,8 @@ done
 work="$(setup lp)"
 out="$(run "$work" amd64,arm64 STUB_PATH_IN=none STUB_DL_SECS=0)"
 check "no path: warns on each of the 2 attempts, snapcraft fetches" "2" "$(warned "$out" "could not resolve the artifact URLs (no build path in snapcraft's output); snapcraft fetches them")"
-check "no path: no API call"              "0" "$(curl_n "$work" builds)"
+check "no path: snapcraft not stopped" "absent" "$( [ -e "$work/stopped" ] && echo present || echo absent )"
+check "no path: no API call"             "0" "$(curl_n "$work" builds)"
 check "no path: today's result"           "snaps=2 2" "$(snaps_line "$out") $(calls "$work")"
 rm -rf "$work"
 
@@ -653,6 +669,62 @@ work="$(setup lp)"
 out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=1000 STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
 check "0 s left: no API call"  "0" "$(curl_n "$work" builds)"
 check "0 s left: says why"     "1" "$(warned "$out" "could not resolve the artifact URLs (the budget is used up); snapcraft fetches them")"
+rm -rf "$work"
+
+# --- D2/D3/D3a/D5 (case 1): both built; snapcraft is stopped at Fetching; both archs fetched by
+#     curl into the temp dir with the stall limit and the budget left, then moved into place ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64)"
+check "case 1: 1 snapcraft call"                    "1"        "$(calls "$work")"
+check "case 1: snapcraft stopped by TERM"           "TERM n=1" "$(stopped_by "$work")"
+check "case 1: its download did not end by itself"  "absent"   "$( [ -e "$work/selfend" ] && echo present || echo absent )"
+check "case 1: amd64 fetched"  "1" "$(printf '%s\n' "$out" | grep -c '^fetch amd64 try 1/3: ok in [0-9]*s ([0-9]* bytes)$')"
+check "case 1: arm64 fetched"  "1" "$(printf '%s\n' "$out" | grep -c '^fetch arm64 try 1/3: ok in [0-9]*s ([0-9]* bytes)$')"
+check "case 1: the files are the fetched ones"      "FETCHED amd64|FETCHED arm64" "$(content "$work" amd64)|$(content "$work" arm64)"
+check "case 1: no stub write after the mv"          "0"        "$(written_after_mv "$work")"
+check "case 1: 2 valid snaps, no rebuild"           "snaps=2 0" "$(snaps_line "$out") $(printf '%s\n' "$out" | grep -c 'not rebuilding\|new remote build')"
+check "case 1: stall limit 10240 B/s for 300 s"     "10240 300 10240 300" "$(curl_f "$work" fetch 1 5) $(curl_f "$work" fetch 1 6) $(curl_f "$work" fetch 2 5) $(curl_f "$work" fetch 2 6)"
+check "case 1: --max-time is the budget left"       "15540 15540" "$(curl_f "$work" fetch 1 4) $(curl_f "$work" fetch 2 4)"
+check "case 1: no resume (-C)"                      "0 0"      "$(curl_f "$work" fetch 1 7) $(curl_f "$work" fetch 2 7)"
+check "case 1: fetched into the script's temp dir"  "2" "$(grep '^[0-9]*|fetch|' "$work/curl.log" | cut -d'|' -f8 | grep -cE "^$work/remote-build-tmp\.[^/]+/fetch\.(amd64|arm64)$")"
+check "case 1: no stray file at any call"           "0"        "$(strays "$work")"
+check "case 1: no temp files left behind"           "0"        "$(find "$work" -maxdepth 1 -name 'remote-build-*' | wc -l | tr -d ' ')"
+check "case 1: no output line has the token"        "0"        "$(no_token "$out")"
+rm -rf "$work"
+
+# --- case 8: snapcraft fetched everything before the stop: nothing signalled, nothing re-fetched ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_DL_SECS=0 STUB_CUT_FIRST=0 STUB_API_DELAY=0.5)"
+check "case 8: snapcraft not signalled" "absent"    "$( [ -e "$work/stopped" ] && echo present || echo absent )"
+check "case 8: nothing fetched"         "0"         "$(grep -c '|start|' "$work/curl.log")"
+check "case 8: 2 valid snaps, 1 call"   "snaps=2 1" "$(snaps_line "$out") $(calls "$work")"
+rm -rf "$work"
+
+# --- case 14: snapcraft exits by itself with amd64 cut, after the URLs were resolved: the script
+#     fetches only amd64, with no rebuild ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_DL_SECS=0 STUB_CUT_FIRST=1 STUB_API_DELAY=0.5)"
+check "case 14: only amd64 fetched"      "1 0"       "$(grep -c '|start|amd64$' "$work/curl.log") $(grep -c '|start|arm64$' "$work/curl.log")"
+check "case 14: amd64 is the fetched one" "FETCHED amd64" "$(content "$work" amd64)"
+check "case 14: 2 valid snaps, 1 call"   "snaps=2 1" "$(snaps_line "$out") $(calls "$work")"
+rm -rf "$work"
+
+# --- D5 (case 11): the fetches run in parallel ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FETCH_REAL=1)"
+check "case 11: the second fetch starts before the first ends" "start start" \
+  "$(grep -E '^[0-9]+\|(start|end)\|' "$work/curl.log" | sort -t'|' -k1,1n | head -2 | cut -d'|' -f2 | tr '\n' ' ' | sed 's/ $//')"
+rm -rf "$work"
+
+# --- D3a (case 13): a snapcraft that ignores TERM is KILLed after STOP_GRACE, and nothing is
+#     moved into ./ before its whole group is gone ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_IGNORE_TERM=1 STOP_GRACE=1)"
+check "case 13: it got TERM (and ignored it)"   "TERM n=1" "$(stopped_by "$work")"
+check "case 13: KILLed, not run to its end"     "absent"   "$( [ -e "$work/selfend" ] && echo present || echo absent )"
+check "case 13: the files are the fetched ones" "FETCHED amd64|FETCHED arm64" "$(content "$work" amd64)|$(content "$work" arm64)"
+check "case 13: no stub write after the mv"     "0"        "$(written_after_mv "$work")"
+check "case 13: 2 valid snaps"                  "snaps=2"  "$(snaps_line "$out")"
 rm -rf "$work"
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."

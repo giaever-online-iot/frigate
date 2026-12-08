@@ -175,11 +175,11 @@ resolve_urls() {
     local a self n=0 req
     IFS=',' read -ra req <<< "$build_for"
     rm -f "$TMPD"/url.*
-    api_get "${LP_API}/${1/+git/+snap}/builds" "$TMPD/builds.json" || return 1
+    api_get "${LP_API}/${1/\/+git\//\/+snap\/}/builds" "$TMPD/builds.json" || return 1
     jq -e '.entries | type == "array"' "$TMPD/builds.json" >/dev/null 2>&1 \
         || { resolve_why="the Launchpad API's answer was not the expected JSON"; return 1; }
     for a in "${req[@]}"; do
-        self="$(jq -r --arg a "$a" '[.entries[] | select(.arch_tag == $a and .buildstate == "Successfully built")] | sort_by(.datebuilt // "") | last | .self_link // empty' "$TMPD/builds.json")"   # N10 N18
+        self="$(jq -r --arg a "$a" '[.entries[] | select(.arch_tag == $a and .buildstate == "Successfully built")] | sort_by(.datebuilt // "") | last | .self_link // empty' "$TMPD/builds.json" 2>/dev/null)"   # N10 N18
         [ -n "$self" ] || continue
         api_get "${self}?ws.op=getFileUrls" "$TMPD/files.json" || return 1
         jq -r 'if type == "array" then [.[] | strings | select(endswith(".snap"))] | first // empty else empty end' \
@@ -190,6 +190,67 @@ resolve_urls() {
 }
 
 resolved_archs() { local a out=() req; IFS=',' read -ra req <<< "$build_for"; for a in "${req[@]}"; do [ -s "$TMPD/url.$a" ] && out+=("$a"); done; echo "${out[*]}"; }
+
+# D3a: stop snapcraft's process group by its id (from setsid), never anything matched by name: TERM;
+# up to STOP_GRACE s for the group to empty; KILL; then wait until no process of it is left (at
+# most 30 s). 0 iff the group is gone. Only then may a fetched file be moved into ./, because
+# snapcraft opens every ./<name>_<arch>.snap with "wb" and would truncate it.
+stop_group() {
+    local target="-$1" i   # N16 the group, not one PID
+    kill -TERM -- "$target" 2>/dev/null || return 0
+    for ((i = 0; i < STOP_GRACE * 10; i++)); do
+        kill -0 -- "$target" 2>/dev/null || return 0
+        nap 0.1
+    done
+    kill -KILL -- "$target" 2>/dev/null   # N15 KILL after the grace
+    for ((i = 0; i < 300; i++)); do
+        kill -0 -- "$target" 2>/dev/null || return 0
+        nap 0.1
+    done
+    echo "::warning::snapcraft's process group outlived KILL by 30 s; nothing fetched is moved into place"
+    return 1
+}
+
+# D5: fetch arch $1 from URL $2 into $3 (in the temp dir). Task 5 adds the tries and validation.
+fetch_arch() {
+    local a="$1" url="$2" dest="$3" k=1 c t0 left
+    left="$(budget_left)"
+    t0="$(date +%s)"
+    curl --fail --location --silent --show-error --speed-limit "$FETCH_STALL_RATE" --speed-time "$FETCH_STALL_SECS" \
+        --max-time "$left" -o "$dest" "$url" 2>>"$TMPD/curl.err"   # N4 N5 N9
+    c=$?
+    if [ "$c" -eq 0 ]; then
+        echo "fetch ${a} try ${k}/${FETCH_ATTEMPTS}: ok in $(( $(date +%s) - t0 ))s ($(wc -c < "$dest" | tr -d ' ') bytes)"
+        return 0
+    fi
+    echo "fetch ${a} try ${k}/${FETCH_ATTEMPTS}: failed: curl exit ${c}"
+    rm -f "$dest"
+    return 1
+}
+
+# D5: one curl per arch still missing after the stop (and the prune), all at once; then each
+# fetched file goes into ./. snapcraft's group is gone by now (D3a).
+fetch_missing() {
+    local a pids=() req
+    IFS=',' read -ra req <<< "$build_for"
+    for a in "${req[@]}"; do
+        have_arch "$a" && continue
+        [ -s "$TMPD/url.$a" ] || continue
+        fetch_arch "$a" "$(cat "$TMPD/url.$a")" "$TMPD/fetch.$a" &   # N3 parallel
+        pids+=("$!")
+    done
+    [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+    for a in "${req[@]}"; do
+        if [ -s "$TMPD/fetch.$a" ]; then place "$a" "$(cat "$TMPD/url.$a")"; fi
+    done
+}
+
+# Move the fetched file for arch $1 (URL $2) into ./ under the URL's file name. Task 5 checks the name.
+place() {
+    local name="${2##*/}"
+    rm -f "./$name"
+    mv "$TMPD/fetch.$1" "./$name"
+}
 
 # D2/D3: at "Fetching build artifacts..." find the artifact URLs. Only with URLs in hand is
 # snapcraft stopped and the fetch done here (Task 4). Otherwise snapcraft downloads as before,
@@ -207,6 +268,10 @@ on_fetching() {
         return 0
     fi
     echo "artifact URLs resolved for: $(resolved_archs)"
+    stopped=1
+    if ! stop_group "$sc_pid"; then return 0; fi   # N1: the group must be gone before any mv (D3a)
+    prune_corrupt   # D3a: drop what the stopped snapcraft left half-written
+    fetch_missing
 }
 
 MARK=.git/remote-build-attempt
