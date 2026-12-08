@@ -450,22 +450,74 @@ class TestRtspPolicy(unittest.TestCase):
             self.assertEqual(rc, 0, cfg)            # a good value, or an unreferenced bad one, is left alone
             self.assertNotIn("ERROR", err, cfg)
 
-    def test_r39_reference_formed_across_key_and_value(self):   # R39's shape: go2rtc matches the written TEXT, not the tree
-        cfg = 'go2rtc:\n  env:\n    CAM_PW: %s\n  streams:\n    "cam${CAM_PW": "rtsp://192.0.2.1/s}"\n'
-        rc, d, t, err, src, *_ = run_rtsp(cfg % "'p\"w'", "open")      # the key's ${ closes in the value
-        self.assertEqual((rc, t, src), (1, None, None))
-        self.assertIn(self.R41_ERR, err.splitlines())   # since R41 the key is quoted, so the name go2rtc forms is not CAM_PW
-        self.assertNotIn('p"w', err)
+    R43_ERR = "go2rtc-config-gen: ERROR a ${...} reference in a mapping key; refusing"
 
-    def test_r40_reference_in_a_key(self):                  # R40
-        ERR = "go2rtc-config-gen: ERROR go2rtc env CAM_PW referenced as ${CAM_PW} is not one line of A-Z a-z 0-9 - _; refusing"
+    def test_r39_reference_formed_across_key_and_value(self):   # R39's shape; since R43 the key itself is refused
+        cfg = 'go2rtc:\n  env:\n    CAM_PW: %s\n  streams:\n    "cam${CAM_PW": "rtsp://192.0.2.1/s}"\n'
+        for value in ("'p\"w'", "goodPw1"):
+            rc, d, t, err, src, *_ = run_rtsp(cfg % value, "open")     # the key's ${ closes in the value
+            self.assertEqual((rc, t, src), (1, None, None), value)
+            self.assertIn(self.R43_ERR, err.splitlines(), value)
+            self.assertNotIn('p"w', err)
+
+    def test_r40_reference_in_a_key(self):                  # R40's shape; since R43 refused whatever the value
         cfg = 'go2rtc:\n  env:\n    CAM_PW: %s\n  streams:\n    "${CAM_PW}": "rtsp://192.0.2.1/s"\n'
-        rc, d, t, err, src, *_ = run_rtsp(cfg % "'p\"w'", "open")
+        for value in ("'p\"w'", "good-Pw_1"):
+            rc, d, t, err, src, *_ = run_rtsp(cfg % value, "open")
+            self.assertEqual((rc, t, src), (1, None, None), value)
+            self.assertIn(self.R43_ERR, err.splitlines(), value)
+            self.assertNotIn('p"w', err)
+
+    def test_r43_reference_in_a_mapping_key_refused(self):  # R43 (I-A, M-1, M-3)
+        long = "a" * 1100
+        for name, body in (
+                ("becomes the forced api section", '  env:\n    X: api\n  "${X}": {}\n'),
+                ("becomes the rtsp section", '  env:\n    X: rtsp\n  "${X}": {}\n'),
+                ("no env value at all", '  "${X}": {}\n'),
+                ("equals a sibling stream", '  env:\n    A: cam1\n  streams:\n    cam1: x\n    "${A}": y\n'),
+                ("a 1100-character value", '  env:\n    X: %s\n  streams:\n    "${X}": y\n' % long),
+                ("with a default", '  streams:\n    "cam${NOPE:*a}": y\n'),
+                ("an unclosed ${", '  streams:\n    "cam${": y\n'),
+                ("nested in a list", '  streams:\n    cam1: [{"${X}": y}]\n'),
+                ("a set member", '  foo: !!set {"${D} b"}\n'),
+                ("a set in a list", '  foo: [!!set {"x${D}"}]\n'),
+                ("an env key", '  env:\n    "${X}": abc\n')):
+            for mode in ("auth", "loopback", "open"):
+                rc, d, t, err, src, scope, _ = run_rtsp("go2rtc:\n" + body, mode)
+                self.assertEqual((rc, t, src, scope), (1, None, None, None), (name, mode))
+                self.assertIn(self.R43_ERR, err.splitlines(), (name, mode))
+                for secret in ("aaaa", "cam1", "abc"):
+                    self.assertNotIn(secret, err, (name, mode))
+        rc, d, t, err, *_ = run_rtsp('go2rtc:\n  foo: !!set {"a$b", "c{d}"}\n  streams:\n    "a$b}": "$ {x}"\n', "auth")
+        self.assertEqual(rc, 0, err)                         # no "${": left alone
+
+    def test_r44_non_string_env_key_refused(self):          # R44 (I-B): go2rtc reads env keys as strings
+        for key, shown in (("123", "123"), ("true", "True"), ("1.5", "1.5"), ("~", "None")):
+            for ref in ("${%s}" % key, "plain"):             # referenced or not
+                cfg = "go2rtc:\n  env:\n    %s: 'p\"w'\n  streams:\n    cam1: \"rtsp://u:%s@192.0.2.1/s\"\n" % (key, ref)
+                rc, d, t, err, src, scope, _ = run_rtsp(cfg, "auth")
+                self.assertEqual((rc, t, src, scope), (1, None, None, None), cfg)
+                self.assertIn("go2rtc-config-gen: ERROR go2rtc env key %s is not a string; refusing" % shown, err.splitlines(), cfg)
+                self.assertNotIn('p"w', err, cfg)
+        rc, d, t, err, *_ = run_rtsp("go2rtc:\n  env:\n    '123': good1\n  streams:\n    cam1: \"rtsp://u:${123}@192.0.2.1/s\"\n", "auth")
+        self.assertEqual(rc, 0, err)                         # a quoted (str) key is fine
+        rc, d, t, err, *_ = run_rtsp("go2rtc:\n  env:\n    '123': 'p\"w'\n  streams:\n    cam1: \"rtsp://u:${123}@192.0.2.1/s\"\n", "auth")
+        self.assertEqual(rc, 1)
+        self.assertIn("go2rtc-config-gen: ERROR go2rtc env 123 referenced as ${123} is not one line of A-Z a-z 0-9 - _; refusing", err.splitlines())
+
+    def test_r45_name_escaped_by_the_dump(self):            # R45 (M-2): R39's rule, the TEXT go2rtc reads and not the tree
+        # the env key is a, two backslashes, b; the stream value's reference name is a, one backslash, b, which the dump
+        # writes as ${a\\b} inside double quotes: go2rtc reads the name with two backslashes and finds the env value
+        cfg = "go2rtc:\n  env:\n    'a\\\\b': %s\n  streams:\n    cam1: \"rtsp://u:${a\\\\b}@192.0.2.1/s\"\n"
+        rc, d, t, err, src, *_ = run_rtsp(cfg % "'p\"w'", "auth")
         self.assertEqual((rc, t, src), (1, None, None))
-        self.assertIn(ERR, err.splitlines())
+        self.assertIn("go2rtc-config-gen: ERROR go2rtc env a\\\\b referenced as ${a\\\\b} is not one line of A-Z a-z 0-9 - _; refusing",
+                      err.splitlines())
         self.assertNotIn('p"w', err)
-        rc, d, t, err, *_ = run_rtsp(cfg % "good-Pw_1", "open")
-        self.assertEqual(rc, 0)
+        rc, d, t, err, *_ = run_rtsp(cfg % "goodPw1", "auth")
+        self.assertEqual(rc, 0, err)
+        self.assertIn('  cam1: "rtsp://u:${a\\\\b}@192.0.2.1/s"', t.splitlines())
+        self.assertEqual(d["streams"]["cam1"], "rtsp://u:${a\\b}@192.0.2.1/s")
 
     R41_ERR = "go2rtc-config-gen: ERROR a ${...} reference crosses a YAML scalar boundary; refusing"
 
@@ -478,49 +530,35 @@ class TestRtspPolicy(unittest.TestCase):
                 # the next two still parse once substituted (both ends inside double quotes), but to another tree:
                 ("value into the next quoted value", '  streams:\n    cam1: "rtsp://u:${CAM_PW@192.0.2.1/s"\n    cam2: "rtsp://192.0.2.2/s}${B}"\n'),
                 ("key into the next quoted key", '  streams:\n    "a${CAM_PW": x\n    "b}${B}": y\n'),
-                ("with a default", '  streams:\n    "cam${CAM_PW:dflt": "rtsp://192.0.2.1/s}"\n')):
+                ("value into a later key", '  streams:\n    cam1: "rtsp://u:${CAM_PW@192.0.2.1/s"\n    "cam2}": x\n'),
+                ("key with a default into its value", '  streams:\n    "cam${CAM_PW:dflt": "rtsp://192.0.2.1/s}"\n'),
+                ("with a default", '  streams:\n    cam1: "rtsp://u:${CAM_PW:dflt@192.0.2.1/s"\n    cam2: "rtsp://192.0.2.2/s}"\n')):
             for env in ("  env:\n    CAM_PW: goodPw1\n", ""):          # a VALID env value, or no env value at all
                 for mode in ("auth", "loopback", "open"):
                     rc, d, t, err, src, scope, _ = run_rtsp("go2rtc:\n" + env + body, mode)
                     self.assertEqual((rc, t, src, scope), (1, None, None, None), (name, env, mode))
-                    self.assertIn(self.R41_ERR, err.splitlines(), (name, env, mode))
+                    self.assertIn(self.R43_ERR if name.startswith("key ") else self.R41_ERR, err.splitlines(), (name, env, mode))
                     for secret in ("goodPw1", "192.0.2", "dflt"):
                         self.assertNotIn(secret, err, (name, env, mode))
 
     def test_r41_reference_inside_one_scalar_kept(self):    # R41: legal shapes stay legal
         v = ("exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:${OPPW:no password set}"
              "@192.0.2.10:554/ch1 -c copy -f rtsp {output}")   # folded over two lines by the dump (R32)
-        cfg = ('go2rtc:\n  env:\n    CAM_PW: goodPw1\n    A: a1\n    B: b1\n  streams:\n'
-               '    "cam${CAM_PW}": "rtsp://u:${CAM_PW}@192.0.2.1/s"\n'      # inside one key, inside one value
-               '    "${A}": ["${CAM_PW}", "rtsp://h/${Y:d}/s", "a } b ${ c", "x: ${Q:a \\"b\\" # c}"]\n'
-               '    "${B}": "${X:dflt}"\n'                                    # two whole-key references in one mapping
+        cfg = ('go2rtc:\n  env:\n    CAM_PW: goodPw1\n  streams:\n'
+               '    cam1: "rtsp://u:${CAM_PW}@192.0.2.1/s"\n'                 # inside one value
+               '    cam2: ["${CAM_PW}", "rtsp://h/${Y:d}/s", "a } b ${ c", "x: ${Q:a \\"b\\" # c}"]\n'
+               '    cam3: "${X:dflt}"\n'
                '    "plain}": "no ${ here"\n'
-               '    "a${Z{": "b}"\n'                                          # "{" between: go2rtc forms no reference
+               '    cam4: "a${Z{"\n    cam5: "b}"\n'                         # "{" between: go2rtc forms no reference
                '    cam9: "%s"\n' % v)
         for mode in ("auth", "loopback", "open"):
             rc, d, t, err, *_ = run_rtsp(cfg, mode)
             self.assertEqual(rc, 0, (mode, err))
             self.assertNotIn("ERROR", err, mode)
             s = d["streams"]
-            self.assertEqual((s["cam${CAM_PW}"], s["${B}"], s["cam9"], s["plain}"], s["a${Z{"]),
-                             ("rtsp://u:${CAM_PW}@192.0.2.1/s", "${X:dflt}", v, "no ${ here", "b}"), mode)
-            self.assertEqual(s["${A}"], ["${CAM_PW}", "rtsp://h/${Y:d}/s", "a } b ${ c", 'x: ${Q:a "b" # c}'], mode)
-
-    def test_r41_reference_keys_double_quoted(self):        # R34 for keys: a plain key is not safe for a reference
-        cfg = ('go2rtc:\n  env:\n    D: "-"\n  streams:\n    "${D} b": x1\n    "${NOPE:*a}": x2\n    "${NOPE:[a}": x3\n'
-               '    "it\'s ${D}": x4\n    plain: x5\n  "${TOP}": {"${IN}": [{"${DEEP:|}": x6}]}\n')
-        rc, d, t, err, *_ = run_rtsp(cfg, "open")
-        self.assertEqual(rc, 0, err)
-        lines = t.splitlines()
-        for want in ('  "${D} b": x1', '  "${NOPE:*a}": x2', '  "${NOPE:[a}": x3', '  "it\'s ${D}": x4', '  plain: x5',
-                     '"${TOP}":', '  "${IN}":', '  - "${DEEP:|}": x6'):
-            self.assertIn(want, lines)
-        self.assertEqual(d["streams"]["${D} b"], "x1")
-        self.assertEqual(d["${TOP}"], {"${IN}": [{"${DEEP:|}": "x6"}]})
-        # what go2rtc parses once it has substituted (D from env:, the defaults of the unresolved names) is still a mapping
-        sub = t.replace("${D}", "-").replace("${NOPE:*a}", "*a").replace("${NOPE:[a}", "[a").replace("${DEEP:|}", "|")
-        self.assertEqual(yaml.safe_load(sub)["streams"]["- b"], "x1")
-        self.assertEqual((yaml.safe_load(sub)["streams"]["*a"], yaml.safe_load(sub)["streams"]["[a"]), ("x2", "x3"))
+            self.assertEqual((s["cam1"], s["cam3"], s["cam9"], s["plain}"], s["cam4"], s["cam5"]),
+                             ("rtsp://u:${CAM_PW}@192.0.2.1/s", "${X:dflt}", v, "no ${ here", "a${Z{", "b}"), mode)
+            self.assertEqual(s["cam2"], ["${CAM_PW}", "rtsp://h/${Y:d}/s", "a } b ${ c", 'x: ${Q:a "b" # c}'], mode)
 
     def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")

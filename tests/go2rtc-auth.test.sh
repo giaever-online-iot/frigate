@@ -94,8 +94,10 @@ fi
 # credential file go2rtc would substitute into broken YAML must stop go2rtc-run before go2rtc runs (go2rtc starts on
 # its defaults then: an anonymous API on *:1984 and RTSP on *:8554). runreal NAME MODE PWCONTENT|- [OPPWCONTENT [fold|cross]]
 # OPPWCONTENT: config.yml references ${OPPW} as the rtsp password, or with "fold" inside a stream long enough for the
-# generator's dump to fold the reference over two lines (R32). "cross" (R41): a stream key's ${CAM_PW is closed by the }
-# of its value, with a valid env: value; go2rtc's substitution would swallow the key's ": " and break the YAML.
+# generator's dump to fold the reference over two lines (R32). "cross" (R41): a stream value's ${CAM_PW is closed by the }
+# of the next stream's value, with a valid env: value; go2rtc's substitution would swallow the YAML between them.
+# "key" (R43): a top-level key "${X}" with env X: api; substituted, it is a second api: section before the forced one,
+# go2rtc's parser keeps the first, and go2rtc listens on its default *:1984.
 # R38: a run where go2rtc does start (a mutant, or a regression) would put its defaults, an anonymous API and RTSP, on
 # every interface; so E12 runs go2rtc-run in a private network namespace (loopback only) whenever this host allows it.
 # A host without unprivileged user namespaces (an ephemeral CI runner, say) runs it in the host namespace.
@@ -115,7 +117,8 @@ runreal() {
   chmod 755 "$s/bin/go2rtc-run" "$s/usr/bin/python3.11" "$s/bin/ezviz-rearm" "$r/path/snapctl"
   printf 'go2rtc:\n  rtsp:\n    listen: "127.0.0.1:%s"\n%s\n  webrtc:\n    listen: "127.0.0.1:%s"\n    candidates: []\n' "$(freeport)" \
     "$(if [ "${5:-}" = fold ]; then printf '  streams:\n    cam1: "exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:%s@192.0.2.10:554/ch1 -c copy -f rtsp {output}"\n' '${OPPW:no password set}'
-       elif [ "${5:-}" = cross ]; then printf '  env:\n    CAM_PW: goodPw1\n  streams:\n    "cam%s": "rtsp://192.0.2.1/s}"\n' '${CAM_PW'
+       elif [ "${5:-}" = cross ]; then printf '  env:\n    CAM_PW: goodPw1\n  streams:\n    cam1: "rtsp://u:%s@192.0.2.1/s"\n    cam2: "rtsp://192.0.2.2/s}"\n' '${CAM_PW'
+       elif [ "${5:-}" = key ]; then printf '  env:\n    X: api\n  "%s": {}\n' '${X}'
        elif [ -n "${4:-}" ]; then printf '    username: op\n    password: "%s"\n' '${OPPW}'; fi)" "$(freeport)" > "$r/data/config/config.yml"
   [ "$3" = - ] || printf '%s' "$3" > "$r/common/credentials/GO2RTC_RTSP_PASSWORD"
   [ -z "${4:-}" ] || printf '%s' "$4" > "$r/common/credentials/OPPW"
@@ -141,9 +144,14 @@ check "E12 auth, folded \${OPPW:…}: the R31-I2c line" 1 "$(grep -cx 'go2rtc-ru
 check "E12 auth, folded \${OPPW:…}: no go2rtc process" 0 "$NG2R"; check "E12 auth, folded \${OPPW:…}: no go2rtc log" absent-or-empty "$GLOG"
 for m in auth open; do
   runreal "cross$m" "$m" - '' cross
-  check "E12 $m, a \${CAM_PW reference from a key into its value (valid env value): go2rtc-run exited" no "$ALIVE"; check "E12 $m, crossing reference: rc 1" 1 "$RRC"
+  check "E12 $m, a \${CAM_PW reference from one value into the next (valid env value): go2rtc-run exited" no "$ALIVE"; check "E12 $m, crossing reference: rc 1" 1 "$RRC"
   check "E12 $m, crossing reference: the R41 line" 1 "$(grep -cx 'go2rtc-config-gen: ERROR a ${...} reference crosses a YAML scalar boundary; refusing' "$ROUT")"
   check "E12 $m, crossing reference: no go2rtc.yaml written" no "$([ -e "$T/cross$m/run/data/go2rtc.yaml" ] && echo yes || echo no)"
   check "E12 $m, crossing reference: no go2rtc process" 0 "$NG2R"; check "E12 $m, crossing reference: no go2rtc log" absent-or-empty "$GLOG"
+  runreal "key$m" "$m" - '' key
+  check "E12 $m, a top-level key \${X} with env X: api: go2rtc-run exited" no "$ALIVE"; check "E12 $m, reference key: rc 1" 1 "$RRC"
+  check "E12 $m, reference key: the R43 line" 1 "$(grep -cx 'go2rtc-config-gen: ERROR a ${...} reference in a mapping key; refusing' "$ROUT")"
+  check "E12 $m, reference key: no go2rtc.yaml written" no "$([ -e "$T/key$m/run/data/go2rtc.yaml" ] && echo yes || echo no)"
+  check "E12 $m, reference key: no go2rtc process" 0 "$NG2R"; check "E12 $m, reference key: no go2rtc log" absent-or-empty "$GLOG"
 done
 exit "$fail"

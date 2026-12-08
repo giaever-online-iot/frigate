@@ -292,13 +292,25 @@ def refs_keep_structure(text, cfg):
     return repr(_r41_shape(got)) == repr(_r41_shape(cfg))
 
 
+def key_has_ref(node, key=False):
+    """R43: True when a mapping key or a set member, anywhere in NODE, holds "${". go2rtc would substitute into the key:
+    a key that becomes "api" or "rtsp" is a duplicate of the section this script forces (go2rtc's parser keeps the first
+    one, or rejects the file), and one that grows past 1024 characters is no key at all; go2rtc then runs on its defaults."""
+    if isinstance(node, str):
+        return key and "${" in node
+    if isinstance(node, dict):
+        return any(key_has_ref(k, True) or key_has_ref(v, key) for k, v in node.items())
+    if isinstance(node, (set, frozenset)):
+        return any(key_has_ref(v, True) for v in node)
+    if isinstance(node, (list, tuple)):
+        return any(key_has_ref(v, key) for v in node)
+    return False
+
+
 def quote_refs(node):
-    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted. So is every
-    such str key (R41): in a plain key a default such as *a or [a, or the value "-" before a space, breaks the YAML."""
+    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted."""
     items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
     for k, v in list(items):
-        if isinstance(node, dict) and isinstance(k, str) and "${" in k:
-            del node[k]; k = QuotedStr(k); node[k] = v   # deleted first: assigning to an equal key keeps the old key object
         if isinstance(v, str) and "${" in v:
             node[k] = QuotedStr(v)
         else:
@@ -514,12 +526,13 @@ def main() -> int:
     rtsp = cfg["rtsp"]
     scope = listen_scope(rtsp.get("listen"))
 
-    # --- 6c. ${...} references (W-16 R33/R34/R41). go2rtc substitutes ${NAME} into this file's TEXT before parsing it,
-    # from its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its process
-    # environment (snapd's, not operator input: out of scope). A value that breaks the YAML makes go2rtc run on its
-    # defaults (an anonymous API and RTSP on every interface), so every str key or value holding a reference is emitted
-    # double-quoted, where the [A-Za-z0-9_-] alphabet is always safe (R34), and step 5 checks the referenced env: values
-    # (R33/R39) and the reference boundaries (R41) on the text it writes. Before step 7 so serve-ezviz's 9m cut keeps it.
+    # --- 6c. ${...} references (W-16 R33/R34/R41/R43). go2rtc substitutes ${NAME} into this file's TEXT before parsing
+    # it, from its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its
+    # process environment (snapd's, not operator input: out of scope). A value that breaks the YAML makes go2rtc run on
+    # its defaults (an anonymous API and RTSP on every interface), so every str value holding a reference is emitted
+    # double-quoted, where the [A-Za-z0-9_-] alphabet is always safe (R34), and step 5 refuses a reference in a key
+    # (R43), and checks the referenced env: values (R33/R39) and the reference boundaries (R41) on the text it writes.
+    # Before step 7 so serve-ezviz's 9m cut keeps it.
     quote_refs(cfg)
 
     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
@@ -540,6 +553,16 @@ def main() -> int:
 
     # --- 5. write (umask 077; contents NEVER printed) ----------------------------------
     text = yaml.dump(cfg, Dumper=_Dumper, default_flow_style=False, sort_keys=True)
+    # R43: no "${" in a mapping key or a set member (see key_has_ref). Refused like R33: nothing is written.
+    if key_has_ref(cfg):
+        log("ERROR a ${...} reference in a mapping key; refusing")
+        return 1
+    # R44: go2rtc reads the env: keys as strings (123 is "123" to it), so a key that is not a str here would escape the
+    # value check below. The key is named, never the value.
+    for name in (cfg.get("env") if isinstance(cfg.get("env"), dict) else {}):
+        if not isinstance(name, str):
+            log("ERROR go2rtc env key %s is not a string; refusing" % (name,))
+            return 1
     # R33/R39: a ${NAME} that go2rtc forms in this exact text, and whose NAME is a key of the env: section, needs an env
     # value of one line of [A-Za-z0-9_-]; otherwise refuse, so go2rtc-run (set -e) never execs go2rtc. Never the value.
     env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
@@ -547,8 +570,8 @@ def main() -> int:
         if name in env and not (isinstance(env[name], str) and CRED_VALUE_RE.fullmatch(env[name])):
             log("ERROR go2rtc env %s referenced as ${%s} is not one line of A-Z a-z 0-9 - _; refusing" % (name, name))
             return 1
-    # R41: every reference must lie inside one scalar; with R31/R33 (a substituted value is one line of [A-Za-z0-9_-])
-    # and R34 (double quotes) a substitution then never changes the YAML's structure. Refused like R33: nothing written.
+    # R41: every reference must lie inside one scalar; with R31/R33 (a substituted value is one line of [A-Za-z0-9_-]),
+    # R34 (double quotes) and R43 (no reference in a key) a substitution then never changes the YAML's structure.
     if not refs_keep_structure(text, cfg):
         log("ERROR a ${...} reference crosses a YAML scalar boundary; refusing")
         return 1
