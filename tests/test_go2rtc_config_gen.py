@@ -450,6 +450,27 @@ class TestRtspPolicy(unittest.TestCase):
             self.assertEqual(rc, 0, cfg)            # a good value, or an unreferenced bad one, is left alone
             self.assertNotIn("ERROR", err, cfg)
 
+    def test_r39_reference_formed_across_key_and_value(self):   # R39: go2rtc matches the written TEXT, not the tree
+        ERR = "go2rtc-config-gen: ERROR go2rtc env CAM_PW referenced as ${CAM_PW} is not one line of A-Z a-z 0-9 - _; refusing"
+        cfg = 'go2rtc:\n  env:\n    CAM_PW: %s\n  streams:\n    "cam${CAM_PW": "rtsp://192.0.2.1/s}"\n'
+        rc, d, t, err, src, *_ = run_rtsp(cfg % "good-Pw_1", "open")   # the shape: the key's ${ closes in the value
+        self.assertEqual(rc, 0)
+        self.assertIn("  cam${CAM_PW: rtsp://192.0.2.1/s}", t.splitlines())
+        rc, d, t, err, src, *_ = run_rtsp(cfg % "'p\"w'", "open")
+        self.assertEqual((rc, t, src), (1, None, None))
+        self.assertIn(ERR, err.splitlines())
+        self.assertNotIn('p"w', err)
+
+    def test_r40_reference_in_a_key(self):                  # R40
+        ERR = "go2rtc-config-gen: ERROR go2rtc env CAM_PW referenced as ${CAM_PW} is not one line of A-Z a-z 0-9 - _; refusing"
+        cfg = 'go2rtc:\n  env:\n    CAM_PW: %s\n  streams:\n    "${CAM_PW}": "rtsp://192.0.2.1/s"\n'
+        rc, d, t, err, src, *_ = run_rtsp(cfg % "'p\"w'", "open")
+        self.assertEqual((rc, t, src), (1, None, None))
+        self.assertIn(ERR, err.splitlines())
+        self.assertNotIn('p"w', err)
+        rc, d, t, err, *_ = run_rtsp(cfg % "good-Pw_1", "open")
+        self.assertEqual(rc, 0)
+
     def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")
         self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))

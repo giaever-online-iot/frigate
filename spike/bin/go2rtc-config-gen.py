@@ -244,19 +244,13 @@ def apply_rtsp_policy(cfg, operator_rtsp, mode):
     return "snap"
 
 
-def ref_names(node):
-    """Every ${NAME} / ${NAME:default} name in the str keys and values, split as go2rtc splits (first ":" at i > 0)."""
+def ref_names(text):
+    """R39: the ${NAME} / ${NAME:default} names go2rtc forms in TEXT, the YAML it reads: its match spans lines, keys and
+    values alike (lines joined, as go2rtc-run's scan, R32); split as go2rtc splits (first ":" at i > 0)."""
     names = set()
-    if isinstance(node, dict):
-        for k, v in node.items():
-            names |= ref_names(k) | ref_names(v)
-    elif isinstance(node, list):
-        for v in node:
-            names |= ref_names(v)
-    elif isinstance(node, str):
-        for key in GO2RTC_REF_RE.findall(node):
-            i = key.find(":")
-            names.add(key[:i] if i > 0 else key)
+    for key in GO2RTC_REF_RE.findall(text.replace("\n", " ")):
+        i = key.find(":")
+        names.add(key[:i] if i > 0 else key)
     return names
 
 
@@ -482,14 +476,9 @@ def main() -> int:
     # --- 6c. ${...} references (W-16 R33/R34). go2rtc substitutes ${NAME} into this file's TEXT before parsing it, from
     # its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its process
     # environment (snapd's, not operator input: out of scope). A value that breaks the YAML makes go2rtc run on its
-    # defaults (an anonymous API and RTSP on every interface), so a referenced env: value must be one line of
-    # [A-Za-z0-9_-] (R33), and every str value holding a reference is emitted double-quoted, where that alphabet is
-    # always safe (R34). Before step 7 so serve-ezviz's 9m cut keeps it. Values are never logged. -------------------
-    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
-    for name in sorted(ref_names(cfg)):
-        if name in env and not (isinstance(env[name], str) and CRED_VALUE_RE.fullmatch(env[name])):
-            log("ERROR go2rtc env %s referenced as ${%s} is not one line of A-Z a-z 0-9 - _; refusing" % (name, name))
-            return 1
+    # defaults (an anonymous API and RTSP on every interface), so every str value holding a reference is emitted
+    # double-quoted, where the [A-Za-z0-9_-] alphabet is always safe (R34), and step 5 checks the referenced env:
+    # values on the text it writes (R33/R39). Before step 7 so serve-ezviz's 9m cut keeps it. -------------------------
     quote_refs(cfg)
 
     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
@@ -509,13 +498,21 @@ def main() -> int:
             "for the preload re-arm)")
 
     # --- 5. write (umask 077; contents NEVER printed) ----------------------------------
+    text = yaml.dump(cfg, Dumper=_Dumper, default_flow_style=False, sort_keys=True)
+    # R33/R39: a ${NAME} that go2rtc forms in this exact text, and whose NAME is a key of the env: section, needs an env
+    # value of one line of [A-Za-z0-9_-]; otherwise refuse, so go2rtc-run (set -e) never execs go2rtc. Never the value.
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    for name in sorted(ref_names(text)):
+        if name in env and not (isinstance(env[name], str) and CRED_VALUE_RE.fullmatch(env[name])):
+            log("ERROR go2rtc env %s referenced as ${%s} is not one line of A-Z a-z 0-9 - _; refusing" % (name, name))
+            return 1
     os.umask(0o077)
     try:
         # Write to a temp sibling then rename, so a crash mid-write can't leave go2rtc a
         # truncated config on the next read.
         tmp = output_path + ".tmp"
         with open(tmp, "w") as f:
-            yaml.dump(cfg, f, Dumper=_Dumper, default_flow_style=False, sort_keys=True)
+            f.write(text)
         os.replace(tmp, output_path)
     except OSError as e:
         log("ERROR cannot write %s: %s" % (output_path, e.__class__.__name__))

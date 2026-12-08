@@ -107,4 +107,7 @@ mutate "R36b -f instead of -e (directory skipped)" $R 's/\[ -e "\$CRED_DIR\/\$RE
 mutate "R36c name cut at the last colon"        $R 's/REF=\$\{REF%%:\*\}/REF=\${REF%:*}/' go2rtc-run
 mutate "R36d leading colon split like any other" $R 's/""\|:\*\) ;;/"") ;;/' go2rtc-run
 mutate "H9 hook skips when starting == applied, ignoring requested" $H 's/\[ "\$W" = "\$S" \] &&/true \&\&/' configure-rtsp
+# FW3 fix round 3 (R39, R40): the env: check reads the text go2rtc reads, keys included.
+mutate "R33 walks the parsed config"            $G 's/sorted\(ref_names\(text\)\)/sorted(ref_names(__import__("json").dumps(cfg, default=str)))/' gen   # each key and value quoted apart, as a tree walk sees them
+mutate "R40 a whole-key reference not scanned"  $G 's/sorted\(ref_names\(text\)\)/sorted(ref_names(re.sub(r"(?m)^( *)\\\x24\\{[^}]*\\}:", r"\\1x:", text)))/' gen
 exit "$bad"
