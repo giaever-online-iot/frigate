@@ -56,5 +56,9 @@ mutate "N9 resume with -C -"              's/-o "\$dest" "\$url"/-C - -o "\$dest
 mutate "N14 fetch and mv before the stop" 's/    if ! stop_group "\$sc_pid"; then return 0; fi   # N1[^\n]*\n    prune_corrupt   # D3a[^\n]*\n    fetch_missing\n/    fetch_missing\n    stop_group "\$sc_pid"\n/'
 mutate "N15 TERM only, no KILL"           's/\n    kill -KILL -- "\$target" 2>\/dev\/null   # N15[^\n]*//'
 mutate "N16 signal the PID, not the group" 's/local target="-\$1" i   # N16/local target="\$1" i   # N16/'
+mutate "N5 --max-time the whole budget"    's/--max-time "\$left" -o "\$dest"/--max-time "\$BUILD_BUDGET" -o "\$dest"/'
+mutate "N6 one fetch try too many"         's/k <= FETCH_ATTEMPTS; k\+\+/k <= FETCH_ATTEMPTS + 1; k++/'
+mutate "N7 skip snap_ok on a fetch"        's/if \[ "\$c" -eq 0 \] && snap_ok "\$dest"; then   # N7/if [ "\$c" -eq 0 ]; then   # N7/'
+mutate "N17 skip the file-name check"      's/^    if [^\n]*   # N17$/    if false; then   # N17/m'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

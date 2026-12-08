@@ -727,5 +727,71 @@ check "case 13: no stub write after the mv"     "0"        "$(written_after_mv "
 check "case 13: 2 valid snaps"                  "snaps=2"  "$(snaps_line "$out")"
 rm -rf "$work"
 
+# --- D5 (case 2): a cut on try 1 is re-fetched on try 2, from byte 0, with no rebuild ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FETCH_amd64=cut,ok)"
+check "case 2: try 1 cut"                 "1" "$(printf '%s\n' "$out" | grep -cx 'fetch amd64 try 1/3: failed: curl exit 18')"
+check "case 2: try 2 ok"                  "1" "$(printf '%s\n' "$out" | grep -c '^fetch amd64 try 2/3: ok in ')"
+check "case 2: 1 snapcraft call, 2 valid" "1 snaps=2" "$(calls "$work") $(snaps_line "$out")"
+check "case 2: amd64 is the fetched one"  "FETCHED amd64" "$(content "$work" amd64)"
+check "case 2: no try resumes (-C)"       "0" "$(grep '^[0-9]*|fetch|' "$work/curl.log" | cut -d'|' -f7 | grep -c 1)"
+rm -rf "$work"
+
+# --- D5/D7 (case 3): a stall on every try: 3 tries, then a new build of amd64 only (non-75 path,
+#     the LAST Succeeded line), inside the budget ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=18000 STUB_FETCH_amd64=stall,stall,stall,ok)"
+check "case 3: 3 tries in attempt 1"          "3" "$(printf '%s\n' "$out" | grep -c '^fetch amd64 try [123]/3: failed: curl exit 28$')"
+check "case 3: then a new build of amd64 only" "2 amd64" "$(calls "$work") $(field "$work" 2 3)"
+check "case 3: call 2 has a new build id"     "differ" "$( [ "$(field "$work" 1 2)" != "$(field "$work" 2 2)" ] && echo differ || echo same )"
+check "case 3: call 2 gets the budget left"   "17940" "$(field "$work" 2 5)"
+check "case 3: 2 valid snaps"                 "snaps=2" "$(snaps_line "$out")"
+rm -rf "$work"
+
+# --- D5 (case 4): a body curl accepts but snap_ok refuses is never moved into place; re-fetched ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FETCH_amd64=corrupt,ok)"
+check "case 4: try 1 refused"             "1" "$(printf '%s\n' "$out" | grep -cx 'fetch amd64 try 1/3: failed: not a valid snap')"
+check "case 4: amd64 is the second fetch" "FETCHED amd64" "$(content "$work" amd64)"
+check "case 4: 1 snapcraft call, 2 valid" "1 snaps=2" "$(calls "$work") $(snaps_line "$out")"
+rm -rf "$work"
+
+# --- D4/D7 (case 5): amd64 Stopped on Launchpad, arm64 built: only arm64 fetched, amd64 never
+#     rebuilt, exit 0 ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_STOPPED_ARCH=amd64)"
+rc=$?
+check "case 5: only arm64 fetched"        "0 1" "$(grep -c '|start|amd64$' "$work/curl.log") $(grep -c '|start|arm64$' "$work/curl.log")"
+check "case 5: amd64 not rebuilt, exit 0" "1 0" "$(calls "$work") $rc"
+check "case 5: 1 valid snap"              "snaps=1" "$(snaps_line "$out")"
+check "case 5: says why"                  "1" "$(warned "$out" 'not rebuilding amd64: Launchpad did not report it Succeeded in attempt 1')"
+rm -rf "$work"
+
+# --- D6 (case 9a): each try's --max-time is the budget left; at 0 left no try starts ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 BUILD_BUDGET=1000 STUB_COST=900)"
+check "case 9a: --max-time is the 100 s left" "100 100" "$(curl_f "$work" fetch 1 4) $(curl_f "$work" fetch 2 4)"
+rm -rf "$work"
+work="$(setup lp)"
+# plan rev 2: amd64 alone. With two archs, arm64's parallel try also charges STUB_FETCH_COST and
+# could use up the budget before amd64's try 1 starts.
+out="$(run "$work" amd64 BUILD_BUDGET=1000 STUB_COST=900 STUB_FETCH_COST=200 STUB_FETCH_amd64=cut,ok)"
+check "case 9a: no try with the budget used up" "1" "$(printf '%s\n' "$out" | grep -cx 'fetch amd64 try 2/3: not started, the budget is used up')"
+check "case 9a: one amd64 try, no rebuild"      "1 1" "$(log_n "$work" '|start|amd64$') $(calls "$work")"
+check "case 9a: the cut try is not kept"        "snaps=0" "$(snaps_line "$out")"
+rm -rf "$work"
+
+# --- D5 m4 (case 17): a file name from the network that is not <snap>_<version>_<arch>.snap is
+#     refused; nothing is written outside the temp dir and ./frigate_*.snap ---
+for bad in '..%2Fx.snap' 'frigate_1_arm64.snap'; do
+  work="$(setup lp)"
+  out="$(run "$work" amd64,arm64 STUB_FILENAME_amd64="$bad")"
+  check "case 17 ($bad): refused with a warning" "yes" "$( [ "$(warned "$out" "fetch amd64: the artifact's file name is not <snap>_<version>_amd64.snap; not used")" -ge 1 ] && echo yes || echo no )"
+  check "case 17 ($bad): nothing outside ./"     "absent" "$( [ -e "$work/x.snap" ] && echo present || echo absent )"
+  check "case 17 ($bad): ./ holds only arm64"    "frigate_0.18.2_arm64.snap" "$(find "$work/proj" -path "$work/proj/.git" -prune -o -type f ! -name snapcraft.yaml -print | sed "s|^$work/proj/||" | sort | tr '\n' ' ' | sed 's/ $//')"
+  check "case 17 ($bad): 1 valid snap"           "snaps=1" "$(snaps_line "$out")"
+  rm -rf "$work"
+done
+
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."
 exit "$fail"
