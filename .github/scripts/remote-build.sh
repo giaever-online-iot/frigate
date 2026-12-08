@@ -290,7 +290,7 @@ cleanup_attempt() { # $1 attempt, $2 build path
     case "$-" in *x*) xt=1 ;; esac
     set +x   # C7 D19
     local name="${2##*/}" helper="$HERE/lp-cleanup.py" res rc line
-    local creds="$HOME/.local/share/snapcraft/launchpad-credentials"
+    local creds="${HOME:-}/.local/share/snapcraft/launchpad-credentials"
     if ! [ -x "$SNAPCRAFT_PYTHON" ]; then
         echo "::warning::Launchpad cleanup skipped: no snapcraft Python with launchpadlib"
         [ "$xt" -eq 0 ] || set -x

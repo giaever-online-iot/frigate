@@ -367,8 +367,10 @@ EOF
 
 run() { # $1 = work, $2 = archs, then env assignments -> stdout+stderr of the script
   local work="$1" archs="$2"; shift 2
-  ( cd "$work/proj" && env PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" \
-      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" HOME="$work/home" \
+  local home_arg=(HOME="$work/home")
+  [ "${1:-}" = UNSET_HOME=1 ] && { shift; home_arg=(-u HOME); }   # case 28
+  ( cd "$work/proj" && env "${home_arg[@]}" PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" \
+      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" \
       "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
 }
 hcalls() { [ -f "$1/helper.calls" ] && wc -l < "$1/helper.calls" | tr -d ' ' || echo 0; }   # work
@@ -376,7 +378,7 @@ hcall()  { sed -n "${2}p" "$1/helper.calls" 2>/dev/null; }                      
 runx() { # run() under bash -x (case 26)
   local work="$1" archs="$2"; shift 2
   ( cd "$work/proj" && env PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" \
-      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" HOME="$work/home" \
+      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" \
       "$@" timeout 120 bash -x "$RB" "$archs" ) 2>&1
 }
 proj_files() { find "$1/proj" -path "$1/proj/.git" -prune -o -type f ! -name snapcraft.yaml -print | sed "s|^$1/proj/||" | sort | tr '\n' ' ' | sed 's/ $//'; }
@@ -891,6 +893,25 @@ for pair in "already-gone|cleanup attempt 1: nothing to delete (already gone)" \
   check "D17 (${pair%%|*}): its line" "1" "$(printf '%s\n' "$out" | grep -cxF -- "${pair#*|}")"
   rm -rf "$work"
 done
+
+# --- D17, W-24 D8 (case 28): HOME unset: the helper gets no credentials file and fails; the script
+#     still prints snaps=2, exits 0, and warns once about the cleanup ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 UNSET_HOME=1 STUB_HELPER=fail)"   # the real helper fails on the missing file; the stub is told to
+rc=$?
+check "case 28: snaps=2 and exit 0 without HOME" "snaps=2 0" "$(snaps_line "$out") $rc"
+check "case 28: one cleanup warning"             "1" "$(warned "$out" 'cleanup attempt 1: unexpected helper result (exit 1); left for the sweep')"
+check "case 28: no unbound variable"             "0" "$(printf '%s\n' "$out" | grep -c 'unbound variable')"
+rm -rf "$work"
+
+# --- D15 (case 29): the fallback path: the path is resolved, the URLs are not (snapcraft downloads
+#     itself): each attempt that reached Fetching is still cleaned up, once, with its own path ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_API_FAIL=builds STUB_DL_SECS=0 STUB_CUT_FIRST=0)"
+check "case 29: one helper call"        "1" "$(hcalls "$work")"
+check "case 29: with this attempt's path" "1" "$(hcall "$work" 1 | grep -cF -- "--path ~owner/project/+git/snapcraft-frigate-$(field "$work" 1 2) ")"
+check "case 29: says it deleted them"   "1" "$(printf '%s\n' "$out" | grep -cx "cleanup attempt 1: deleted recipe and repository snapcraft-frigate-$(field "$work" 1 2)")"
+rm -rf "$work"
 
 # --- D17 (case 24): a helper that hangs and ignores TERM is ended by its timeout; the run goes on ---
 work="$(setup lp)"

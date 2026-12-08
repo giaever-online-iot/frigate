@@ -15,6 +15,7 @@
 #       fail the build step, and the uploads' implicit success() would then skip even the archs
 #       that arrived whole
 #   W9  pr-build-snap.yml never runs lp-cleanup.py itself (D18: no sweep inside a PR build)
+#   W10 the sweep job runs only from main: `if: github.ref == 'refs/heads/main'` (D18: by hand, from main)
 # Usage: w29-workflows.test.sh [workflows-dir]   (default: ../workflows)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,5 +50,6 @@ check "W7 lint-test watches lp-sweep.yml"      "1" "$(yf '.on.pull_request.paths
 check "W8 D9: no timeout-minutes on the job"   "0" "$(yf '[.jobs[] | select(has("timeout-minutes"))] | length' "$PR")"
 check "W8 D9: no timeout-minutes on a step"    "0" "$(yf '[.jobs[].steps[] | select(has("timeout-minutes"))] | length' "$PR")"
 check "W9 the PR build never runs the helper"  "0" "$(yf '[.jobs[].steps[].run // "" | select(test("lp-cleanup\\.py"))] | length' "$PR")"
+check "W10 the sweep job runs only from main"  "github.ref == 'refs/heads/main'" "$(yf '.jobs.sweep.if' "$SW")"
 [ "$fail" -eq 0 ] && echo "All w29-workflows tests passed." || echo "Some w29-workflows tests FAILED."
 exit "$fail"

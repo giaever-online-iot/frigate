@@ -32,5 +32,6 @@ mutate "H10 no deduplication"              's/if e\.self_link in seen or not sel
 mutate "H11 a single listing pass"         's/for _ in range\(MAX_PASSES\):   # H11/for _ in range(1):   # H11/'
 mutate "H13 no re-check before delete"     's/if not ok\(cur\):   # H13/if False:   # H13/'
 mutate "H14 no re-read before delete"      's/cur = not_found\(lp\.load, obj\.self_link\)   # H14/cur = obj   # H14/'
+mutate "H15 skip the repository re-read before delete" 's/cur = not_found\(lp\.git_repositories\.getByPath, path=f"~\{o\}\/\{p\}\/\+git\/\{n\}"\)/cur = obj/'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"
