@@ -24,7 +24,7 @@ NOW = datetime.datetime(2026, 12, 8, 12, 0, tzinfo=datetime.timezone.utc)
 OLD = NOW - datetime.timedelta(hours=48)
 YOUNG = NOW - datetime.timedelta(hours=2)
 FINAL_STATES = ["Successfully built", "Failed to build"]
-BUSY_STATES = ["Currently building", "Needs building", "Uploading build", "Gathering build output", "Cancelling build"]
+BUSY_STATES = ["Currently building", "Needs building", "Uploading build", "Gathering build output", "Cancelling build", "Dependency wait"]
 
 
 class FakeHTTPError(Exception):
@@ -195,6 +195,19 @@ class Attempt(unittest.TestCase):
         lp = FakeLP(); lp.recipe(); lp.repo(); lp.get_error = ValueError("SECRET-BODY")
         rc, lines = run_main(attempt_argv(), lp)
         self.assertEqual((rc, lines), (0, ["error ValueError"]))
+
+    def test_me_that_fails_prints_a_fixed_line(self):
+        for exc, want in ((FakeHTTPError(503, "SECRET-BODY"), "error http 503"), (TimeoutError("SECRET-BODY"), "error TimeoutError")):
+            with self.subTest(want=want):
+                lp = FakeLP(); lp.recipe(); lp.repo()
+                type(lp).me = property(lambda self, e=exc: (_ for _ in ()).throw(e))
+                try:
+                    rc, lines = run_main(attempt_argv(), lp)
+                finally:
+                    del type(lp).me
+                self.assertEqual((rc, lines), (0, [want]))
+                self.assertFalse(any("SECRET-BODY" in line for line in lines))
+                self.assertEqual(lp.deletes(), [])
 
     def test_no_launchpadlib(self):
         rc, lines = run_main(attempt_argv(), login_error=ImportError("No module named 'launchpadlib'"))

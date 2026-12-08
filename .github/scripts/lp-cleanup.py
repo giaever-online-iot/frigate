@@ -83,11 +83,11 @@ def attempt(lp, path, snap):
     if not m:
         return "refused name"
     owner, project, name = m.groups()
-    me = lp.me.name
-    why = identity_refusal(me, owner, project, name, snap)
-    if why:
-        return f"refused {why}"
     try:
+        me = lp.me.name   # a network call on the real API: inside the try (D19)
+        why = identity_refusal(me, owner, project, name, snap)
+        if why:
+            return f"refused {why}"
         recipe = not_found(lp.snaps.getByName, owner=lp.me, name=name)
         repo = not_found(lp.git_repositories.getByPath, path=path)
         if recipe is None and repo is None:
@@ -141,10 +141,14 @@ def main(argv=None, login=login, now=None, out=print):
     except Exception as e:
         out(error_line(e))
         return 0 if args.cmd == "attempt" else 1
-    if args.cmd == "attempt":
-        out(attempt(lp, args.path, args.snap_name))
-        return 0
-    return 1
+    try:
+        if args.cmd == "attempt":
+            out(attempt(lp, args.path, args.snap_name))
+            return 0
+        return 1
+    except Exception as e:   # never a traceback: its text can carry headers and a body (D19)
+        out(error_line(e))
+        return 0 if args.cmd == "attempt" else 1
 
 
 if __name__ == "__main__":
