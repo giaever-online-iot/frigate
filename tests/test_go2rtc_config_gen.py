@@ -560,6 +560,42 @@ class TestRtspPolicy(unittest.TestCase):
                              ("rtsp://u:${CAM_PW}@192.0.2.1/s", "${X:dflt}", v, "no ${ here", "a${Z{", "b}"), mode)
             self.assertEqual(s["cam2"], ["${CAM_PW}", "rtsp://h/${Y:d}/s", "a } b ${ c", 'x: ${Q:a "b" # c}'], mode)
 
+    def test_r46_reference_in_omap_or_pairs_quoted(self):   # R46(a), O-1: PyYAML loads !!omap / !!pairs as tuples
+        cfg = ('go2rtc:\n  foo: !!omap [ {k: "${NOPE:[a}"}, {"k2": "plain"} ]\n  bar: !!pairs [ {k: "${NOPE:*a}"}, {k: ["${D} b"]} ]\n'
+               '  baz: [ !!omap [ {"${X}": "- ${D}: #"} ] ]\n')
+        for mode in ("auth", "loopback", "open"):
+            rc, d, t, err, *_ = run_rtsp(cfg, mode)
+            self.assertEqual(rc, 0, (mode, err))
+            lines = t.splitlines()
+            for want in ('  - "${NOPE:[a}"', '  - "${NOPE:*a}"', '  - - "${D} b"', '- - - "${X}"', '    - "- ${D}: #"', '  - plain'):
+                self.assertIn(want, lines, mode)
+            self.assertEqual(d["foo"], [["k", "${NOPE:[a}"], ["k2", "plain"]], mode)
+            self.assertEqual(d["bar"], [["k", "${NOPE:*a}"], ["k", ["${D} b"]]], mode)
+            self.assertEqual(d["baz"], [[["${X}", "- ${D}: #"]]], mode)
+            # what go2rtc parses with the defaults substituted and D = "-" is still the same shape
+            sub = yaml.safe_load(t.replace("${NOPE:[a}", "[a").replace("${NOPE:*a}", "*a").replace("${D}", "-"))
+            self.assertEqual((sub["foo"][0], sub["bar"]), (["k", "[a"], [["k", "*a"], ["k", ["- b"]]]), mode)
+
+    def test_r46_token_refuses_an_unquoted_reference(self):  # R46(b): R41 alone, whatever left the reference unquoted
+        for item in ("${NOPE:[a}", "${NOPE:*a}", "${X}", "cam${X}", "${X}cam", "a ${X} b", "${A}${B}"):
+            tree = {"foo": [["k", item]], "bar": {"k": item}}
+            for text in ("bar:\n  k: %s\nfoo:\n- - k\n  - %s\n" % (item, item),          # plain, as O-1 wrote it
+                         "bar:\n  k: plain\n  more\n  %s\nfoo: []\n" % item):           # a plain continuation line
+                self.assertFalse(g2r.refs_keep_structure(text, tree), (item, text))
+            for q in ('"%s"', "'%s'"):                       # quoted, the same reference is inside one scalar
+                text = "bar:\n  k: %s\nfoo:\n- - k\n  - %s\n" % (q % item, q % item)
+                self.assertEqual(yaml.safe_load(text), tree)
+                self.assertTrue(g2r.refs_keep_structure(text, tree), (item, q))
+            for block in ("|-", ">-"):                       # literal and folded block scalars keep it inside one scalar too
+                text = "bar:\n  k: %s\n    %s\nfoo:\n- - k\n  - %s\n    %s\n" % (block, item, block, item)
+                self.assertEqual(yaml.safe_load(text), tree)
+                self.assertTrue(g2r.refs_keep_structure(text, tree), (item, block))
+        for c in "\"'\\\n":                                  # the token needs no escaping in either quote style
+            self.assertNotIn(c, g2r.R41_TOKEN)
+        # a reference the tree holds after an earlier unclosed ${ is replaced once, as go2rtc substitutes once
+        tree = {"k": "${A ${B}} x"}
+        self.assertTrue(g2r.refs_keep_structure('k: "${A ${B}} x"\n', tree))
+
     def test_m_whitespace_and_defaults(self):                # V1(m), SF3, nit 5
         rc, d, t, err, src, *_ = run_rtsp(OP % ("op", '"   "'), "auth")
         self.assertEqual((d["rtsp"]["username"], src), ("frigate", "snap\n"))

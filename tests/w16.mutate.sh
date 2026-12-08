@@ -110,10 +110,12 @@ mutate "H9 hook skips when starting == applied, ignoring requested" $H 's/\[ "\$
 # FW3 fix round 3 (R39, R40): the env: check reads the text go2rtc reads, keys included.
 # R45: a tree walk instead of the text scan (R39). Killed by the name the dump escapes (test_r45).
 mutate "R33 walks the parsed config"            $G 's/sorted\(ref_names\(text\)\)/sorted((lambda f: f(f, cfg))(lambda f, n: set().union(*(f(f, x) for x in (list(n) + list(n.values()) if isinstance(n, dict) else n))) if isinstance(n, (dict, list)) else ref_names(n) if isinstance(n, str) else set()))/' gen
-# "R40 a whole-key reference not scanned" (round 3) is gone: R43 refuses every key that holds a reference before the scan.
+# "R40 a whole-key reference not scanned" (round 3) is gone. It hid lines of the text that start with a bare "${...}": and no
+# accepted text has one: a str that holds a reference is double-quoted wherever it is a value (R34; in tuples too since R46),
+# where an inner quote is written \", and it is refused where it is a key (R43).
 # FW3 fix round 4 (R41): a reference must lie inside one scalar of the text go2rtc reads.
 mutate "R41 structural check skipped"           $G 's/if not refs_keep_structure\(text, cfg\):/if False:/' gen
-mutate "R41 parse success only, no comparison"  $G 's/return repr\(_r41_shape\(got\)\) == repr\(_r41_shape\(cfg\)\)/return True/' gen
+mutate "R41 parse success only, no comparison"  $G 's/return repr\(_r41_shape\(got, False\)\) == repr\(_r41_shape\(cfg, True\)\)/return True/' gen
 mutate "R41 a parse failure accepted"           $G 's/(    except \(yaml\.YAMLError, ValueError\):.*\n        return) False\n    return repr/$1 True\n    return repr/' gen
 # "R41 mappings loaded as dicts" (round 4) is gone: its case was two whole-key references in one mapping, which R43 refuses.
 mutate "E-R41 structural check skipped (real go2rtc-run)" $G 's/if not refs_keep_structure\(text, cfg\):/if False:/' go2rtc-auth
@@ -123,4 +125,8 @@ mutate "R43 set members not checked"            $G 's/        return any\(key_ha
 mutate "R43 only top-level keys checked"        $G 's/key_has_ref\(k, True\) or key_has_ref\(v, key\) for k, v in node\.items\(\)/key_has_ref(k, True) for k in node/' gen
 mutate "R44 non-string env keys accepted"       $G 's/        if not isinstance\(name, str\):\n/        if False:\n/' gen
 mutate "E-R43 reference keys accepted (real go2rtc-run)" $G 's/    if key_has_ref\(cfg\):/    if False:/' go2rtc-auth
+# FW3 post-cap fix (R46): references in !!omap / !!pairs tuples are quoted; R41's token refuses any unquoted reference.
+mutate "R46 tuples not walked"                  $G 's/        if isinstance\(v, tuple\):\n            v = node\[k\] = list\(v\)\n//' gen
+mutate "R46 token without YAML-special characters" $G 's/R41_TOKEN = "R41: [^"]*"/R41_TOKEN = "R41ref"/' gen
+mutate "E-R46 tuples not walked (real go2rtc-run)" $G 's/        if isinstance\(v, tuple\):\n            v = node\[k\] = list\(v\)\n//' go2rtc-auth
 exit "$bad"

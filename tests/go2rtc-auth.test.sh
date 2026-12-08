@@ -97,7 +97,8 @@ fi
 # generator's dump to fold the reference over two lines (R32). "cross" (R41): a stream value's ${CAM_PW is closed by the }
 # of the next stream's value, with a valid env: value; go2rtc's substitution would swallow the YAML between them.
 # "key" (R43): a top-level key "${X}" with env X: api; substituted, it is a second api: section before the forced one,
-# go2rtc's parser keeps the first, and go2rtc listens on its default *:1984.
+# go2rtc's parser keeps the first, and go2rtc listens on its default *:1984. "omap" (R46): a ${NOPE:[a} reference inside
+# an !!omap entry, legal input; written double-quoted, go2rtc must start on the generated config, without a YAML warning.
 # R38: a run where go2rtc does start (a mutant, or a regression) would put its defaults, an anonymous API and RTSP, on
 # every interface; so E12 runs go2rtc-run in a private network namespace (loopback only) whenever this host allows it.
 # A host without unprivileged user namespaces (an ephemeral CI runner, say) runs it in the host namespace.
@@ -118,6 +119,7 @@ runreal() {
   printf 'go2rtc:\n  rtsp:\n    listen: "127.0.0.1:%s"\n%s\n  webrtc:\n    listen: "127.0.0.1:%s"\n    candidates: []\n' "$(freeport)" \
     "$(if [ "${5:-}" = fold ]; then printf '  streams:\n    cam1: "exec:ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://admin:%s@192.0.2.10:554/ch1 -c copy -f rtsp {output}"\n' '${OPPW:no password set}'
        elif [ "${5:-}" = cross ]; then printf '  env:\n    CAM_PW: goodPw1\n  streams:\n    cam1: "rtsp://u:%s@192.0.2.1/s"\n    cam2: "rtsp://192.0.2.2/s}"\n' '${CAM_PW'
+       elif [ "${5:-}" = omap ]; then printf '  foo: !!omap [ {k: "%s"} ]\n' '${NOPE:[a}'
        elif [ "${5:-}" = key ]; then printf '  env:\n    X: api\n  "%s": {}\n' '${X}'
        elif [ -n "${4:-}" ]; then printf '    username: op\n    password: "%s"\n' '${OPPW}'; fi)" "$(freeport)" > "$r/data/config/config.yml"
   [ "$3" = - ] || printf '%s' "$3" > "$r/common/credentials/GO2RTC_RTSP_PASSWORD"
@@ -127,6 +129,7 @@ runreal() {
   for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
   ALIVE=$(kill -0 "$p" 2>/dev/null && echo yes || echo no); NG2R=$(pgrep -fc "$s/usr/local/go2rtc/bin/go2rtc")
   kill "$p" 2>/dev/null; wait "$p"; RRC=$?
+  YAMLW=$(grep -c 'yaml:' "$r/data/go2rtc-logs/current" 2>/dev/null); APIL=$(grep -c 'api.*listen.*127\.0\.0\.1:1984' "$r/data/go2rtc-logs/current" 2>/dev/null)
   GLOG=$([ -s "$r/data/go2rtc-logs/current" ] && echo non-empty || echo absent-or-empty); ROUT=$r/out
 }
 runreal pwq auth 'ab"cdefghijklmnopq'
@@ -154,4 +157,14 @@ for m in auth open; do
   check "E12 $m, reference key: no go2rtc.yaml written" no "$([ -e "$T/key$m/run/data/go2rtc.yaml" ] && echo yes || echo no)"
   check "E12 $m, reference key: no go2rtc process" 0 "$NG2R"; check "E12 $m, reference key: no go2rtc log" absent-or-empty "$GLOG"
 done
+# R46: a legal reference in an !!omap entry. go2rtc does start here, so this case runs only in the private namespace.
+if [ "${#NS[@]}" -gt 0 ]; then
+  runreal omap loopback - '' omap
+  check "E12 loopback, \${NOPE:[a} in an !!omap entry: written double-quoted" 1 "$(grep -cx '  - "${NOPE:\[a}"' "$T/omap/run/data/go2rtc.yaml")"
+  check "E12 loopback, !!omap reference: go2rtc-run still running after 10 s (go2rtc started)" yes "$ALIVE"
+  check "E12 loopback, !!omap reference: no YAML warning in go2rtc's log" 0 "$YAMLW"
+  atleast "E12 loopback, !!omap reference: the API listens on 127.0.0.1:1984, not on the default" 1 "$APIL"
+else
+  echo "info - E12 !!omap reference: not run (it starts go2rtc; unshare -rn is not available)"
+fi
 exit "$fail"

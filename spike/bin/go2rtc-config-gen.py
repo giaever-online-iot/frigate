@@ -121,7 +121,9 @@ EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")
 REF_RE = re.compile(r"\$\{[^}]+\}")
 GO2RTC_REF_RE = re.compile(r"\$\{([^}{]+)\}")   # go2rtc v1.9.14 pkg/creds ReplaceVars
 CRED_VALUE_RE = re.compile(r"[A-Za-z0-9_-]+")    # R31-I2a / R33: one line, URL- and YAML-safe
-R41_TOKEN = "R41ref"                             # R41: stands in for any reference; a str in every YAML position
+# R41/R46: stands in for any reference. Inside a quoted (or block) scalar it is plain text and needs no escaping; in a
+# plain scalar its ": " and " #" change what the YAML means, so a reference that was left unquoted fails the check.
+R41_TOKEN = "R41: #[]{},&*!|>%@"
 
 
 class QuotedStr(str):
@@ -266,30 +268,32 @@ class _PairLoader(yaml.SafeLoader):
 _PairLoader.add_constructor("tag:yaml.org,2002:map", lambda l, n: _Pairs(l.construct_pairs(n, deep=True)))
 
 
-def _r41_shape(node):
-    """R41: NODE with every reference in a str replaced by R41_TOKEN and every mapping as its sorted pairs."""
+def _r41_shape(node, sub):
+    """R41: NODE with every mapping as its sorted pairs and, with SUB, every reference in a str replaced by R41_TOKEN
+    (once, as go2rtc substitutes once)."""
     if isinstance(node, str):
-        return GO2RTC_REF_RE.sub(R41_TOKEN, node)
+        return GO2RTC_REF_RE.sub(R41_TOKEN, node) if sub else str(node)
     if isinstance(node, (dict, _Pairs)):
         pairs = node.items() if isinstance(node, dict) else node
-        return ("map", sorted(((_r41_shape(k), _r41_shape(v)) for k, v in pairs), key=repr))
+        return ("map", sorted(((_r41_shape(k, sub), _r41_shape(v, sub)) for k, v in pairs), key=repr))
     if isinstance(node, (list, tuple)):
-        return [_r41_shape(v) for v in node]
+        return [_r41_shape(v, sub) for v in node]
     if isinstance(node, (set, frozenset)):
-        return ("set", sorted((_r41_shape(v) for v in node), key=repr))
+        return ("set", sorted((_r41_shape(v, sub) for v in node), key=repr))
     return node
 
 
 def refs_keep_structure(text, cfg):
     """R41: go2rtc substitutes each match of its reference regex in TEXT (a match spans lines, quotes and ": ") and
-    parses the result. With one safe token in place of every match, the text must still parse, and to the tree CFG
-    with the same replacement in every str key and value. A reference that starts in one scalar and ends in another
-    swallows the YAML between them and fails this, whatever its value and wherever go2rtc would resolve it from."""
+    parses the result. With one token in place of every match, the text must still parse, and to the tree CFG with the
+    same replacement in every str key and value. A reference that starts in one scalar and ends in another swallows the
+    YAML between them and fails this, whatever its value and wherever go2rtc would resolve it from. So does a reference
+    in a plain scalar (R46): the token is not plain-scalar text, and there a default such as [a or *a breaks the YAML."""
     try:
         got = yaml.load(GO2RTC_REF_RE.sub(R41_TOKEN, text), Loader=_PairLoader)
     except (yaml.YAMLError, ValueError):   # ValueError: a scalar that became, say, an impossible date
         return False
-    return repr(_r41_shape(got)) == repr(_r41_shape(cfg))
+    return repr(_r41_shape(got, False)) == repr(_r41_shape(cfg, True))
 
 
 def key_has_ref(node, key=False):
@@ -308,9 +312,12 @@ def key_has_ref(node, key=False):
 
 
 def quote_refs(node):
-    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted."""
+    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted. R46: a tuple
+    (PyYAML's !!omap and !!pairs entries) becomes a list, which dumps the same, so that its items are quoted too."""
     items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
     for k, v in list(items):
+        if isinstance(v, tuple):
+            v = node[k] = list(v)
         if isinstance(v, str) and "${" in v:
             node[k] = QuotedStr(v)
         else:
