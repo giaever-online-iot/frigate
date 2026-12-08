@@ -155,6 +155,78 @@ The independent branch review of `5d233f24` asked for a fix wave: I1 (a stale ap
 - I2: `a2a2c82`, `a6ae075`, `156c197`, `e59ca36`, `7bfde15`, `43756a8`, `c34c8a0`. Six fix rounds; the sixth went past the five-round review cap under R46, because each refused shape had made the real go2rtc 1.9.14 run on its defaults. Four scoped re-reviews followed the first review; the last was clean (a 24000-tree fuzz found no accepted config that fails to parse or changes shape under substitution).
 - m6: `b0384bb`.
 
+## Battery on the fix-wave head (2026-12-08)
+
+The full battery ran in CI form at `20678b882903101ee2d6e24a3943179e0041e60f` (fix wave 2 plus spec revision 5) under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`. The first attempt timed out on the lock, because other sessions held it; that was not a test result. origin/main had not moved (`d9e9872`, already merged), so no new merge was needed.
+
+- Every `.github/scripts/*.test.sh`, `tests/*.test.sh` and `tests/*/*.test.sh` gave rc 0. No log has a line that starts with `not ok` or `FAIL`. The words FAIL and SKIP that do appear are inside `ok` lines' test names (for example "predicate FAIL"). The one such SKIP is in a name too: lib-rtsp-v12's "pre-W-16 host without a LAN address -> SKIP (M1)". `tests/hub/serve.test.sh` was green on its first run, so the R29 flake did not recur.
+- `python3 -m unittest discover -s tests`: Ran 62 tests, OK. `tests/arm64-vm`: Ran 10 tests, OK.
+- ezviz helper suite (`PY=$(bash tests/ezviz/venv.sh)`, then discover in `tests/ezviz`): Ran 303 tests, OK.
+- shellcheck 0.11.0 (`uvx --from shellcheck-py==0.11.0.1`), both of CI's commands: rc 0 and rc 0.
+- `CI=true bash tests/go2rtc-auth.test.sh`: rc 0, 66 ok, 0 SKIP. E12 runs the real go2rtc-run and go2rtc 1.9.14 in `unshare -rn`.
+- `tests/w16.mutate.sh`: rc 0, 85 killed, 0 SURVIVED, 0 NOT APPLIED. That is 51 before the fix wave, plus H7 to H9 (I1), the I2 and R36 to R46 mutants, and X7, X7b and X7c (m6).
+- serve-ezviz: 70 ok, 0 FAIL.
+
+| suite | rc | ok |
+|---|---|---|
+| .github/scripts/arch-gate.test.sh | 0 | 10 |
+| .github/scripts/artifact-step.test.sh | 0 | 20 |
+| .github/scripts/release-arch.test.sh | 0 | 28 |
+| .github/scripts/remote-build.test.sh | 0 | 81 |
+| .github/scripts/retry.test.sh | 0 | 8 |
+| .github/scripts/snapcraft-close.test.sh | 0 | 8 |
+| .github/scripts/snap-release.test.sh | 0 | 42 |
+| tests/configure-ezviz.test.sh | 0 | 13 |
+| tests/configure-rtsp.test.sh | 0 | 29 |
+| tests/disk-guard.test.sh | 0 | 49 |
+| tests/elf-census.test.sh | 0 | 7 |
+| tests/frigate-db-quiesce.test.sh | 0 | 31 |
+| tests/frigate-db-restore.test.sh | 0 | 20 |
+| tests/go2rtc-auth.test.sh | 0 | 66 |
+| tests/go2rtc-run.test.sh | 0 | 209 |
+| tests/lib-go2rtc-logs.test.sh | 0 | 12 |
+| tests/lib-rtsp-probe.test.sh | 0 | 16 |
+| tests/lib-rtsp-settle.test.sh | 0 | 22 |
+| tests/lib-rtsp-v12.test.sh | 0 | 24 |
+| tests/m7c-arch.test.sh | 0 | 142 |
+| tests/m9-packaging.test.sh | 0 | 66 |
+| tests/nginx-sources.test.sh | 0 | 16 |
+| tests/pre-refresh.test.sh | 0 | 15 |
+| tests/rtsp-credentials.test.sh | 0 | 47 |
+| tests/snap-census.test.sh | 0 | 15 |
+| tests/soak-sweep.test.sh | 0 | 58 |
+| tests/w16-refresh.test.sh | 0 | 17 |
+| tests/w23-packaging.test.sh | 0 | 25 |
+| tests/wheel-census.test.sh | 0 | 9 |
+| tests/arm64-vm/battery.test.sh | 0 | 36 |
+| tests/arm64-vm/lib-checks.test.sh | 0 | 14 |
+| tests/arm64-vm/vm.test.sh | 0 | 17 |
+| tests/ezviz/probe-run.test.sh | 0 | 80 |
+| tests/ezviz/serve-ezviz.test.sh | 0 | 70 |
+| tests/hub/coverage.test.sh | 0 | 22 |
+| tests/hub/ezviz-ledger.test.sh | 0 | 28 |
+| tests/hub/ha-check.test.sh | 0 | 79 |
+| tests/hub/lockdown-anon-check.test.sh | 0 | 46 |
+| tests/hub/lockdown-conf-check.test.sh | 0 | 26 |
+| tests/hub/lockdown-fallback.test.sh | 0 | 147 |
+| tests/hub/lockdown-guard.test.sh | 0 | 157 |
+| tests/hub/lockdown-health.test.sh | 0 | 51 |
+| tests/hub/lockdown-inventory.test.sh | 0 | 39 |
+| tests/hub/lockdown-mqtt-auth.test.sh | 0 | 46 |
+| tests/hub/lockdown-runbook.test.sh | 0 | 47 |
+| tests/hub/lockdown-shield.test.sh | 0 | 65 |
+| tests/hub/make-clips.test.sh | 0 | 44 |
+| tests/hub/make-config.test.sh | 0 | 233 |
+| tests/hub/observe.test.sh | 0 | 122 |
+| tests/hub/power-check.test.sh | 0 | 29 |
+| tests/hub/probe.test.sh | 0 | 59 |
+| tests/hub/serve.test.sh | 0 | 24 |
+| tests/hub/ssh-exec.test.sh | 0 | 43 |
+| tests/hub/watch.test.sh | 0 | 98 |
+| tests/lib/harness-arch.test.sh | 0 | 15 |
+| tests/lib/nginx-settle.test.sh | 0 | 12 |
+| CI=true tests/go2rtc-auth.test.sh | 0 | 66 |
+
 ## Follow-ups (none fixed here)
 
 - go2rtc's unauthenticated loopback `/api/config` returns the raw `go2rtc.yaml` and accepts POST/PATCH plus restart from any local process; camera passwords in it are an existing local exposure (spec E2).
