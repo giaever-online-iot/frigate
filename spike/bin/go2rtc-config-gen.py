@@ -121,6 +121,7 @@ EMPTY_DEFAULT_REF_RE = re.compile(r"\$\{[^}:]+:\s*\}")
 REF_RE = re.compile(r"\$\{[^}]+\}")
 GO2RTC_REF_RE = re.compile(r"\$\{([^}{]+)\}")   # go2rtc v1.9.14 pkg/creds ReplaceVars
 CRED_VALUE_RE = re.compile(r"[A-Za-z0-9_-]+")    # R31-I2a / R33: one line, URL- and YAML-safe
+R41_TOKEN = "R41ref"                             # R41: stands in for any reference; a str in every YAML position
 
 
 class QuotedStr(str):
@@ -254,10 +255,50 @@ def ref_names(text):
     return names
 
 
+class _Pairs(list):
+    """R41: a mapping loaded as its (key, value) pairs, so two keys that become equal stay two entries."""
+
+
+class _PairLoader(yaml.SafeLoader):
+    pass
+
+
+_PairLoader.add_constructor("tag:yaml.org,2002:map", lambda l, n: _Pairs(l.construct_pairs(n, deep=True)))
+
+
+def _r41_shape(node):
+    """R41: NODE with every reference in a str replaced by R41_TOKEN and every mapping as its sorted pairs."""
+    if isinstance(node, str):
+        return GO2RTC_REF_RE.sub(R41_TOKEN, node)
+    if isinstance(node, (dict, _Pairs)):
+        pairs = node.items() if isinstance(node, dict) else node
+        return ("map", sorted(((_r41_shape(k), _r41_shape(v)) for k, v in pairs), key=repr))
+    if isinstance(node, (list, tuple)):
+        return [_r41_shape(v) for v in node]
+    if isinstance(node, (set, frozenset)):
+        return ("set", sorted((_r41_shape(v) for v in node), key=repr))
+    return node
+
+
+def refs_keep_structure(text, cfg):
+    """R41: go2rtc substitutes each match of its reference regex in TEXT (a match spans lines, quotes and ": ") and
+    parses the result. With one safe token in place of every match, the text must still parse, and to the tree CFG
+    with the same replacement in every str key and value. A reference that starts in one scalar and ends in another
+    swallows the YAML between them and fails this, whatever its value and wherever go2rtc would resolve it from."""
+    try:
+        got = yaml.load(GO2RTC_REF_RE.sub(R41_TOKEN, text), Loader=_PairLoader)
+    except (yaml.YAMLError, ValueError):   # ValueError: a scalar that became, say, an impossible date
+        return False
+    return repr(_r41_shape(got)) == repr(_r41_shape(cfg))
+
+
 def quote_refs(node):
-    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted."""
+    """R34: every str value holding a ${...} reference, anywhere in the tree, is emitted double-quoted. So is every
+    such str key (R41): in a plain key a default such as *a or [a, or the value "-" before a space, breaks the YAML."""
     items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
     for k, v in list(items):
+        if isinstance(node, dict) and isinstance(k, str) and "${" in k:
+            del node[k]; k = QuotedStr(k); node[k] = v   # deleted first: assigning to an equal key keeps the old key object
         if isinstance(v, str) and "${" in v:
             node[k] = QuotedStr(v)
         else:
@@ -473,12 +514,12 @@ def main() -> int:
     rtsp = cfg["rtsp"]
     scope = listen_scope(rtsp.get("listen"))
 
-    # --- 6c. ${...} references (W-16 R33/R34). go2rtc substitutes ${NAME} into this file's TEXT before parsing it, from
-    # its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its process
+    # --- 6c. ${...} references (W-16 R33/R34/R41). go2rtc substitutes ${NAME} into this file's TEXT before parsing it,
+    # from its own env: section first, then $CREDENTIALS_DIRECTORY/NAME (go2rtc-run checks those files), then its process
     # environment (snapd's, not operator input: out of scope). A value that breaks the YAML makes go2rtc run on its
-    # defaults (an anonymous API and RTSP on every interface), so every str value holding a reference is emitted
-    # double-quoted, where the [A-Za-z0-9_-] alphabet is always safe (R34), and step 5 checks the referenced env:
-    # values on the text it writes (R33/R39). Before step 7 so serve-ezviz's 9m cut keeps it. -------------------------
+    # defaults (an anonymous API and RTSP on every interface), so every str key or value holding a reference is emitted
+    # double-quoted, where the [A-Za-z0-9_-] alphabet is always safe (R34), and step 5 checks the referenced env: values
+    # (R33/R39) and the reference boundaries (R41) on the text it writes. Before step 7 so serve-ezviz's 9m cut keeps it.
     quote_refs(cfg)
 
     # --- 7. force the API settings the re-arm relies on (D20), unconditional -----------
@@ -506,6 +547,11 @@ def main() -> int:
         if name in env and not (isinstance(env[name], str) and CRED_VALUE_RE.fullmatch(env[name])):
             log("ERROR go2rtc env %s referenced as ${%s} is not one line of A-Z a-z 0-9 - _; refusing" % (name, name))
             return 1
+    # R41: every reference must lie inside one scalar; with R31/R33 (a substituted value is one line of [A-Za-z0-9_-])
+    # and R34 (double quotes) a substitution then never changes the YAML's structure. Refused like R33: nothing written.
+    if not refs_keep_structure(text, cfg):
+        log("ERROR a ${...} reference crosses a YAML scalar boundary; refusing")
+        return 1
     os.umask(0o077)
     try:
         # Write to a temp sibling then rename, so a crash mid-write can't leave go2rtc a

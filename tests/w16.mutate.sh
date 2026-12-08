@@ -108,6 +108,14 @@ mutate "R36c name cut at the last colon"        $R 's/REF=\$\{REF%%:\*\}/REF=\${
 mutate "R36d leading colon split like any other" $R 's/""\|:\*\) ;;/"") ;;/' go2rtc-run
 mutate "H9 hook skips when starting == applied, ignoring requested" $H 's/\[ "\$W" = "\$S" \] &&/true \&\&/' configure-rtsp
 # FW3 fix round 3 (R39, R40): the env: check reads the text go2rtc reads, keys included.
-mutate "R33 walks the parsed config"            $G 's/sorted\(ref_names\(text\)\)/sorted(ref_names(__import__("json").dumps(cfg, default=str)))/' gen   # each key and value quoted apart, as a tree walk sees them
-mutate "R40 a whole-key reference not scanned"  $G 's/sorted\(ref_names\(text\)\)/sorted(ref_names(re.sub(r"(?m)^( *)\\\x24\\{[^}]*\\}:", r"\\1x:", text)))/' gen
+# "R33 walks the parsed config" (round 3) is gone: since R41 quotes every key holding a reference and refuses a reference that
+# crosses a scalar boundary, a tree walk finds every name the text scan finds, so that mutant weakens nothing.
+mutate "R40 a whole-key reference not scanned"  $G 's/sorted\(ref_names\(text\)\)/sorted(ref_names(re.sub(r"(?m)^( *)\\x22\\\x24\\{[^}]*\\}\\x22:", r"\\1x:", text)))/' gen
+# FW3 fix round 4 (R41): a reference must lie inside one scalar of the text go2rtc reads.
+mutate "R41 structural check skipped"           $G 's/if not refs_keep_structure\(text, cfg\):/if False:/' gen
+mutate "R41 parse success only, no comparison"  $G 's/return repr\(_r41_shape\(got\)\) == repr\(_r41_shape\(cfg\)\)/return True/' gen
+mutate "R41 a parse failure accepted"           $G 's/(    except \(yaml\.YAMLError, ValueError\):.*\n        return) False\n    return repr/$1 True\n    return repr/' gen
+mutate "R41 mappings loaded as dicts"           $G 's/_Pairs\(l\.construct_pairs\(n, deep=True\)\)\)/dict(l.construct_pairs(n, deep=True)))/' gen   # two whole-key references in one mapping collapse
+mutate "E-R41 structural check skipped (real go2rtc-run)" $G 's/if not refs_keep_structure\(text, cfg\):/if False:/' go2rtc-auth
+mutate "R41 reference keys left plain"          $G 's/        if isinstance\(node, dict\) and isinstance\(k, str\) and "\x24\{" in k:\n.*\n//' gen
 exit "$bad"
