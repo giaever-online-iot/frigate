@@ -61,5 +61,13 @@ mutate "N6 one fetch try too many"         's/k <= FETCH_ATTEMPTS; k\+\+/k <= FE
 mutate "N7 skip snap_ok on a fetch"        's/if \[ "\$c" -eq 0 \] && snap_ok "\$dest"; then   # N7/if [ "\$c" -eq 0 ]; then   # N7/'
 mutate "N17 skip the file-name check"      's/^    if [^\n]*   # N17$/    if false; then   # N17/m'
 mutate "N21 no delay between fetch tries"  's/\n        if \[ "\$k" -gt 1 \]; then sleep "\$RETRY_DELAY"; fi//'
+mutate "C1 clean up before the group is gone" 's/(    if ! stop_group "\$sc_pid"; then return 0; fi   # N1)/    cleanup_attempt "\$attempt" "\$path"\n$1/'
+mutate "C2 clean up before the last fetch"   's/(\n    fetch_missing\n)/\n    cleanup_attempt "\$attempt" "\$path"$1/'
+mutate "C3 clean up exit-75 attempts too"    's/if \[ "\$fetching" -eq 1 \] && \[ -n "\$path" \]; then   # D15/path="\$\{path:-\$(build_path "\$LOG")\}"; if [ -n "\$path" ]; then   # D15/'
+mutate "C4 a cleanup failure decides"        's/\|\| :   # C4/|| exit 1   # C4/'
+mutate "C5 drop the cleanup timeout"         's/timeout -s TERM -k 5 "\$CLEANUP_TIMEOUT" "\$SNAPCRAFT_PYTHON"/"\$SNAPCRAFT_PYTHON"/'
+mutate "C6 clean up only the last attempt"   's/\n    if \[ "\$fetching" -eq 1 \] && \[ -n "\$path" \]; then   # D15\n        cleanup_attempt [^\n]*\n    fi//; s/\ndone\n/\ndone\n[ "\$fetching" -eq 1 ] \&\& [ -n "\$path" ] \&\& cleanup_attempt "\$attempt" "\$path"\n/'
+mutate "C7 drop set +x around the helper"    's/    set \+x   # C7 D19/    :   # C7 D19/'
+mutate "C8 launchpadlib cache in ./"         's/--cache-dir "\$TMPD\/lpcache"/--cache-dir ".\/.lpcache"/'
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED or did not apply."
 exit "$bad"

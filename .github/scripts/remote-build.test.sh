@@ -326,6 +326,31 @@ case "$kind" in
     exit "$rc" ;;
 esac
 EOF
+  cat > "$bin/snapcraft-python" <<'EOF'
+#!/usr/bin/env bash
+# SNAPCRAFT_PYTHON stub (W-29): never contacts Launchpad. Each call appends
+# "<seq>|<argv>|alive=<snapcraft stub still running 0/1>|active=<fetch tries running>|tmptoken=<0/1>"
+# to $W/helper.calls, and writes a file into the --cache-dir it is given (case 27).
+# STUB_HELPER: ok (default, prints "deleted") | already-gone ("gone") | busy ("busy Currently
+# building") | fail (exit 1; a body holding SECRET-TOKEN on stdout and stderr) | hang (ignores TERM,
+# runs about 20 s) | nolib (prints "nolib", exit 3).
+. "$STUB_WORK/bin/stub-lib.sh"
+alive=0; p="$(cat "$W/sc.pid" 2>/dev/null)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1
+active="$(cat "$W/curl.active" 2>/dev/null || echo 0)"
+cache=""; prev=""; for x in "$@"; do [ "$prev" = --cache-dir ] && cache="$x"; prev="$x"; done
+tok=0; [ -n "$cache" ] && grep -rqs SECRET-TOKEN "$(dirname "$cache")" && tok=1
+echo "$(seq_next)|$*|alive=$alive|active=$active|tmptoken=$tok" >> "$W/helper.calls"
+echo "$EPOCHSECONDS" >> "$W/helper.t0"   # plan rev 2: real start time (date is the fake clock), case 24
+[ -n "$cache" ] && mkdir -p "$cache" && echo cached > "$cache/stub-cache-file"
+case "${STUB_HELPER:-ok}" in
+  ok) echo deleted ;;
+  already-gone) echo gone ;;
+  busy) echo "busy Currently building" ;;
+  fail) echo '{"error": "SECRET-TOKEN in a response body"}'; echo 'Traceback: SECRET-TOKEN' >&2; exit 1 ;;
+  hang) trap '' TERM; for i in $(seq 1 200); do /bin/sleep 0.1; done; echo hang >> "$W/helper.selfend"; echo deleted ;;
+  nolib) echo nolib; exit 3 ;;
+esac
+EOF
   cat > "$bin/mv" <<'EOF'
 #!/usr/bin/env bash
 # mv stub (W-29): moves, then logs "<seq>|mv|<target's base name>" in $W/writes, so a test can see
@@ -335,7 +360,7 @@ EOF
 for last; do :; done
 echo "$(seq_next)|mv|$(basename "$last")" >> "$W/writes"
 EOF
-  chmod +x "$bin/curl" "$bin/mv"
+  chmod +x "$bin/curl" "$bin/mv" "$bin/snapcraft-python"
   chmod +x "$bin/unsquashfs" "$bin/date" "$bin/sleep" "$bin/snapcraft"
   echo "$work"
 }
@@ -346,6 +371,15 @@ run() { # $1 = work, $2 = archs, then env assignments -> stdout+stderr of the sc
       STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" HOME="$work/home" \
       "$@" timeout 120 bash "$RB" "$archs" ) 2>&1
 }
+hcalls() { [ -f "$1/helper.calls" ] && wc -l < "$1/helper.calls" | tr -d ' ' || echo 0; }   # work
+hcall()  { sed -n "${2}p" "$1/helper.calls" 2>/dev/null; }                                # work, nth
+runx() { # run() under bash -x (case 26)
+  local work="$1" archs="$2"; shift 2
+  ( cd "$work/proj" && env PATH="$work/bin:$PATH" MAX_ATTEMPTS=3 RETRY_DELAY=0 TMPDIR="$work" \
+      STUB_WORK="$work" SNAPCRAFT_PYTHON="$work/bin/snapcraft-python" HOME="$work/home" \
+      "$@" timeout 120 bash -x "$RB" "$archs" ) 2>&1
+}
+proj_files() { find "$1/proj" -path "$1/proj/.git" -prune -o -type f ! -name snapcraft.yaml -print | sed "s|^$1/proj/||" | sort | tr '\n' ' ' | sed 's/ $//'; }
 snaps_line() { printf '%s\n' "$1" | grep -oE 'snaps=[0-9]+' | tail -1; }
 log_n()    { local n; n="$(grep -c -- "$2" "$1/curl.log" 2>/dev/null)"; echo "${n:-0}"; }       # work, pattern: 0 when there is no curl.log
 curl_n()   { log_n "$1" "^[0-9]*|$2|"; }                                                          # work, kind
@@ -802,6 +836,94 @@ work="$(setup lp)"
 out="$(run "$work" amd64,arm64 STUB_FILENAME_amd64='frigate_0.18.2%2Bgit_amd64.snap')"
 check "case 17+: placed as the decoded name" "present" "$( [ -e "$work/proj/frigate_0.18.2+git_amd64.snap" ] && echo present || echo absent )"
 check "case 17+: 2 valid snaps, no warning"  "snaps=2 0" "$(snaps_line "$out") $(warned "$out" "file name is not")"
+rm -rf "$work"
+
+# --- D15/D16/D19 (cases 20, 27): an attempt the script stopped is cleaned up once, with its exact
+#     path, after snapcraft's group is gone and after the last fetch try; the cache and the
+#     helper's stderr stay in the temp dir ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64)"
+id="$(field "$work" 1 2)"
+check "case 20: the helper is called once" "1" "$(hcalls "$work")"
+check "case 20: with this attempt's exact identity" "1" "$(hcall "$work" 1 | grep -cE "^[0-9]+\|-I [^ ]*/lp-cleanup\.py attempt --path ~owner/project/\+git/snapcraft-frigate-$id --snap-name frigate --credentials $work/home/\.local/share/snapcraft/launchpad-credentials --cache-dir $work/remote-build-tmp\.[^/ ]+/lpcache\|")"
+check "case 20: snapcraft's group gone, no fetch running" "alive=0 active=0" "$(hcall "$work" 1 | grep -oE 'alive=[01]|active=[0-9]+' | tr '\n' ' ' | sed 's/ $//')"
+check "case 20: after the last fetch try ended" "yes" "$( [ "$(hcall "$work" 1 | cut -d'|' -f1)" -gt "$(grep -E '^[0-9]+\|end\|' "$work/curl.log" | cut -d'|' -f1 | sort -n | tail -1)" ] && echo yes || echo no )"
+check "case 20: says it deleted them" "1" "$(printf '%s\n' "$out" | grep -cx "cleanup attempt 1: deleted recipe and repository snapcraft-frigate-$id")"
+check "case 10: no token in the temp dir at cleanup time" "tmptoken=0" "$(hcall "$work" 1 | grep -oE 'tmptoken=[01]')"
+check "case 27: ./ holds only the snaps"   "frigate_0.18.2_amd64.snap frigate_0.18.2_arm64.snap" "$(proj_files "$work")"
+check "case 27: the temp dir is removed"   "0" "$(find "$work" -maxdepth 1 -name 'remote-build-*' | wc -l | tr -d ' ')"
+rm -rf "$work"
+
+# --- case 21: a rebuild: each attempt is cleaned up with its own build name, never one twice ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_FETCH_amd64=stall,stall,stall,ok)"
+check "case 21: one cleanup per attempt"       "2" "$(hcalls "$work")"
+check "case 21: attempt 1's name, then 2's"    "snapcraft-frigate-$(field "$work" 1 2) snapcraft-frigate-$(field "$work" 2 2)" \
+  "$(grep -oE 'snapcraft-frigate-[0-9a-f]{32}' "$work/helper.calls" | tr '\n' ' ' | sed 's/ $//')"
+check "case 21: both lines in the log"         "2" "$(printf '%s\n' "$out" | grep -c '^cleanup attempt [12]: deleted recipe and repository snapcraft-frigate-')"
+rm -rf "$work"
+
+# --- D15 (case 22): not cleaned up: an exit-75 attempt, an attempt whose path was never found,
+#     an attempt that failed before Fetching (their builds may still run: left for the sweep) ---
+for knob in STUB_EXIT75=1 STUB_PATH_IN=none STUB_FAIL_BEFORE_FETCH=1; do
+  work="$(setup lp)"
+  out="$(run "$work" amd64,arm64 "$knob" STUB_DL_SECS=0)"
+  check "case 22 ($knob): no cleanup" "0" "$(hcalls "$work")"
+  rm -rf "$work"
+done
+
+# --- D17/D19 (case 23): a failing helper: one fixed warning; snaps=, the exit code and the snaps
+#     in place are unchanged; its text (with SECRET-TOKEN) is never printed ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_HELPER=fail)"
+rc=$?
+check "case 23: one fixed warning"           "1" "$(warned "$out" 'cleanup attempt 1: unexpected helper result (exit 1); left for the sweep')"
+check "case 23: snaps= and exit 0 unchanged" "snaps=2 0" "$(snaps_line "$out") $rc"
+check "case 23: the snaps stay in place"     "FETCHED amd64|FETCHED arm64" "$(content "$work" amd64)|$(content "$work" arm64)"
+check "case 23: no output line has the token" "0" "$(no_token "$out")"
+rm -rf "$work"
+# --- D17: the other answers map to their fixed lines ---
+for pair in "already-gone|cleanup attempt 1: nothing to delete (already gone)" \
+            "busy|::warning::cleanup attempt 1: a build is Currently building; left for the sweep" \
+            "nolib|::warning::Launchpad cleanup skipped: no snapcraft Python with launchpadlib"; do
+  work="$(setup lp)"
+  out="$(run "$work" amd64,arm64 STUB_HELPER="${pair%%|*}")"
+  check "D17 (${pair%%|*}): its line" "1" "$(printf '%s\n' "$out" | grep -cxF -- "${pair#*|}")"
+  rm -rf "$work"
+done
+
+# --- D17 (case 24): a helper that hangs and ignores TERM is ended by its timeout; the run goes on ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 STUB_HELPER=hang CLEANUP_TIMEOUT=2)"
+t1=$EPOCHSECONDS
+# plan rev 2: time the cleanup span only, from the helper's own start to the run's end. Both fetches
+# are done by then, so only the script's last lines follow the cleanup. The hang stub runs about
+# 20 s unless it is killed at 2 + 5 s.
+span=$(( t1 - $(head -n1 "$work/helper.t0" 2>/dev/null || echo "$t1") ))
+check "case 24: ended, not run to its end"   "absent" "$( [ -e "$work/helper.selfend" ] && echo present || echo absent )"
+check "case 24: says it timed out"           "1" "$(warned "$out" 'cleanup attempt 1: timed out after 2s; left for the sweep')"
+check "case 24: helper started"              "1" "$(hcalls "$work")"
+check "case 24: cleanup within 2 + 5 s (+3 s slack)" "yes" "$( [ "$span" -le 10 ] && echo yes || echo "no (${span}s)" )"
+check "case 24: the run goes on"             "snaps=2" "$(snaps_line "$out")"
+rm -rf "$work"
+
+# --- D16 (case 25): no snapcraft Python: one warning, no call, the run goes on ---
+work="$(setup lp)"
+out="$(run "$work" amd64,arm64 SNAPCRAFT_PYTHON="$work/no-such-python")"
+check "case 25: one warning"     "1" "$(warned "$out" 'Launchpad cleanup skipped: no snapcraft Python with launchpadlib')"
+check "case 25: no helper call"  "0" "$(hcalls "$work")"
+check "case 25: the run goes on" "snaps=2" "$(snaps_line "$out")"
+rm -rf "$work"
+
+# --- D19 (case 26): under bash -x, neither the credentials' content nor the helper's command
+#     appears in any line ---
+work="$(setup lp)"
+mkdir -p "$work/home/.local/share/snapcraft"
+echo 'SECRET-CRED' > "$work/home/.local/share/snapcraft/launchpad-credentials"
+out="$(runx "$work" amd64,arm64)"
+check "case 26: the helper was called"        "1" "$(hcalls "$work")"
+check "case 26: the credentials' content in no line" "0" "$(printf '%s\n' "$out" | grep -c SECRET-CRED)"
+check "case 26: no xtrace line shows the helper's command" "0" "$(printf '%s\n' "$out" | grep -E '^\++ ' | grep -c 'lp-cleanup\.py')"
 rm -rf "$work"
 
 [ "$fail" -eq 0 ] && echo "All remote-build tests passed." || echo "Some remote-build tests FAILED."

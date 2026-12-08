@@ -38,6 +38,12 @@
 # with less than 1 s left: snapcraft reads --launchpad-timeout=0 as "no timeout"
 # and a negative value as an internal error.
 #
+# Fetch (D2-D5): at "Fetching build artifacts..." the script resolves the artifact URLs, stops
+# snapcraft's group, and downloads each arch itself with a stall limit and bounded tries.
+# Cleanup (D15-D17): after an attempt that reached Fetching with a known build path, the helper
+# lp-cleanup.py deletes that attempt's Launchpad recipe and repository, bounded by CLEANUP_TIMEOUT.
+# It never decides the build, and nothing it prints is echoed: only fixed lines reach the log.
+#
 # Usage:  remote-build.sh <comma-separated-archs>        # e.g. amd64,arm64,armhf
 # Env:    MAX_ATTEMPTS (default 3), RETRY_DELAY seconds (default 15),
 #         BUILD_BUDGET seconds for all attempts (default 21600 - 1200 - 2400 x archs, D6a:
@@ -47,13 +53,16 @@
 #         FETCH_STALL_SECS seconds of stall before a download is cut (default 300),
 #         STOP_GRACE seconds a stopped child gets before KILL (default 10),
 #         TIMEOUT_GRACE seconds added to the budget left for the snapcraft timeout (default 60),
-#         CLEANUP_TIMEOUT seconds the Launchpad cleanup may take (default 60)
+#         CLEANUP_TIMEOUT seconds the Launchpad cleanup may take (default 60),
+#         SNAPCRAFT_PYTHON snapcraft's own Python, which has launchpadlib
+#           (default /snap/snapcraft/current/bin/python)
 #         (a value that is not an integer in range gets a ::warning:: and the default)
 #         GITHUB_OUTPUT (optional) — receives "snaps=<valid-count>"
 # Exit:   0 always (partial-tolerant).
 set -uo pipefail
 
 ARCHS="${1:?usage: remote-build.sh <archs>, e.g. amd64,arm64,armhf}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # $1 = variable name, $2 = default, $3 = smallest valid value. Keeps the variable if it
 # holds an integer >= $3; otherwise warns (on stdout, where the Actions runner reads
 # workflow commands) and sets the default.
@@ -82,6 +91,8 @@ int_or_default FETCH_STALL_SECS 300 1
 int_or_default STOP_GRACE 10 0
 int_or_default TIMEOUT_GRACE 60 0
 int_or_default CLEANUP_TIMEOUT 60 1
+# D16: snapcraft's own Python, which has launchpadlib (the runner's apt Python has not).
+SNAPCRAFT_PYTHON="${SNAPCRAFT_PYTHON:-/snap/snapcraft/current/bin/python}"
 
 # The snap's name: the artifacts are <name>_<version>_<arch>.snap (D5), the build ids
 # snapcraft-<name>-<32 hex> (D15).
@@ -269,6 +280,41 @@ place() {
     mv "$TMPD/fetch.$a" "./$name"
 }
 
+# D15-D17, D19: delete this attempt's Launchpad recipe and repository with lp-cleanup.py. It never
+# decides the build: its result only adds one line, and the caller ignores its status. It takes at
+# most CLEANUP_TIMEOUT + 5 s. Only the helper reads the credentials file. Its stderr goes to a temp
+# file that is never printed, its cache to the temp dir, and xtrace is off around the call. Its
+# answer is printed only through the fixed lines below, never echoed.
+cleanup_attempt() { # $1 attempt, $2 build path
+    local xt=0
+    case "$-" in *x*) xt=1 ;; esac
+    set +x   # C7 D19
+    local name="${2##*/}" helper="$HERE/lp-cleanup.py" res rc line
+    local creds="$HOME/.local/share/snapcraft/launchpad-credentials"
+    if ! [ -x "$SNAPCRAFT_PYTHON" ]; then
+        echo "::warning::Launchpad cleanup skipped: no snapcraft Python with launchpadlib"
+        [ "$xt" -eq 0 ] || set -x
+        return 0
+    fi
+    res="$(timeout -s TERM -k 5 "$CLEANUP_TIMEOUT" "$SNAPCRAFT_PYTHON" -I "$helper" attempt --path "$2" \
+        --snap-name "$snap_name" --credentials "$creds" --cache-dir "$TMPD/lpcache" 2>>"$TMPD/cleanup.err")"   # C5 C8
+    rc=$?
+    res="${res%%$'\n'*}"
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then line="::warning::cleanup attempt ${1}: timed out after ${CLEANUP_TIMEOUT}s; left for the sweep"
+    elif [ "$rc" -eq 3 ] && [ "$res" = nolib ]; then line="::warning::Launchpad cleanup skipped: no snapcraft Python with launchpadlib"
+    elif [ "$rc" -ne 0 ]; then line="::warning::cleanup attempt ${1}: unexpected helper result (exit ${rc}); left for the sweep"
+    elif [ "$res" = deleted ]; then line="cleanup attempt ${1}: deleted recipe and repository ${name}"
+    elif [ "$res" = gone ]; then line="cleanup attempt ${1}: nothing to delete (already gone)"
+    elif [[ "$res" =~ ^busy\ ([A-Za-z\ ]{1,40})$ ]]; then line="::warning::cleanup attempt ${1}: a build is ${BASH_REMATCH[1]}; left for the sweep"
+    elif [[ "$res" =~ ^refused\ (owner|project|name|link)$ ]]; then line="::warning::cleanup attempt ${1}: refused (${BASH_REMATCH[1]} check); left for the sweep"
+    elif [[ "$res" =~ ^error\ (http\ [0-9]{3}|[A-Za-z_][A-Za-z0-9_]{0,60})$ ]]; then line="::warning::cleanup attempt ${1}: ${res}; left for the sweep"
+    else line="::warning::cleanup attempt ${1}: unexpected helper result (exit ${rc}); left for the sweep"
+    fi
+    echo "$line"
+    [ "$xt" -eq 0 ] || set -x
+    return "$rc"
+}
+
 # D2/D3: at "Fetching build artifacts..." find the artifact URLs. Only with URLs in hand is
 # snapcraft stopped and the fetch done here (Task 4). Otherwise snapcraft downloads as before,
 # bounded by D6.
@@ -346,6 +392,13 @@ while :; do
     t1="$(date +%s)"
     echo "::endgroup::"
     took=$((t1 - t0)); used=$((t1 - start))
+    # D15: clean up an attempt that reached Fetching with its build path known. Its builds were
+    # final there (snapcraft's monitor returns only then), its fetch tries are over (on_fetching
+    # returned) and snapcraft is gone (wait). An exit 75 or an early error never gets here: its
+    # builds may still run, so it is left for the sweep (D18). Not counted in `took` (D17).
+    if [ "$fetching" -eq 1 ] && [ -n "$path" ]; then   # D15
+        cleanup_attempt "$attempt" "$path" || :   # C4 D17: never decides the build
+    fi
     if [ "$rc" -eq 75 ]; then
         # snapcraft sets its deadline after t0, so the deadline cannot end an attempt
         # shorter than `left`; a shorter one ended on a Launchpad call that timed out.
