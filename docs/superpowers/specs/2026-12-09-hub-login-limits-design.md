@@ -4,8 +4,11 @@
 small module, a few lines in the configure hook, test updates, and one tool fix. No new daemon, no change to go2rtc,
 Frigate, T-END's classes or the ledger format.
 
-**Status:** draft for spec review, 2026-12-09. Revision 2: D3 is decided by his answer to Q2 (Q2.a1, 9 Dec); no other
-change from revision 1.
+**Status:** draft for his approval, 2026-12-09. Revision 3.
+**Fix log:**
+- Revision 2: D3 is decided by his answer to Q2 (Q2.a1, 9 Dec); no other change from revision 1.
+- Revision 3: the spec review of revision 2 (card W-33 A2, `review/w33-spec` `37c6ce5`, approve_with_changes) folded
+  in: F1 to F9, each marked *(rev 3, Fn)*. Nothing else changed.
 **Builds on:** the W-23 design (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, called "W-23 spec"):
 its D4 (the login budget), T-END (§4.3) and D7 (state in `$SNAP_COMMON`). Also the W-27 design
 (`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`). Everything in them stays as it is, except where a
@@ -36,19 +39,22 @@ W-33 does with it.
 
 | Where | What assumes 3 | W-33 |
 |---|---|---|
-| `ezviz_source/constants.py:8,15` | `CAP_ATTEMPTS = 3`, `LATCH_ROW = 3` | kept as the W-23 values for tests; new defaults of 10 sit beside them (D1, D6) |
+| `ezviz_source/constants.py:8,15` | `CAP_ATTEMPTS = 3`, `LATCH_ROW = 3` | the names are removed; the W-23 values for tests and the new defaults of 10 take their place under new names (D1, D6; *rev 3, F2*) |
 | `ezviz_source/policy.py:88` | `row >= C.LATCH_ROW` | reads the effective latch value (D6) |
 | `ezviz_source/policy.py:112-113` | rung 4+ waits `attempts[-C.CAP_ATTEMPTS] + WINDOW_S` | see D3 |
 | `ezviz_source/policy.py:119` | the cap: `attempts[-C.CAP_ATTEMPTS] + WINDOW_S` when the window is full | reads the effective cap (D6) |
 | `ezviz_source/gate.py:36` | the line `attempt n/3 in window` (via `C.CAP_ATTEMPTS`) | prints the effective cap (D8) |
 | `ezviz_source/check.py:34`, `unlatch.py:52` | `policy.decide(...)` with the constants | pass the effective limits (D6, D8) |
-| `tests/hub/ezviz-ledger.sh:74,85` | a rolling hour with `> 3` attempts makes it exit 1 | compares with the hub's effective cap (D8) |
+| `tests/hub/ezviz-ledger.sh:14,74,85` | a rolling hour with `> 3` attempts makes it exit 1, and the exit-code comment at `:14` says `> 3` *(rev 3, F3: `:14` added)* | compares with the hub's effective cap, and the comment says so (D8) |
 | `tests/hub/observe.sh` | nothing: it only labels helpers | unchanged (checked) |
 | `tests/ezviz/test_runtime.py:30` | pins `(3, 3600, 60, (60, 300, 900), 3)` | pins the new defaults (D9) |
-| `tests/ezviz/test_policy.py` | about ten tests build rows or windows of 3 (E7-E10, E11, `test_fourth_attempt_in_60_min_refused`, `test_ladder_climbs_60_300_900_then_window`, J2, the W-27 stall tests) | they run at an explicit 3/3 and keep proving the logic; new tests at 10/10 (D9) |
+| `tests/ezviz/test_policy.py` | about ten tests build rows or windows of 3 (E7-E10, E11, `test_fourth_attempt_in_60_min_refused`, J2, the W-27 stall tests) | they run at an explicit 3/3 and keep proving the logic; new tests at 10/10 (D9) |
+| `tests/ezviz/test_policy.py` `test_ladder_climbs_60_300_900_then_window` | rung 4 waits for the 3-per-hour window: `[61, 362, 3600, 3661]` | **rewritten** *(rev 3, F1)*: D3 removes that rule at every cap, so at 3/3 the 4th value becomes 4501 (checked: with D3 applied and the limits at 3/3, 33 of 34 tests pass and this one gives `[61.0, 362.0, 3600.0, 4501.0]`). It is renamed for the repeated rung (D9) |
 | `tests/ezviz/test_helper_s15.py:84,102` (J2, K3), `test_helper_s1.py` | real helper processes that latch after 3 | run with a 3/3 limits file (D9) |
-| `tests/ezviz/serve-ezviz.test.sh:400` | seeds 3 attempts to get `budget_wait` | seeds a 3/3 limits file, or 10 attempts (the plan picks) (D9) |
-| `tests/hub/ezviz-ledger.test.sh:21-22` | case b: 4 attempts in an hour exits 1 | at the effective cap (D9) |
+| `tests/ezviz/test_helper_s14.py:56-57,70` (row 2 / row 3), `test_helper_s15.py:54-58` (the "control: row 3"), `test_unlatch.py:65,81`, `test_gate.py:219`, `test_probe.py:175` *(rev 3, F3)* | `policy.decide` calls whose expected class rests on a row or a cap of 3 | pass the W-23 values explicitly (D9) |
+| `tests/ezviz/probe-run.sh:44` and the laptop probe's helper mode (`probe.py --helper`) *(rev 3, F3)* | `--status` decides `latched` with `policy.decide`; `--helper` runs the real gate against a **real camera** from the laptop, in a probe state dir with no `limits.json` | the probe writes a 3/3 limits file into its state dir (D12) |
+| `tests/ezviz/serve-ezviz.test.sh:400`, `:455`, `:474` and the header at `:21-22` *(rev 3, F3: `:455`, `:474` and the header added)* | scenarios 6, 8b and 9 seed 3 attempts to get `budget_wait` | seed a 3/3 limits file, or 10 attempts (the plan picks) (D9) |
+| `tests/hub/ezviz-ledger.test.sh:21-22`, `:50-53`, `:58-59` *(rev 3, F3: `:50-53` and `:58-59` added)* | case b: 4 attempts in an hour exits 1; case n6: three P2 ends give `latched=1`; case op: two P2 ends and an open P2 give `latched=1` | at the effective limits, from the fixture's `limits` section (D8, D9) |
 | `tests/ezviz/frozen_d495a0c/` | its own frozen copy of `constants.py`, pinned by hash (`test_helper_w27.py:27-31`) | **not touched** (D9) |
 | `docs/w23-findings.md:125` | "up to 3 more logins that hour" | reworded to "up to the hourly cap" (D10) |
 | W-23 spec D4, §4.3, §4.5, S1, S8; W-27 spec D3, D4; the W-23 plan | "3 per hour", "three in a row" | records of their time, **not edited**; this spec replaces the two numbers (D10) |
@@ -99,6 +105,10 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
   publishing, E13; the fixed 60 s, E17), for example a go2rtc restart loop.
   *The other choice, not taken (Q2 option 2):* keep the ladder as it is. That is the fastest retry. Its cost is shown
   in §3.
+  *At every cap* *(rev 3, F1)*: D3 replaces W-23's rung-4 rule ("until the window allows", W-23 plan P7) for any
+  value of the settings, 3/3 included. So 3/3 on W-33 code gives today's numbers with D3's pacing, not today's
+  behaviour. For example, a camera that cannot be reached tries at 0, 1.2, 6.3, 60, 75.2 and 90.3 min instead of 0,
+  1.2, 6.3, 60, 61.2 and 66.3 min (A3's sim).
 
 - **D4. An authentication failure still latches at once.** `policy.py:88`,
   `latched = latch_file or auth or row >= <latch value>`: `auth` does not depend on either number. *Proved by* the
@@ -127,10 +137,27 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
   - After its checks, the configure hook writes `$SNAP_COMMON/ezviz/limits.json`, for example
     `{"logins_per_hour": 10, "latch_after": 10}`: root, mode 0600, in a 0700 directory, written to a temporary file,
     fsynced and renamed. The hook always writes the values in effect, set or default.
+  - *Order and directory* *(rev 3, F6)*:
+    - The file is written **after** the unlatch step (`configure:48`), as the last step that can fail. If it were
+      written first and the unlatch then failed, snapd would roll the `snap set` back but the file would keep the new
+      values.
+    - The hook creates `$SNAP_COMMON/ezviz` (0700) when it is missing. At install it does not exist yet: today only
+      the gate makes it.
+    - A write failure fails the hook. During a `snap refresh` that makes snapd undo the refresh. That is accepted: a
+      refresh whose limits cannot be written must not run.
   - A new stdlib module `ezviz_source/limits.py` reads it. `policy.decide` takes the limits as an argument, and the
     gate, `check.py`, `unlatch.py` and `ezviz-ledger.sh` all pass the loaded values. `constants.py` keeps the W-23
     values for tests, `W23_LOGINS_PER_HOUR = W23_LATCH_AFTER = 3`, and adds the defaults
     `DEFAULT_LOGINS_PER_HOUR = DEFAULT_LATCH_AFTER = 10`.
+  - *The names `CAP_ATTEMPTS` and `LATCH_ROW` are removed* *(rev 3, F2)*. *Why:* left at 3 they would be a stale
+    number that some reader takes for the cap in effect, which is what W-25's plan does today (§5). Removed, such a
+    reader fails loudly. The cap in effect is read from `ezviz-ledger.sh`'s `limits` line or from `limits.json`.
+  - *The API* *(rev 3, F8)*: `policy.decide(records, now, *, latch_file, limits)`, where `limits` is keyword-only and
+    has **no default**, so no caller silently gets 10/10. That covers W-26's planned `talk_decide`, `probe-run.sh` and
+    the tests.
+  - *The file schema* *(rev 3, F8)*: exactly the two keys `logins_per_hour` and `latch_after`. Each must be a real
+    integer from 1 to 10. JSON `true` is refused: Python reads it as a `bool`, which `isinstance(x, int)` and
+    `1 <= x <= 10` would both accept as 1. Any other shape counts as `invalid`.
   - *A missing file* means the defaults: an unset setting means the default. *A file that does not parse, or holds a
     value outside 1-10,* means the W-23 values 3 and 3, and the helper prints one fixed line, `limits_invalid`.
     *Why:* a file we cannot trust must never raise the budget.
@@ -158,7 +185,9 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
 
 - **D9. The tests keep proving the W-23 and W-27 logic at 3/3, and new tests prove 10/10 and the settings.**
   - The existing policy and helper tests that build rows or windows of 3 pass the W-23 values explicitly, as an
-    argument or a 3/3 limits file in the test's state directory. Their meaning does not change.
+    argument or a 3/3 limits file in the test's state directory. Their meaning does not change, **except one**
+    *(rev 3, F1)*: `test_ladder_climbs_60_300_900_then_window` is rewritten, because D3 changes the ladder at every
+    cap. Its 4th value goes from 3661 to 4501 at 3/3, and it is renamed for the repeated rung.
   - New tests: at the defaults, the 11th attempt in an hour is refused and the 10th allowed; 9 P2 ends do not latch
     and 10 do; E2 latches at 10/10 (D4); D3's repeated 15-min rung; each limits-file case of D6; D7's lowering and
     raising; the hook's accepts and refusals.
@@ -180,13 +209,30 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
     ezviz.cam2.unlatch=$(date +%s)`, also on his go.
   - The settings stay unset after the deploy, so the defaults (10 and 10) apply.
 
+- **D12. The laptop probe keeps the W-23 budget** *(rev 3, F3)*. `probe.py --helper` and `probe-run.sh` write a
+  3/3 `limits.json` into the probe's own state dir (`<state-dir>/ezviz/limits.json`, the file the loader reads there)
+  before the gate runs. `--status` reads it.
+  - *Why:* the probe logs in to a **real camera** from the laptop, outside the hub's ledger, and those logins count
+    toward the same unmeasured lockout. A probe run is a measurement made on his go, one login per camera, and needs
+    no higher budget.
+  - Under the defaults the probe would silently run at 10/10. W-25's gate GB uses this probe.
+
 ## 5. What this changes for W-25 and W-26 (for the controller; their files are not edited here)
 
 - **W-25** (spec `f113a58`, hub camera audio):
   - Gate GB's "2 logins per camera, inside the 3-an-hour cap" still holds, with more room under 10. The laptop
     probe's login stays outside the hub ledger but counts toward the camera's own lockout, as W-25 already says.
   - W-25 S10's "W-23 S8's login bounds hold" should read "at most the cap in effect per rolling hour".
-  - Nothing in W-25's design depends on 3.
+  - Nothing in W-25's **design** depends on 3. Its **plan** does *(rev 3, F2)*, at rev 3 (`spec/w25-camera-audio`
+    `27683f9`):
+    - Task 4 Step 2 (lines 679-681), H2 (lines 1781-1782) and the rev 3 note (line 1831) read the cap with
+      `grep -E '^CAP_ATTEMPTS = [0-9]+$' …/ezviz_source/constants.py`. After W-33 that name is gone (D6), so the
+      grep finds nothing. Those steps should read the cap from `ezviz-ledger.sh`'s `limits` line (or `limits.json`).
+    - Task 11's private package copy (line 1480) changes `CAP_ATTEMPTS = 100` by `sed` and asserts a three-line diff.
+      After W-33 that constant no longer lifts the budget: the policy reads the limits. The private copy lifts it
+      through its own limits file, or through `DEFAULT_LOGINS_PER_HOUR` with no file, because a file accepts at most
+      10 (D5).
+    - Gate GB uses the laptop probe, which keeps 3/3 (D12).
 - **W-26** (spec `41c0d59`, two-way audio):
   - D5's rule "video `attempt` + `talk_attempt` in the last 3600 s ≤ 1" is "cap − 2" written for a cap of 3: talk
     keeps one login for video. Read literally at a cap of 10 it still allows about one call or sound an hour. Restated
@@ -195,6 +241,14 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
     D5 against the limits in effect.
   - W-26's D6 change to `policy.decide` (counting `talk_attempt`) must sit on the limits argument from D6 here.
   - W-26 must read the same limits file, never its own copy of the numbers.
+  - *(rev 3, F7)* W-26's **plan** (`7ed9867`) as well:
+    - its new `talk_decide(records, now, *, latch_file)` has no limits parameter;
+    - its tests (plan lines 448-510, for example `talk_decide(P2(0) + P2(1000) + P2(2000), …)` → latched) assume
+      3/3 at the defaults;
+    - W-26 S6's "every existing video policy test passes unchanged" is no longer true after W-33's D3 and D6;
+    - W-26 S12 and plan line 855 say "≤ 3 logins of any kind per camera per hour", and its revert note says "video
+      could make 3 logins".
+    Each has to be restated against the limits in effect.
 - **W-27** (merged): D3's "three in a row latch the camera, about 20-25 minutes after the first end" becomes the
   latch value in effect, with §3's timing. No code in W-27 depends on 3 beyond what D9 covers.
 
@@ -206,17 +260,30 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
     latches at once (D4). A lockout that shows up as an authentication failure therefore costs one login.
   - A lockout that shows up as refused connections ends sessions as `net_fail`, which never latches, so those
     attempts would keep coming at up to the cap. D3 slows that to about 4 an hour.
+- **The new sustained worst case** *(rev 3, F4)*. Some ends do not climb the ladder: `stop` (E13) and `unknown_end`
+  after publishing (E17). Those sessions published, so they never latch, and only the cap holds them. A go2rtc
+  restart loop, or a helper that dies after publishing, therefore makes **10 successful logins in about 9-12
+  minutes, every hour, with no end**. That is **241 `login_ok` in 24 h** in A3's sim, against 73 today (3.3 times as
+  many).
 - **What to watch** after the deploy, from `ezviz-ledger.sh`: per camera, `max_attempts_any_60min` (≤ the cap),
   `login_ok` against `attempts`, the `ends=` mix, `latched`, and any `auth_fail`. Warning signs:
   - an `auth_fail` on a camera whose password has not changed;
-  - a run of `net_fail` straight after a run of successful logins.
-  Either one means stop and roll back on his go.
+  - a run of `net_fail` straight after a run of successful logins;
+  - *(rev 3, F4)* a `max_attempts_any_60min` of 7 to 10 together with `published` > 0. With D3 a failing camera never
+    makes more than 6 logins in an hour, so this means churn outside the ladder (the worst case above).
+  Any of them means stop and roll back on his go.
 - **Rollback, fastest first:**
   1. `sudo snap set frigate ezviz.logins-per-hour=3 ezviz.latch-after=3`. No restart, no login. It applies at the
-     next decision, and with a row of 3 or more already on the ledger it latches at once (D7).
-  2. `sudo snap revert frigate` to the revision before W-33. This restarts go2rtc (one login per camera). The old
-     code uses 3/3 on the ledger written under 10/10, so a row of 3 to 9 latches at its next decision and a full
-     window waits up to an hour. The settings and `limits.json` stay and are ignored.
+     next decision, and with a row of 3 or more already on the ledger it latches at once (D7). *(rev 3, F1)* This
+     restores today's **numbers**, not today's behaviour: W-33's code keeps D3's pacing at 3/3 (D3, "At every cap").
+  2. *(rev 3, F5: the order)* First rollback 1, so `limits.json` says 3/3. Then `sudo snap revert frigate` to the
+     revision before W-33. *Why this order:* after a revert the settings and `limits.json` stay. If the file still
+     said 10/10, the laptop's `ezviz-ledger.sh` (a W-33 checkout) would judge `latched` and its exit-1 cap with 10/10
+     while the reverted helper uses 3/3: it would print `latched=0` for a camera whose helper latches at its next
+     decision. In this order the tools and the old helper agree, and a later refresh back to W-33 keeps 3/3 until he
+     raises it.
+     The revert restarts go2rtc (one login per camera). The old code uses 3/3 on the ledger written under 10/10, so a
+     row of 3 to 9 latches at its next decision and a full window waits up to an hour.
 
 ## 7. Acceptance steps
 
@@ -227,8 +294,8 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
 | S3 | Agent: the helper-level suites (`tests/ezviz`, `serve-ezviz.test.sh`, `tests/hub/ezviz-ledger.test.sh`, `tests/configure-ezviz.test.sh`) pass on the laptop and in CI on the PR's head. One helper test shows a 3/3 limits file honoured (latched after 3) and the default not (not latched after 3). The `budget_wait` refusal still meets W-23 N5's bound. `frozen_d495a0c` is unchanged | agent |
 | S4 | Agent: `ezviz-ledger.sh`, against a fixture answer, prints the `limits` line for each of file, default and invalid, and exits 1 only above the cap in effect | agent |
 | S5 | Agent: the hub deploy, on his go after 10 Dec 03:37 CET, with the AM-821 post first. Afterwards: `snap get frigate ezviz` shows the two keys unset; `ezviz-ledger.sh` shows `limits logins_per_hour=10 latch_after=10 source=file`; `frigate.ezviz-check` is `ok` for cam1 and, after the unlatch he decides on, for cam2; each ledger shows at most 1 new `login_ok` from the restart | agent (on his go) |
-| S6 | Agent: 24 h after S5, `ezviz-ledger.sh --since <S5 time>` per camera: `max_attempts_any_60min` ≤ 10; no `auth_fail`; the `login_ok`, `published` and `start_timeout` counts and any latch, reported with the numbers. A warning sign from §6 is reported to him with rollback 1 as the proposal | agent |
-| S7 | Him: the day after the deploy, open Frigate's live view of the porch camera. It shows live video, and you have not had to unlatch it since the deploy | his eyes |
+| S6 | Agent: 24 h after S5, `ezviz-ledger.sh --since <S5 time>` per camera: `max_attempts_any_60min` ≤ 10; no `auth_fail`; the `login_ok`, `published` and `start_timeout` counts and any latch, reported with the numbers; *(rev 3, F4)* a `max_attempts_any_60min` of 7 to 10 with `published` > 0 is reported as churn outside the ladder. A warning sign from §6 is reported to him with rollback 1 as the proposal | agent |
+| S7 | Him: the day after the deploy, open Frigate's live view of the porch camera. It shows live video, and you have not had to unlatch it since the unlatch that followed the deploy *(rev 3, F9)* | his eyes |
 
 No agent opens a camera frame (W-23 §9.2): S7 needs his eyes.
 
