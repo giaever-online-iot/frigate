@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The Launchpad secret reaches its file through a step `env:` variable, never as script text. A static test plus 21 mutants keeps any secret out of script text in every workflow. CI shellchecks `tests/hub/fixtures/*.sh`.
+**Goal:** The Launchpad secret reaches its file through a step `env:` variable, never as script text. A static test plus 22 mutants keeps any secret out of script text in every workflow. CI shellchecks `tests/hub/fixtures/*.sh`.
 
 **Architecture:** There is one bash+yq static test, `.github/scripts/w31-workflows.test.sh`, in the shape of `w29-workflows.test.sh`. It is picked up by lint-test's existing `.github/scripts/*.test.sh` loop. Next to it is a hand-run mutation script in the shape of `lp-cleanup.mutate.sh`. Two workflow edits (`pr-build-snap.yml`, `lint-test.yml`) make the test green. Each task adds its rules, its workflow change and its mutants together.
 
 **Tech Stack:** bash, mikefarah yq v4 (laptop v4.49.2; the CI runner's preinstalled yq already runs `w29-workflows.test.sh`), perl (mutants), shellcheck (laptop 0.9.0, CI 0.11).
 
-**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 7 (`86d1c4e`). The maintainer approved rev 4 (`172b19f`); rev 5 records the controller's ruling on the plan review's SF1 (W-31 A3), which widens S1b and adds M18; rev 6 takes A4 R1 (`env.*`, M19); rev 7 records the controller's ruling on W-31 Q2 after the final branch review (S1b's no-space `${{env.NAME}}`, `github.token` in S1a, M20–M21; see the Fix wave section after Task 4). Read D1–D10 and §5 before starting.
+**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 8 (`951dc6f`). The maintainer approved rev 4 (`172b19f`); rev 5 records the controller's ruling on the plan review's SF1 (W-31 A3), which widens S1b and adds M18; rev 6 takes A4 R1 (`env.*`, M19); rev 7 records the controller's ruling on W-31 Q2 after the final branch review (S1b's no-space `${{env.NAME}}`, `github.token` in S1a, M20–M21; see the Fix wave section after Task 4); rev 8 records the controller's ruling on W-31 A5 (the whole `github` context in S1a, `with.github-token` counts toward S2, M22). Read D1–D10 and §5 before starting.
 
 ## Global Constraints
 
@@ -24,7 +24,7 @@
 ## Review Focus
 
 1. **A yq error read as "no match".** If yq fails (bad expression, unparsable file), the rule must go red, never pass. The test's `S0 every yq query ran` and `S2 every workflow file parses` pin this. Task 1 Step 2 shows a failing case.
-2. **A mutant killed by the wrong rule.** A parse error or an unrelated red must not count as a kill. `verdict` greps for the mutant's own `FAIL - <rule>` line and prints `WRONG RULE` otherwise. Task 4 Step 3 (meta) shows that M12, M13, M14 and M17 each fail to kill by their rule when the feature they guard is removed from the test.
+2. **A mutant killed by the wrong rule.** A parse error or an unrelated red must not count as a kill. `verdict` greps for the mutant's own `FAIL - <rule>` line and prints `WRONG RULE` otherwise. Task 4 Step 3 (meta) shows that M12–M14 and M17–M22 each fail to kill by their rule when the feature they guard is removed from the test.
 3. **Glob expansion inside the test.** `tests/hub/fixtures/*.sh` read from lint-test's text must be compared as text, never word-split unquoted (the cwd would expand it). L1 uses `tr ' ' '\n'` on a quoted value.
 4. **Fixture findings that only shellcheck 0.11 reports.** The laptop has 0.9. CI on the PR is binding (D9). Task 5 owns the fix-at-source loop (D8).
 5. **The whole `env` context in S1b (spec rev 5).** `toJSON(env)`, `env[format(…)]` and `env.*` (rev 6) are caught, but a shell `env` command after an unrelated `${{ … }}` is not, because the S1b span stays inside one expression (`([^}]|\}[^}])*`). The dry run probed both, plus `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}`, `github.event_name` and `inputs.environment`, which all pass. M18 and M19 pin the first.
@@ -35,7 +35,7 @@
 | Step | Proven in |
 |---|---|
 | S1 (test green on the branch; on a main export the red set is exactly S1a S2 P1 P2 L1 L2) | Task 4 Steps 1–2 |
-| S2 (mutation script: M1–M21 killed, exit 0) | Task 4 Step 3 |
+| S2 (mutation script: M1–M22 killed, exit 0) | Task 4 Step 3 |
 | S3 (existing suites and no-exclusion shellcheck green) | Task 4 Step 4 |
 | S4 (PR Build Snap: env-form credentials, snaps ≥ 1, removal green) | Task 5 Steps 3–4 |
 | S5 (Lint & test green on ubuntu-26.04 with shellcheck 0.11, fixtures in the targets, w31 ok lines) | Task 5 Step 2 |
@@ -454,7 +454,7 @@ Expected: `L1 L2 P1 P2 S1a S2` and `rc=1`. (In the dry run it was the same set: 
 
 - [ ] **Step 3: S2, the mutants, and a meta check that the hard ones bite for the right reason.**
 
-Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M21 `killed`, `All mutants killed.`, `rc=0`. Also `ONLY='M10 ' bash .github/scripts/w31-workflows.mutate.sh` → only M10 `killed`, rc 0; `ONLY='M99 ' …` → `no mutant selected (ONLY='M99 ')`, rc 1.
+Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M22 `killed`, `All mutants killed.`, `rc=0`. Also `ONLY='M10 ' bash .github/scripts/w31-workflows.mutate.sh` → only M10 `killed`, rc 0; `ONLY='M99 ' …` → `no mutant selected (ONLY='M99 ')`, rc 1.
 Meta: weaken a scratch copy of the test and show that the guarded mutant stops being killed by its rule:
 
 ```bash
@@ -468,9 +468,10 @@ meta "with.args allowed" 's/\["script", "args", "entrypoint"\]/["script"]/'     
 meta "no whole-env alternative" 's/|\$ctx)"$/)"/'                                         M18
 meta "no env.* alternative"     's/ctx="\\\\\.\\\\s\*\\\\\*|/ctx="/'                              M19
 meta "no-space span reverted"   's#((\[^}\]|\\\\}\[^}\])\*\[^A-Za-z0-9_\.-\])?env#([^}]|\\\\}[^}])*[^A-Za-z0-9_.]env#'  M20
-meta "no github.token alternative" 's/\.\*(secrets|github.*"$/.*secrets"/'                M21
+meta "no github.token alternative" 's/\.\*(secrets|github.*\\\$))|((\[^}\]/.*secrets|(([^}]/'                M21
+meta "no whole-github alternative" '/^SECRETS_RE=/{s/\\\\{\\\\{(\.\*(secrets/\\\\{\\\\{.*(secrets/;s/|((\[^}\]|.*"$/"/}'  M22
 ```
-Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`; `no whole-env alternative: WRONG RULE  - M18 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `no env.* alternative: WRONG RULE  - M19 … (wanted FAIL - S1b; got: FAIL - P1 …)`; *(Q2 fix wave)* `no-space span reverted: WRONG RULE  - M20 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `no github.token alternative: SURVIVED    - M21 …`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
+Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`; `no whole-env alternative: WRONG RULE  - M18 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `no env.* alternative: WRONG RULE  - M19 … (wanted FAIL - S1b; got: FAIL - P1 …)`; *(Q2 fix wave)* `no-space span reverted: WRONG RULE  - M20 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `no github.token alternative: SURVIVED    - M21 …`; *(A5 round)* `no whole-github alternative: WRONG RULE  - M22 … (wanted FAIL - S1a; got: FAIL - P1 …)`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
 
 - [ ] **Step 4: S3, the existing suites and no-exclusion shellcheck.**
 
@@ -505,6 +506,21 @@ The TDD evidence (full outputs in the fix-wave report):
 - **Main** (`05323ac`): red on exactly `L1 L2 P1 P2 S1a S2`, rc=1, S2 actual 5.
 - **Meta:** the six Task 4 Step 3 lines give their stated verdicts; the two new lines (above in Task 4 Step 3) give WRONG RULE for M20 (got P1, not S0) and SURVIVED for M21.
 - **S3:** `shellcheck --severity=warning -x .github/scripts/*.sh` sc=0 on 0.9.0 (and on an upstream 0.11.0 binary, a pre-check only, D9); every `.github/scripts/*.test.sh` green under the lock, rc=0.
+
+#### A5 round (controller ruling W-31 A5)
+
+The re-review of the Q2 ruling (A5 R1) found that S1a missed the whole `github` context, which includes `github.token`. The controller ruled: S1a also catches `toJSON(github)`, `github.*` and `github[…]` with a non-literal index, using A5's tested prototype as written, plus mutant M22 and its meta line. One commit on `feat/w31-ci-hygiene` (`997c650`), changing only the two scripts; spec rev 8 (`951dc6f`) records it. N1: `with.github-token` is allowed by S1a but counts toward S2's pinned total of 6, so adding one means bumping S2's 6 on purpose. The A5 regex wraps the old pattern in an outer group, so the Q2 M21 meta sed (`s/\.\*(secrets|github.*"$/.*secrets"/`) now left an unbalanced `(` and the mutation script stopped on a regex compile error (`BASELINE RED`). The M21 meta line in Task 4 Step 3 was adapted to remove only the `github.token` alternative; its verdict is still `SURVIVED`.
+
+The code, copied from the committed files:
+
+```bash
+# w31-workflows.test.sh: S1a also matches the whole github context inside one expression
+SECRETS_RE="(?is)\\\$\\{\\{(.*(secrets|github\\s*(\\.\\s*token|\\[\\s*['\"]token['\"]\\s*\\])([^A-Za-z0-9_-]|\$))|(([^}]|\\}[^}])*[^A-Za-z0-9_.-])?github\\s*(\\.\\s*\\*|[^.\\[\\sA-Za-z0-9_-]|\\[\\s*[^'\"\\s]|\$))"
+# w31-workflows.mutate.sh
+mutate "M22 the whole github context: \${{ toJSON(github) }}" $P S1a 's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ toJSON(github) }}"/'
+```
+
+Evidence (full outputs in the A5 round report): RED first, with only M22 added: `WRONG RULE  - M22 … (wanted FAIL - S1a; got: FAIL - P1 …)`, M1–M21 killed, rc=1. GREEN: branch test 14 ok, rc=0; M1–M22 each killed by its own rule (M22 by S1a), rc=0. Probes: S1a on `toJSON(github)`, `join(github.*, ',')`, `github[format('{0}', 'token')]`, `${{toJSON(github)}}`, `github.token`, `github['token']`; S1b (and S2, 7) on an env dump of `toJson(github)`; green on `github.token_x`, `github.event_name`, `github.env`, `github['event_name']`, `toJSON(github.event)`, `inputs.my-env` and a run with `.github/` paths; a `with.github-token` step is S1a ok and S2 red (7). Main (`05323ac`) red set unchanged, `L1 L2 P1 P2 S1a S2`, rc=1. All 9 meta lines give their stated verdicts. shellcheck sc=0 (0.9.0; 0.11.0 pre-check sc=0) and every `.github/scripts/*.test.sh` green, rc=0.
 
 ### Task 5: After the push: S5 (Lint & test) and S4 (PR Build Snap)
 
