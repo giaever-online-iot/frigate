@@ -55,6 +55,7 @@ mutate "M18 the whole env context: \${{ toJSON(env) }}"          $P S1b  's/'"$P
 mutate "M19 the env object filter: \${{ join(env.*, ',') }}"      $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ join(env.*, \x27,\x27) }}"/'
 mutate "M20 M11 without spaces: \${{env.LAUNCHPAD_CREDENTIALS}}" $P S1b 's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{env.LAUNCHPAD_CREDENTIALS}}"/'
 mutate "M21 a run echoing \${{ github.token }}"                 $P S1a  's/(\n      - name: Resolve version \/ archs\n)/\n      - run: echo "\${{ github.token }}"$1/'
+mutate "M22 the whole github context: \${{ toJSON(github) }}" $P S1a 's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ toJSON(github) }}"/'
 [ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED, hit the wrong rule, or did not apply."
 exit "$bad"

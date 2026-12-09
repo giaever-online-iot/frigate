@@ -2,7 +2,9 @@
 # Static test of the W-31 workflow rules. No network: it parses the workflows with yq.
 # Rules (spec docs/superpowers/specs/2026-12-09-ci-hygiene-design.md, D4):
 #   S1a no string holding `${{ … secrets`, or `${{ … github.token` / github['token'] (GITHUB_TOKEN,
-#       spec rev 7) (case-insensitive, across newlines, after explode(.)),
+#       spec rev 7), or the whole github context inside one expression: toJSON(github), github.*,
+#       github[<non-literal>] (it holds the token, spec rev 8) (case-insensitive, across newlines,
+#       after explode(.)),
 #       sits outside an allowed position: env.K, jobs.J.env.K, jobs.J.steps.N.env.K,
 #       jobs.J.steps.N.with.K (K not script/args/entrypoint), jobs.J.secrets.K
 #   S1b the same for `${{ … env.NAME` / env['NAME'], NAME a secret-bearing env key; the names
@@ -31,7 +33,7 @@ yp() { PAT="$1" yq "$2" - <"$3"; }
 ENVPOS='(length == 2 and .[0] == "env") or (length == 4 and .[0] == "jobs" and .[2] == "env") or (length == 6 and .[0] == "jobs" and .[2] == "steps" and .[4] == "env")'
 WITHPOS='(length == 6 and .[0] == "jobs" and .[2] == "steps" and .[4] == "with" and ((.[5] | downcase) as $k | ["script", "args", "entrypoint"] | any_c(. == $k) | not))'
 ALLOWED="($ENVPOS) or $WITHPOS or (length == 4 and .[0] == \"jobs\" and .[2] == \"secrets\")"
-SECRETS_RE="(?is)\\\$\\{\\{.*(secrets|github\\s*(\\.\\s*token|\\[\\s*['\"]token['\"]\\s*\\])([^A-Za-z0-9_-]|\$))"
+SECRETS_RE="(?is)\\\$\\{\\{(.*(secrets|github\\s*(\\.\\s*token|\\[\\s*['\"]token['\"]\\s*\\])([^A-Za-z0-9_-]|\$))|(([^}]|\\}[^}])*[^A-Za-z0-9_.-])?github\\s*(\\.\\s*\\*|[^.\\[\\sA-Za-z0-9_-]|\\[\\s*[^'\"\\s]|\$))"
 
 # hits PATTERN FILE -> one line per matching string: "true|<path>" (allowed) or "false|<path>".
 # (Not `select(…) | "x" // "y"`: in yq a literal after an empty pipe still yields itself.)
