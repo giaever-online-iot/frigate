@@ -19,6 +19,9 @@ differential tests against the pinned wheel), the snap's ffmpeg n8.1.1 and go2rt
 **Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, revision 4 (f113a58), approved by him on
 2026-12-09. Read it with this plan; every D-number and S-number below is the spec's.
 
+**Revision 3 (2026-12-09):** A4's n1 and n2 (the plan re-check of rev 2), marked *(rev 3, n1/n2)*; see the fix log's
+last paragraph.
+
 **Revision 2 (2026-12-09):** the fix wave on the plan review A3 (slot 3, approve_with_changes on 32c879e): I1-I5 and
 m1-m14, each change marked `(A3 In)` / `(A3 mn)` in place; the list is the **Fix log (A3)** at the end.
 
@@ -671,12 +674,17 @@ if that helper login has to be retried.
   capture of each camera's sound (no sound is kept), from the laptop. go2rtc is stopped on the hub once for both
   cameras, so **live view, detection and recording stop on both cameras for about 7-8 minutes**. It costs **2 logins
   per camera at the camera** (the laptop probe's, and the helper's when go2rtc starts again; 3 if that one has to be
-  retried), inside the 3-an-hour cap. The laptop probe's login also counts toward the camera's own lockout. 1) Go now
-  (recommended) 2) Later."
-- [ ] **Step 2: Read the ledger first (A3 I2).** On the laptop, over the existing ssh master:
+  retried), inside the helper's hourly cap (today 3) *(rev 3, n1)*. The laptop probe's login also counts toward the
+  camera's own lockout. 1) Go now (recommended) 2) Later."
+- [ ] **Step 2: Read the cap and the ledger first (A3 I2; rev 3, n1).** On the laptop, over the existing ssh master,
+  read the deployed helper's cap, `CAP` (W-33 may raise it from today's 3 to 10, so it is read, never assumed):
+  `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ssh-exec.sh exec "grep -E '^CAP_ATTEMPTS = [0-9]+$'
+  /snap/frigate/current/opt/ezviz-py/lib/python3.12/site-packages/ezviz_source/constants.py"`,
+  then the ledger:
   `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ezviz-ledger.sh --since $(( $(date +%s) - 3600 ))`.
-  Go on only with exit 0, no `latched`, and **at most 1 attempt per camera** in that hour (the probe and the restart
-  add 2: the cap is 3). Otherwise stop; nothing was touched; report it on the item.
+  Go on only with exit 0, no `latched`, and, per camera, **`CAP − attempts in the hour ≥ 1`** (GB adds 1 ledger
+  login per camera: the helper's at the start; the probe's is in the laptop's probe state) *(rev 3, n1)*. Otherwise
+  stop; nothing was touched; report it on the item.
 - [ ] **Step 3: One stop:** `sudo snap stop frigate.go2rtc` on the hub (the W-23 make-config ezviz step's procedure).
 - [ ] **Step 4: cam1:** `PROBE_AUDIO=1 bash tests/ezviz/probe-run.sh cam1 3 extend`. Check the pass list (spec §7):
   `bad.shape == 0`, `desc43.len >= 10`, one rate/ch, `steps.other` only as counted re-bases, `decode.errors == 0`,
@@ -1337,7 +1345,9 @@ class HelperW25(HelperCase):
 **Interfaces** (new `Server` keywords and CLI flags; all default off, so every existing test is unchanged):
 - `--audio FILE` (an ADTS file, 16 kHz mono AAC-LC): with `--real-shape`, the PT-104 body becomes RFC 3640 AAC
   (`b"\x00\x10" + (len(au) << 3).to_bytes(2, "big") + au`), one per 1024 samples, paced on the same monotonic clock
-  as the video (frame k at `t0 + k * 1024 / 16000`), RTP ts `AUDIO_TS_BASE + k * 1024`; `REAL_DESC_B`'s 0x43 becomes
+  as the video (frame k at `t0 + k * 1024 / 16000`), RTP ts `AUDIO_TS_BASE + k * 1024`. **The fake loops its AU
+  list: frame k sends `aus[k % len(aus)]`** (so a 10-s tone feeds a session of any length, as the video clip loops)
+  *(rev 3, n2)*; `REAL_DESC_B`'s 0x43 becomes
   `desc43(16000, 1)` (10 bytes, the shape GB finds; Task 15 adjusts it).
 - `Server` keywords (the CLI flags' names with `_`): `audio: Path | None`, `audio_shared: bool`,
   `audio_gaps: list[tuple[float, float]]`, `no_desc43: bool`, `desc43_change_at: float | None`, `bad_aac_every: int`
@@ -1768,10 +1778,11 @@ Each step is its own go. None runs before S3(d) passed (Task 11) and GB passed (
   - `record.continuous.days: 0` and `record.motion.days: 1` (Q5 option 1).
 
   Then check that detect runs at 5 fps on both cameras and that segments land. Then `sudo snap set frigate ezviz.cam1.audio=on ezviz.cam2.audio=on` (the real names).
-  **Before the go2rtc restart (A3 m13):** read the ledger,
+  **Before the go2rtc restart (A3 m13; rev 3, n1):** read the deployed helper's cap `CAP` as in Task 4 Step 2
+  (`M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ssh-exec.sh exec "grep -E '^CAP_ATTEMPTS = [0-9]+$' /snap/frigate/current/opt/ezviz-py/lib/python3.12/site-packages/ezviz_source/constants.py"`), then the ledger,
   `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ezviz-ledger.sh --since $(( $(date +%s) - 3600 ))`:
-  exit 0, no `latched`, and at most 2 attempts per camera in the last hour (H1's deploy logged in too; the restart
-  adds 1, the cap is 3). Otherwise wait until the oldest attempt leaves the hour. Then one go2rtc
+  exit 0, no `latched`, and, per camera, `CAP − attempts in the last hour ≥ 1` (H1's deploy logged in too; the
+  restart adds 1). Otherwise wait until the oldest attempt leaves the hour. Then one go2rtc
   restart: `published audio=on aac/<rate>/<ch>`, exactly 1 `login_ok` per camera, fps unchanged, detect running.
 - **H3 (S7).** S3(d)'s "a segment at least every 12 s" reads, on the hub, `10 + <the camera's IDR interval>` s
   (A3 m14; GB's `idr.max_s`, written by Task 15). A new segment of each camera: ffprobe stream counts only (one AAC); a 10-minute window with no motion
@@ -1815,4 +1826,10 @@ and go2rtc 1.9.14 on loopback, against scratch prototypes on a copy of `origin/m
 
 Not changed, as the controller asked: the note on today's restream input (Task 11 Step 4's data run) stays as it
 was; A3's "raised beyond the plan" item is the controller's.
+
+**Rev 3 (A4, the plan re-check of 72e5583, approve_with_changes):** n1 — Task 4 Steps 1-2 and H2 read the deployed
+helper's `CAP_ATTEMPTS` on the hub and go on only when `CAP − attempts in the hour ≥ 1`; the question says "inside
+the helper's hourly cap (today 3)" (W-33 may raise the cap to 10). n2 — Task 10's `--audio` interface states that the
+fake loops its AU list (`aus[k % len(aus)]`), so `test_audio_only_still_ends_no_video`'s 10-s tone feeds its ~21-s
+session. Each marked *(rev 3, n1/n2)*; nothing else changed.
 
