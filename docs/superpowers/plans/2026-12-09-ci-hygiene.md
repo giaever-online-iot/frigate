@@ -8,7 +8,7 @@
 
 **Tech Stack:** bash, mikefarah yq v4 (laptop v4.49.2; the CI runner's preinstalled yq already runs `w29-workflows.test.sh`), perl (mutants), shellcheck (laptop 0.9.0, CI 0.11).
 
-**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 5 (`ea5d2d6`). The maintainer approved rev 4 (`172b19f`); rev 5 records the controller's ruling on the plan review's SF1 (W-31 A3), which widens S1b and adds M18. Read D1–D10 and §5 before starting.
+**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 6 (`8f9df73`). The maintainer approved rev 4 (`172b19f`); rev 5 records the controller's ruling on the plan review's SF1 (W-31 A3), which widens S1b and adds M18; rev 6 takes A4 R1 (`env.*`, M19). Read D1–D10 and §5 before starting.
 
 ## Global Constraints
 
@@ -27,7 +27,7 @@
 2. **A mutant killed by the wrong rule.** A parse error or an unrelated red must not count as a kill. `verdict` greps for the mutant's own `FAIL - <rule>` line and prints `WRONG RULE` otherwise. Task 4 Step 3 (meta) shows that M12, M13, M14 and M17 each fail to kill by their rule when the feature they guard is removed from the test.
 3. **Glob expansion inside the test.** `tests/hub/fixtures/*.sh` read from lint-test's text must be compared as text, never word-split unquoted (the cwd would expand it). L1 uses `tr ' ' '\n'` on a quoted value.
 4. **Fixture findings that only shellcheck 0.11 reports.** The laptop has 0.9. CI on the PR is binding (D9). Task 5 owns the fix-at-source loop (D8).
-5. **The whole `env` context in S1b (spec rev 5).** `toJSON(env)` and `env[format(…)]` are caught, but a shell `env` command after an unrelated `${{ … }}` is not, because the S1b span stays inside one expression (`([^}]|\}[^}])*`). The dry run probed both, plus `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}`, `github.event_name` and `inputs.environment`, which all pass. M18 pins the first.
+5. **The whole `env` context in S1b (spec rev 5).** `toJSON(env)`, `env[format(…)]` and `env.*` (rev 6) are caught, but a shell `env` command after an unrelated `${{ … }}` is not, because the S1b span stays inside one expression (`([^}]|\}[^}])*`). The dry run probed both, plus `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}`, `github.event_name` and `inputs.environment`, which all pass. M18 and M19 pin the first.
 6. **Names with `-` or `.` in S1b.** They are quoted as regex literals, and the boundary after a name is `([^A-Za-z0-9_-]|$)`. The spec's prototype covered `VARIABLE-NAME`, `env.BX` and `env.VARIABLE` (spec D4 note). In this plan, M17 covers the chain.
 
 ## Acceptance map (spec §5)
@@ -35,7 +35,7 @@
 | Step | Proven in |
 |---|---|
 | S1 (test green on the branch; on a main export the red set is exactly S1a S2 P1 P2 L1 L2) | Task 4 Steps 1–2 |
-| S2 (mutation script: M1–M18 killed, exit 0) | Task 4 Step 3 |
+| S2 (mutation script: M1–M19 killed, exit 0) | Task 4 Step 3 |
 | S3 (existing suites and no-exclusion shellcheck green) | Task 4 Step 4 |
 | S4 (PR Build Snap: env-form credentials, snaps ≥ 1, removal green) | Task 5 Steps 3–4 |
 | S5 (Lint & test green on ubuntu-26.04 with shellcheck 0.11, fixtures in the targets, w31 ok lines) | Task 5 Step 2 |
@@ -45,9 +45,10 @@
 Every block below was run on a `git archive origin/main .github tests` copy in the scratchpad (origin/main `05323ac`; `.github` and `tests/hub/fixtures` are unchanged since `c4abe30`), with yq v4.49.2 and shellcheck 0.9.0:
 - On main, the test is red on exactly S1a (`pr-build-snap.yml:jobs.build-and-release.steps.2.run`), S2 (5 allowed uses), P1, P2, L1 and L2, rc 1.
 - After Tasks 1–3, it is green. `artifact-step`, `w29-workflows` and every other `.github/scripts/*.test.sh` passed, under the lock. `shellcheck --severity=warning -x .github/scripts/*.sh` is clean, and so is the first invocation with the fixtures added.
-- The mutation script killed M1–M18, each by its own rule. *(A3 round)* An `ONLY` that selects nothing exits 1 with `no mutant selected`. The meta-mutants (Task 4 Step 3) behaved as stated.
+- The mutation script killed M1–M19, each by its own rule. *(A3 round)* An `ONLY` that selects nothing exits 1 with `no mutant selected`. The meta-mutants (Task 4 Step 3) behaved as stated.
 - The removal line's `~` expands in the assignment (checked with `echo` under a scratch `HOME`). `umask 077` gives 700 directories and a 600 file with a trailing newline.
 - *(A3 round)* With the widened S1b (spec rev 5): main is still red on exactly `L1 L2 P1 P2 S1a S2`. Main with only D1 applied is red on only `L1 L2 P2`: S0–S2 and P1 are green. The finished branch is green with 14 `ok` lines. Probes flagged `toJSON(env)`, `toJSON( env )`, `${{ env }}`, `env[format(…)]`, a multi-line `format(…, env.T)` and `env['T']`. They passed `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}*.snap`, `github.event_name`, `inputs.environment`, and a shell `env | sort` after an unrelated `${{ … }}`. M1–M18 are all killed. The amended plan was replayed again from its own blocks, with the same files and outputs.
+- *(A4 round)* `ctx` gains `\.\s*\*` as its first alternative, exactly as A4 prototyped, and M19 is added. Probes flag `join(env.*, ',')` and `toJSON(env . *)`. Everything on the A3/A4 still-pass list still passes (`env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}*.snap`, `github.event_name`, `inputs.environment`, and the shell `env | sort`). Main is red on `L1 L2 P1 P2 S1a S2`, D1-only main on `L1 L2 P2`, and the branch is green with 14 ok. M1–M19 are all killed, and the M19 meta check gives WRONG RULE without the new alternative.
 - **Not run:** shellcheck 0.11 (not on the laptop; CI decides, Task 5). The removal line's `rm -f` itself was not run locally, because a safety check refuses `rm` inside `bash -c` (S4 shows the step green in CI). The PR build (S4) and the PR lint run (S5) need the push.
 
 ---
@@ -68,7 +69,7 @@ Every block below was run on a `git archive origin/main .github tests` copy in t
 ```bash
 cd .worktrees/w31-build
 git checkout spec/w31-ci-hygiene -- docs/superpowers/specs/2026-12-09-ci-hygiene-design.md docs/superpowers/plans/2026-12-09-ci-hygiene.md
-git commit -m "docs: W-31 spec (rev 5) and plan"
+git commit -m "docs: W-31 spec (rev 6) and plan"
 ```
 
 - [ ] **Step 1: Write the failing test** — `.github/scripts/w31-workflows.test.sh`, exactly:
@@ -125,8 +126,9 @@ envnames() {
 env_re() {
   local alt ctx
   alt="$(printf '%s\n' "$@" | sed -e '/^$/d' -e 's/[][\\.*^$(){}+?|\/-]/\\&/g' | paste -sd'|')"
-  # after `env`: anything but `.`, `[`, a space or a name character; or `[` then no quote; or the end
-  ctx="[^.\\[\\sA-Za-z0-9_-]|\\[\\s*[^'\"\\s]|\$"
+  # after `env`: `.*` (an object filter); anything but `.`, `[`, a space or a name character;
+  # or `[` then no quote; or the end
+  ctx="\\.\\s*\\*|[^.\\[\\sA-Za-z0-9_-]|\\[\\s*[^'\"\\s]|\$"
   printf '%s' "(?is)\\\$\\{\\{([^}]|\\}[^}])*[^A-Za-z0-9_.]env\\s*(\\.\\s*($alt)([^A-Za-z0-9_-]|\$)|\\[\\s*['\"]($alt)['\"]\\s*\\]|$ctx)"
 }
 
@@ -254,6 +256,7 @@ mutate "M13 a secret in a docker step's with.args"             $P S1a  's/(\n   
 mutate "M14 M1 split across two lines"                         $P S1a  's/( *)'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/$1'"$PF"'"\${{\n$1secrets.LAUNCHPAD_CREDENTIALS }}"/'
 mutate "M17 a chained env: B from env.LAUNCHPAD_CREDENTIALS"   $P S1b  's/(LAUNCHPAD_CREDENTIALS: \$\{\{ secrets\.LAUNCHPAD_CREDENTIALS \}\}\n)/$1          B: \${{ env.LAUNCHPAD_CREDENTIALS }}\n/; s/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ env.B }}"/'
 mutate "M18 the whole env context: \${{ toJSON(env) }}"          $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ toJSON(env) }}"/'
+mutate "M19 the env object filter: \${{ join(env.*, ',') }}"      $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ join(env.*, \x27,\x27) }}"/'
 [ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED, hit the wrong rule, or did not apply."
 exit "$bad"
@@ -262,7 +265,7 @@ exit "$bad"
 - [ ] **Step 6: Run it: every mutant so far is killed by its own rule**
 
 Run: `chmod +x .github/scripts/w31-workflows.mutate.sh && flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?`
-Expected: `killed      - M1 … (FAIL - S1a)`, and the same for M2–M5, M12, M13 and M14 (S1a), M10 (S2), and M11, M17 and M18 (S1b). Then `All mutants killed.`, `rc=0`. Any `SURVIVED`, `WRONG RULE` or `NOT APPLIED` is a failure.
+Expected: `killed      - M1 … (FAIL - S1a)`, and the same for M2–M5, M12, M13 and M14 (S1a), M10 (S2), and M11, M17, M18 and M19 (S1b). Then `All mutants killed.`, `rc=0`. Any `SURVIVED`, `WRONG RULE` or `NOT APPLIED` is a failure.
 
 - [ ] **Step 7: Shellcheck, then commit**
 
@@ -424,7 +427,7 @@ mutate "M9 .github/workflows/** dropped from lint-test's paths" $L L2  's/\n *- 
 - [ ] **Step 6: Run the mutation script**
 
 Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?`
-Expected: 18 `killed` lines, M8 `(FAIL - L1)` and M9 `(FAIL - L2)` among them, `All mutants killed.`, `rc=0`.
+Expected: 19 `killed` lines, M8 `(FAIL - L1)` and M9 `(FAIL - L2)` among them, `All mutants killed.`, `rc=0`.
 
 - [ ] **Step 7: Shellcheck and commit**
 
@@ -451,7 +454,7 @@ Expected: `L1 L2 P1 P2 S1a S2` and `rc=1`. (In the dry run it was the same set: 
 
 - [ ] **Step 3: S2, the mutants, and a meta check that the hard ones bite for the right reason.**
 
-Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M18 `killed`, `All mutants killed.`, `rc=0`. Also `ONLY='M10 ' bash .github/scripts/w31-workflows.mutate.sh` → only M10 `killed`, rc 0; `ONLY='M99 ' …` → `no mutant selected (ONLY='M99 ')`, rc 1.
+Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M19 `killed`, `All mutants killed.`, `rc=0`. Also `ONLY='M10 ' bash .github/scripts/w31-workflows.mutate.sh` → only M10 `killed`, rc 0; `ONLY='M99 ' …` → `no mutant selected (ONLY='M99 ')`, rc 1.
 Meta: weaken a scratch copy of the test and show that the guarded mutant stops being killed by its rule:
 
 ```bash
@@ -463,8 +466,9 @@ meta "no (?s)"           's/(?is)/(?i)/g'                                       
 meta "no fixed point"    's/^  while \[ -n "\$names" \]; do$/  while false; do/'          M17
 meta "with.args allowed" 's/\["script", "args", "entrypoint"\]/["script"]/'               M13
 meta "no whole-env alternative" 's/|\$ctx)"$/)"/'                                         M18
+meta "no env.* alternative"     's/ctx="\\\\\.\\\\s\*\\\\\*|/ctx="/'                              M19
 ```
-Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`; `no whole-env alternative: WRONG RULE  - M18 … (wanted FAIL - S1b; got: FAIL - P1 …)`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
+Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`; `no whole-env alternative: WRONG RULE  - M18 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `no env.* alternative: WRONG RULE  - M19 … (wanted FAIL - S1b; got: FAIL - P1 …)`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
 
 - [ ] **Step 4: S3, the existing suites and no-exclusion shellcheck.**
 
