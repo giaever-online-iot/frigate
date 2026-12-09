@@ -6,7 +6,11 @@ re-encodes that track to AAC. The go2rtc generator and the configure hook get on
 per-camera recording settings decide where sound is kept. There is no new service, no new port, no change to go2rtc's
 or Frigate's code, and no change to the login budget, the locks or the ledger.
 
-**Status:** draft for spec re-review, 2026-12-09, **revision 3**. Revision 3 folds in the independent spec review of
+**Status:** for his approval, 2026-12-09, **revision 4**. Revision 4 takes the scoped re-review of `f53a8ee` (the
+item's A2: `docs/superpowers/reviews/2026-12-09-w25-spec-rereview.md`, branch `review/w25-spec`, d731008,
+approve_with_changes): n1-n5 exactly as A2 words them, each marked *(rev 4)*, and nothing else.
+
+Revision 3 folded in the independent spec review of
 `faaa26d` (the item's A1: `docs/superpowers/reviews/2026-12-09-w25-spec-review.md`, branch `review/w25-spec`, 1d95961): I1-I5 and
 m1-m8, each marked "(rev 3, In/mn)". **A correction of mine (I1):** revision 2 wrote the interleave cap as
 `-max_interleave_delta 0.5s`, a spelling ffmpeg refuses (the helper would have had no video). My own run R4 used
@@ -180,8 +184,8 @@ Read against the library, this means:
     never starts (the spec reviewer's run, rev 3, I1).
 
   [VERIFIED: run, R4] Every downstream ffmpeg that reads both tracks has the same default, so a pause in the audio
-  could also stall it. That includes Frigate's record ffmpeg when it keeps sound. [UNVERIFIED for Frigate's ffmpeg →
-  S3]
+  could also stall it. That includes Frigate's record ffmpeg when it keeps sound. *(rev 4, n5)* For Frigate's ffmpeg this
+  is now partly measured (the reviewer's runs below); what is still open is R7, decided by gate S3(d).
 - **A long-lived consumer outlives helper sessions.** go2rtc's `Producer.reconnect`
   (`internal/streams/producer.go:176-235`) keeps the existing consumers when the exec source restarts, and rebinds each
   receiver to a track of the new session **by codec match**. A receiver with no matching media in the new session stays
@@ -483,7 +487,8 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
   *Why:* the library is the only description of this protocol we have, and its clear local path already does this
   (§2.3). The real run's 15.6 packets a second fit it (§2.2). The first-packet `00 10` fits it too, but that byte is
   relayed, not recorded (rev 3, I5a), so D2 rests on the rate and on GB. This stays UNVERIFIED until GB passes.
-- **D3. Sample rate and channels come from the 0x43 TLV at run time, never from a constant.**
+- **D3. ADTS headers come from 0x43 at run time; the pinned pair only decides real audio or silence** *(rev 4, n3;
+  was: "Sample rate and channels come from the 0x43 TLV at run time, never from a constant.")*
   *Why:* the library reads them there (`idmx_aac_descriptor`), and the camera sends 0x43 (§2.2). A hard-coded 16 kHz
   would turn silently wrong after a firmware change.
   *(rev 3, I2:)* the ADTS headers are still built from 0x43. The constants `AUDIO_RATE`/`AUDIO_CHANNELS` (set by GB)
@@ -603,6 +608,8 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
        video media, `internal/rtsp/rtsp.go:31, 176-190` [VERIFIED: source read]) while live keeps the sound. **This drops recorded sound, which he asked for (Q3.a1, Q5), so it may only be proposed to him,
        never chosen in the plan.**
   - **If none passes, the spec comes back to review** with the measurements. No hub step runs before S3(d) passes.
+  - *(rev 4, n1)* Gate GB, a measurement on his go, may run before S3(d); D14's "hub step" means the deploy, S6
+    onward. (S3 needs GB's results: the fake camera's audio shape, `AUDIO_RATE`/`AUDIO_CHANNELS` and `AUDIO_CLOCK`.)
 
 ## 7. Gate GB: the audio capture (needs his go)
 
@@ -697,7 +704,7 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 | S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and **Frigate's exact command shape**, one ffmpeg with the `preset-rtsp-restream` input, a `preset-record-generic-audio-copy` segment output and `-r <fps> -f rawvideo` to a pipe, in the order `_get_ffmpeg_cmd` builds them, connected through every helper restart (rev 2, B2; rev 3, I2). (a) Switch on, but no 0x43 is sent: `published audio=silent`, the PMT and the codec go2rtc lists are the same as in an `audio=on` session, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segments are complete. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every 12 s, and the detect pipe at ≥ 0.9 × its fps between restarts. If it fails, the plan's D14 mitigations are tried; if none passes, the spec comes back to review.** (e) Switch off: the exec line, the argv and the PMT are exactly today's video-only ones | agent |
 | S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. `AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it; tests compare them, as for TIMESTAMP_MODE | agent |
 | S5 | Agent: the configure hook accepts `on`, `off` or unset for `ezviz.<name>.audio` and refuses anything else. The generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
-| S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off`, camera fps as before, 1 login each. *(rev 3, m4)* A 60-second `ffmpeg -f lavfi -i sine=r=16000 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `time` on the hub, with the snap's ffmpeg, bounds the encode cost the same day, at no camera login. Then, in this order: the record `output_args` **and** the retention set per Q4, **in one Frigate restart** (D10, rev 3, I5b); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>`; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
+| S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off`, camera fps as before, 1 login each. *(rev 3, m4)* A 60-second `ffmpeg -f lavfi -i sine=r=16000:d=60 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `time` on the hub, with the snap's ffmpeg, bounds the encode cost the same day, at no camera login; (user + sys) / 60 s is reported as the per-camera fraction of one core *(rev 4, n2)*. Then, in this order: the record `output_args` **and** the retention set per Q4, **in one Frigate restart** (D10, rev 3, I5b); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>`; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
 | S7 | Agent: recordings follow Q4. A new segment of each camera lists one AAC stream in an ffprobe (stream counts only; nothing played or kept). The kept segments follow the Q4 retention: for option 1, a 10-minute window with no motion and no review item leaves no segment in storage | agent |
 | S8 | Him: in Frigate's live view of each camera, unmute. You hear the room, and it matches the picture. Clap in front of it: you should not notice the sound coming before or after the picture (S2 holds the fake camera to 100 ms; rev 3, m6) | his ears |
 | S9 | Him: in Home Assistant, open each camera and unmute. You hear it. *(rev 3, I3)* Before his check, the agent records HA's `go2rtc:` configuration (present or absent, and its target: HA's own or our go2rtc) and the Frigate integration's WebRTC option (off on the hub on 2026-12-09), and which of §2.6's paths (a), (b) or (c) that gives | his ears |
@@ -780,8 +787,8 @@ re-arm. The library itself. The audio scrubber of Q4 option 4: its own wish if h
 
 - The codec facts of PT 104 on the real cameras (D2, D3), the clock relation (D4), the 0x43 length and the 0x4000
   extension. These need GB.
-- How Frigate's record ffmpeg behaves, as a long-lived consumer, when the track set changes between helper sessions.
-  These need S3.
+- How Frigate's record ffmpeg behaves, as a long-lived consumer, across helper restarts with audio on (R7, S3(d))
+  *(rev 4, n4)*. This needs S3.
 - Which player the hub's HA uses (S9), and the CPU figures of §2.7 on the hub (S10).
 - The hub's live `config.yml`, including its record `output_args` and retention. This is read on the hub at S6, with
   his go.
