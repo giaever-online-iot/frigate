@@ -4,7 +4,8 @@
 small module, a few lines in the configure hook, test updates, and one tool fix. No new daemon, no change to go2rtc,
 Frigate, T-END's classes or the ledger format.
 
-**Status:** draft for spec review, 2026-12-09. Revision 1.
+**Status:** draft for spec review, 2026-12-09. Revision 2: D3 is decided by his answer to Q2 (Q2.a1, 9 Dec); no other
+change from revision 1.
 **Builds on:** the W-23 design (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, called "W-23 spec"):
 its D4 (the login budget), T-END (§4.3) and D7 (state in `$SNAP_COMMON`). Also the W-27 design
 (`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`). Everything in them stays as it is, except where a
@@ -87,7 +88,8 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
   which climb the ladder. *Why:* he asked for the two numbers only. The spacing is what stops a go2rtc crash loop from
   logging in many times a minute.
 
-- **D3. After the third rung, the 15-minute rung repeats (recommended; asked as a question on the card).** The
+- **D3. After the third rung, the 15-minute rung repeats (decided: his answer to Q2, «Wait 15 minutes between tries»,
+  Q2.a1, 9 Dec).** The
   ladder becomes 60 s, 5 min, 15 min, 15 min, …, and the hourly cap still applies on top. Today's "then until the
   window allows" (`policy.py:112-113`) goes away. With a cap of 10 that rule no longer waits at all (§3).
   *Why:* his complaint is that the porch camera gave up after a short bad spell. Ten tries spread over about 2 hours
@@ -95,8 +97,8 @@ With a cap of 3 that meant the next hour. With a cap of 10 the window has room, 
   is the pattern most likely to trip the camera's own lockout, whose limit nobody has measured (§6). The first three
   retries are as fast as today. The cap of 10 stays the ceiling for ends that do not climb the ladder (a stop after
   publishing, E13; the fixed 60 s, E17), for example a go2rtc restart loop.
-  *The other choice:* keep the ladder as it is. That is the fastest retry. Its cost is shown in §3. If he picks it,
-  D3 becomes "the ladder is unchanged" and only the numbers move.
+  *The other choice, not taken (Q2 option 2):* keep the ladder as it is. That is the fastest retry. Its cost is shown
+  in §3.
 
 - **D4. An authentication failure still latches at once.** `policy.py:88`,
   `latched = latch_file or auth or row >= <latch value>`: `auth` does not depend on either number. *Proved by* the
