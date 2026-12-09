@@ -8,7 +8,7 @@
 
 **Tech Stack:** bash, mikefarah yq v4 (laptop v4.49.2; the CI runner's preinstalled yq already runs `w29-workflows.test.sh`), perl (mutants), shellcheck (laptop 0.9.0, CI 0.11).
 
-**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 4 (`172b19f`), approved by the maintainer. Read D1–D10 and §5 before starting.
+**Spec:** `docs/superpowers/specs/2026-12-09-ci-hygiene-design.md` rev 5 (`ea5d2d6`). The maintainer approved rev 4 (`172b19f`); rev 5 records the controller's ruling on the plan review's SF1 (W-31 A3), which widens S1b and adds M18. Read D1–D10 and §5 before starting.
 
 ## Global Constraints
 
@@ -27,14 +27,15 @@
 2. **A mutant killed by the wrong rule.** A parse error or an unrelated red must not count as a kill. `verdict` greps for the mutant's own `FAIL - <rule>` line and prints `WRONG RULE` otherwise. Task 4 Step 3 (meta) shows that M12, M13, M14 and M17 each fail to kill by their rule when the feature they guard is removed from the test.
 3. **Glob expansion inside the test.** `tests/hub/fixtures/*.sh` read from lint-test's text must be compared as text, never word-split unquoted (the cwd would expand it). L1 uses `tr ' ' '\n'` on a quoted value.
 4. **Fixture findings that only shellcheck 0.11 reports.** The laptop has 0.9. CI on the PR is binding (D9). Task 5 owns the fix-at-source loop (D8).
-5. **Names with `-` or `.` in S1b.** They are quoted as regex literals, and the boundary after a name is `([^A-Za-z0-9_-]|$)`. The spec's prototype covered `VARIABLE-NAME`, `env.BX` and `env.VARIABLE` (spec D4 note). In this plan, M17 covers the chain.
+5. **The whole `env` context in S1b (spec rev 5).** `toJSON(env)` and `env[format(…)]` are caught, but a shell `env` command after an unrelated `${{ … }}` is not, because the S1b span stays inside one expression (`([^}]|\}[^}])*`). The dry run probed both, plus `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}`, `github.event_name` and `inputs.environment`, which all pass. M18 pins the first.
+6. **Names with `-` or `.` in S1b.** They are quoted as regex literals, and the boundary after a name is `([^A-Za-z0-9_-]|$)`. The spec's prototype covered `VARIABLE-NAME`, `env.BX` and `env.VARIABLE` (spec D4 note). In this plan, M17 covers the chain.
 
 ## Acceptance map (spec §5)
 
 | Step | Proven in |
 |---|---|
 | S1 (test green on the branch; on a main export the red set is exactly S1a S2 P1 P2 L1 L2) | Task 4 Steps 1–2 |
-| S2 (mutation script: M1–M17 killed, exit 0) | Task 4 Step 3 |
+| S2 (mutation script: M1–M18 killed, exit 0) | Task 4 Step 3 |
 | S3 (existing suites and no-exclusion shellcheck green) | Task 4 Step 4 |
 | S4 (PR Build Snap: env-form credentials, snaps ≥ 1, removal green) | Task 5 Steps 3–4 |
 | S5 (Lint & test green on ubuntu-26.04 with shellcheck 0.11, fixtures in the targets, w31 ok lines) | Task 5 Step 2 |
@@ -44,8 +45,9 @@
 Every block below was run on a `git archive origin/main .github tests` copy in the scratchpad (origin/main `05323ac`; `.github` and `tests/hub/fixtures` are unchanged since `c4abe30`), with yq v4.49.2 and shellcheck 0.9.0:
 - On main, the test is red on exactly S1a (`pr-build-snap.yml:jobs.build-and-release.steps.2.run`), S2 (5 allowed uses), P1, P2, L1 and L2, rc 1.
 - After Tasks 1–3, it is green. `artifact-step`, `w29-workflows` and every other `.github/scripts/*.test.sh` passed, under the lock. `shellcheck --severity=warning -x .github/scripts/*.sh` is clean, and so is the first invocation with the fixtures added.
-- The mutation script killed M1–M17, each by its own rule. The meta-mutants (Task 4 Step 3) behaved as stated.
+- The mutation script killed M1–M18, each by its own rule. *(A3 round)* An `ONLY` that selects nothing exits 1 with `no mutant selected`. The meta-mutants (Task 4 Step 3) behaved as stated.
 - The removal line's `~` expands in the assignment (checked with `echo` under a scratch `HOME`). `umask 077` gives 700 directories and a 600 file with a trailing newline.
+- *(A3 round)* With the widened S1b (spec rev 5): main is still red on exactly `L1 L2 P1 P2 S1a S2`. Main with only D1 applied is red on only `L1 L2 P2`: S0–S2 and P1 are green. The finished branch is green with 14 `ok` lines. Probes flagged `toJSON(env)`, `toJSON( env )`, `${{ env }}`, `env[format(…)]`, a multi-line `format(…, env.T)` and `env['T']`. They passed `env.TX`, `env.OTHER`, `env['OTHER']`, `with.path: ${{ env.SNAP_NAME }}*.snap`, `github.event_name`, `inputs.environment`, and a shell `env | sort` after an unrelated `${{ … }}`. M1–M18 are all killed. The amended plan was replayed again from its own blocks, with the same files and outputs.
 - **Not run:** shellcheck 0.11 (not on the laptop; CI decides, Task 5). The removal line's `rm -f` itself was not run locally, because a safety check refuses `rm` inside `bash -c` (S4 shows the step green in CI). The PR build (S4) and the PR lint run (S5) need the push.
 
 ---
@@ -59,14 +61,14 @@ Every block below was run on a `git archive origin/main .github tests` copy in t
 
 **Interfaces:**
 - Produces: `w31-workflows.test.sh [workflows-dir]`, exit 0 iff green. Each check prints `ok   - <rule> …` or `FAIL - <rule> …`. Rule ids are the first word: `S0 S1a S1b S2`, then `P1 P2` (Task 2) and `L1 L2` (Task 3). The final line is `All w31-workflows tests passed.` or `Some w31-workflows tests FAILED.`. Helpers `check`, `yp`, `hits`, `envnames` and `env_re` are file-local. Tasks 2 and 3 insert their blocks **before** the final `[ "$fail" -eq 0 ] …` line.
-- Produces: `w31-workflows.mutate.sh`, exit 0 iff every mutant is killed by its own rule. It runs `mutate "<Mn description>" <file> "<rule prefix>" '<perl -0 substitution>'`. Tasks 2 and 3 add `mutate` lines, kept in numeric order. `ONLY='M1 '` (with the space) runs one mutant.
+- Produces: `w31-workflows.mutate.sh`, exit 0 iff every mutant is killed by its own rule. It runs `mutate "<Mn description>" <file> "<rule prefix>" '<perl -0 substitution>'`. Tasks 2 and 3 add `mutate` lines, kept in numeric order. `ONLY='M1 '` (the id and a space) runs one mutant. A selector that matches no mutant exits 1 with `no mutant selected (ONLY='…')`.
 
 - [ ] **Step 0: Bring in the spec and plan**
 
 ```bash
 cd .worktrees/w31-build
 git checkout spec/w31-ci-hygiene -- docs/superpowers/specs/2026-12-09-ci-hygiene-design.md docs/superpowers/plans/2026-12-09-ci-hygiene.md
-git commit -m "docs: W-31 spec (rev 4, approved) and plan"
+git commit -m "docs: W-31 spec (rev 5) and plan"
 ```
 
 - [ ] **Step 1: Write the failing test** — `.github/scripts/w31-workflows.test.sh`, exactly:
@@ -115,11 +117,17 @@ hits() {
 envnames() {
   yp "$1" "explode(.) | .. | select(tag == \"!!str\" and test(strenv(PAT))) | path | select($ENVPOS) | .[-1]" "$2" | sort -u
 }
-# env_re NAMES... -> the S1b pattern for these names, each quoted as a regex literal
+# env_re NAMES... -> the S1b pattern for these names, each quoted as a regex literal. It also matches
+# any other use of the whole env context: `env` followed by neither `.` nor a quoted literal index,
+# such as toJSON(env) or env[format(…)] (spec rev 5). The caller uses it only in a file that holds
+# at least one secret-bearing name. `([^}]|\}[^}])*` keeps the match inside one ${{ }} expression
+# (newlines included), so a shell `env` command after an unrelated expression is not a hit.
 env_re() {
-  local alt
+  local alt ctx
   alt="$(printf '%s\n' "$@" | sed -e '/^$/d' -e 's/[][\\.*^$(){}+?|\/-]/\\&/g' | paste -sd'|')"
-  printf '%s' "(?is)\\\$\\{\\{.*[^A-Za-z0-9_.]env\\s*(\\.\\s*($alt)([^A-Za-z0-9_-]|\$)|\\[\\s*['\"]($alt)['\"]\\s*\\])"
+  # after `env`: anything but `.`, `[`, a space or a name character; or `[` then no quote; or the end
+  ctx="[^.\\[\\sA-Za-z0-9_-]|\\[\\s*[^'\"\\s]|\$"
+  printf '%s' "(?is)\\\$\\{\\{([^}]|\\}[^}])*[^A-Za-z0-9_.]env\\s*(\\.\\s*($alt)([^A-Za-z0-9_-]|\$)|\\[\\s*['\"]($alt)['\"]\\s*\\]|$ctx)"
 }
 
 shopt -s nullglob
@@ -204,12 +212,12 @@ Expected: `All artifact-step tests passed.` and `All w29-workflows tests passed.
 # one rule in a copy of .github/workflows; the test must go red on that copy, and on the rule the
 # mutant targets (a red elsewhere, such as a parse error, does not count). Not a *.test.sh: run by hand.
 #   bash .github/scripts/w31-workflows.mutate.sh      # exit 0 iff every mutant is killed
-#   ONLY=M1 bash .github/scripts/w31-workflows.mutate.sh
+#   ONLY='M1 ' bash .github/scripts/w31-workflows.mutate.sh   # one mutant: its id and a space
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WF="$HERE/../workflows"
 M="$(mktemp -d)"; trap 'rm -rf "$M"' EXIT
-bad=0
+bad=0; ran=0
 run_test() { bash "$HERE/w31-workflows.test.sh" "$1" >"$M/out" 2>&1; }
 verdict() { # name rule rc
   if [ "$3" -eq 0 ]; then echo "SURVIVED    - $1"; bad=1
@@ -218,6 +226,7 @@ verdict() { # name rule rc
 }
 mutate() { # name file rule perl-substitution
   case "$1" in "${ONLY:-}"*) ;; *) return ;; esac
+  ran=$((ran + 1))
   rm -rf "$M/wf"; cp -r "$WF" "$M/wf"
   perl -0pi -e "$4" "$M/wf/$2"
   if cmp -s "$WF/$2" "$M/wf/$2"; then echo "NOT APPLIED - $1"; bad=1; return; fi
@@ -234,7 +243,8 @@ mutate "M2 M1 without spaces"                                  $P S1a  's/'"$PF"
 mutate "M3 M1 in index form"                                   $P S1a  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ secrets[\x27LAUNCHPAD_CREDENTIALS\x27] }}"/'
 mutate "M4 a secret in release-on-merge's run"                 $R S1a  's/V="\$\{\{ steps\.meta\.outputs\.version \}\}"/V="\${{ steps.meta.outputs.version }}\${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}"/'
 mutate "M5 a secret in github-script's script"                 $P S1a  's/(const marker = )/const t = \x27\${{ secrets.GITHUB_TOKEN }}\x27; $1/'
-if [ -z "${ONLY:-}" ] || [[ "M10" == "${ONLY}"* ]]; then
+if [[ "M10 " == "${ONLY:-}"* ]]; then
+  ran=$((ran + 1))
   rm -rf "$M/empty"; mkdir "$M/empty"; rc=0; run_test "$M/empty" || rc=$?
   verdict "M10 an empty workflows directory" S2 "$rc"
 fi
@@ -243,6 +253,8 @@ mutate "M12 an alias of the secret as a run"                   $P S1a  's/(LAUNC
 mutate "M13 a secret in a docker step's with.args"             $P S1a  's/(\n      - name: Resolve version \/ archs\n)/\n      - uses: docker:\/\/alpine\n        with:\n          args: \${{ secrets.LAUNCHPAD_CREDENTIALS }}$1/'
 mutate "M14 M1 split across two lines"                         $P S1a  's/( *)'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/$1'"$PF"'"\${{\n$1secrets.LAUNCHPAD_CREDENTIALS }}"/'
 mutate "M17 a chained env: B from env.LAUNCHPAD_CREDENTIALS"   $P S1b  's/(LAUNCHPAD_CREDENTIALS: \$\{\{ secrets\.LAUNCHPAD_CREDENTIALS \}\}\n)/$1          B: \${{ env.LAUNCHPAD_CREDENTIALS }}\n/; s/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ env.B }}"/'
+mutate "M18 the whole env context: \${{ toJSON(env) }}"          $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ toJSON(env) }}"/'
+[ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }
 [ "$bad" -eq 0 ] && echo "All mutants killed." || echo "Some mutants SURVIVED, hit the wrong rule, or did not apply."
 exit "$bad"
 ```
@@ -250,7 +262,7 @@ exit "$bad"
 - [ ] **Step 6: Run it: every mutant so far is killed by its own rule**
 
 Run: `chmod +x .github/scripts/w31-workflows.mutate.sh && flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?`
-Expected: `killed      - M1 … (FAIL - S1a)`, and the same for M2–M5, M12, M13 and M14 (S1a), M10 (S2), and M11 and M17 (S1b). Then `All mutants killed.`, `rc=0`. Any `SURVIVED`, `WRONG RULE` or `NOT APPLIED` is a failure.
+Expected: `killed      - M1 … (FAIL - S1a)`, and the same for M2–M5, M12, M13 and M14 (S1a), M10 (S2), and M11, M17 and M18 (S1b). Then `All mutants killed.`, `rc=0`. Any `SURVIVED`, `WRONG RULE` or `NOT APPLIED` is a failure.
 
 - [ ] **Step 7: Shellcheck, then commit**
 
@@ -362,7 +374,7 @@ git commit -m "fix: W-31 D2 — remove the Launchpad credentials file right afte
 ```bash
 LINT="$WFDIR/lint-test.yml"
 [ -f "$LINT" ] || { echo "FAIL - no workflow file at $LINT"; exit 1; }
-targets="$(yf '.jobs[].steps[] | select((.run // "") | test("(?m)^ *targets=\\(")) | .run' "$LINT" | sed -n 's/^ *targets=(\(.*\)) *$/\1/p')"
+targets="$(yp '(?m)^ *targets=\(' '.jobs[].steps[] | select((.run // "") | test(strenv(PAT))) | .run' "$LINT" | sed -n 's/^ *targets=(\(.*\)) *$/\1/p')"
 check "L1 the shellcheck targets include tests/hub/fixtures/*.sh" "1" "$(printf '%s\n' "$targets" | tr ' ' '\n' | grep -cxF 'tests/hub/fixtures/*.sh')"
 check "L2 lint-test runs on any workflow change" "1" "$(yf '.on.pull_request.paths[]' "$LINT" | grep -cxF '.github/workflows/**')"
 ```
@@ -412,7 +424,7 @@ mutate "M9 .github/workflows/** dropped from lint-test's paths" $L L2  's/\n *- 
 - [ ] **Step 6: Run the mutation script**
 
 Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?`
-Expected: 17 `killed` lines, M8 `(FAIL - L1)` and M9 `(FAIL - L2)` among them, `All mutants killed.`, `rc=0`.
+Expected: 18 `killed` lines, M8 `(FAIL - L1)` and M9 `(FAIL - L2)` among them, `All mutants killed.`, `rc=0`.
 
 - [ ] **Step 7: Shellcheck and commit**
 
@@ -427,7 +439,7 @@ git commit -m "ci: W-31 D6/D7 — shellcheck the hub fixtures, print version and
 
 **Files:** none changed. This task only produces evidence, and every command's output goes in the report.
 
-- [ ] **Step 1: S1, the branch is green.** `bash .github/scripts/w31-workflows.test.sh; echo rc=$?` → 16 `ok` lines (S0, S1a, S1b, S2 ×3, P1 ×2, P2 ×4, L1, L2), `All w31-workflows tests passed.`, `rc=0`.
+- [ ] **Step 1: S1, the branch is green.** `bash .github/scripts/w31-workflows.test.sh; echo rc=$?` → 14 `ok` lines (S0, S1a, S1b, S2 ×3, P1 ×2, P2 ×4, L1, L2), `All w31-workflows tests passed.`, `rc=0`.
 
 - [ ] **Step 2: S1, main's red set is exact.**
 
@@ -439,7 +451,7 @@ Expected: `L1 L2 P1 P2 S1a S2` and `rc=1`. (In the dry run it was the same set: 
 
 - [ ] **Step 3: S2, the mutants, and a meta check that the hard ones bite for the right reason.**
 
-Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M17 `killed`, `All mutants killed.`, `rc=0`.
+Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash .github/scripts/w31-workflows.mutate.sh; echo rc=$?` → M1–M18 `killed`, `All mutants killed.`, `rc=0`. Also `ONLY='M10 ' bash .github/scripts/w31-workflows.mutate.sh` → only M10 `killed`, rc 0; `ONLY='M99 ' …` → `no mutant selected (ONLY='M99 ')`, rc 1.
 Meta: weaken a scratch copy of the test and show that the guarded mutant stops being killed by its rule:
 
 ```bash
@@ -450,8 +462,9 @@ meta "no explode"        's/explode(\.) | \.\. |/.. |/g'                        
 meta "no (?s)"           's/(?is)/(?i)/g'                                                M14
 meta "no fixed point"    's/^  while \[ -n "\$names" \]; do$/  while false; do/'          M17
 meta "with.args allowed" 's/\["script", "args", "entrypoint"\]/["script"]/'               M13
+meta "no whole-env alternative" 's/|\$ctx)"$/)"/'                                         M18
 ```
-Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
+Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG RULE  - M14 … (wanted FAIL - S1a; got: FAIL - P1 …)`; `no fixed point: WRONG RULE  - M17 … (wanted FAIL - S1b; got: FAIL - P1 …)`; `with.args allowed: WRONG RULE  - M13 … (wanted FAIL - S1a; got: FAIL - S2 allowed secret uses)`; `no whole-env alternative: WRONG RULE  - M18 … (wanted FAIL - S1b; got: FAIL - P1 …)`. Each one makes the mutation script exit non-zero. That is the point: without the feature, the intended rule no longer catches the mutant.
 
 - [ ] **Step 4: S3, the existing suites and no-exclusion shellcheck.**
 
@@ -459,7 +472,7 @@ Expected (dry-run output): `no explode: SURVIVED    - M12 …`; `no (?s): WRONG 
 flock -w 3600 /tmp/claude-1000/chim-suites.lock bash -c 'for t in .github/scripts/*.test.sh; do echo "== $t"; bash "$t" > /tmp/claude-1000/w31-t.out 2>&1 || { echo "RED: $t"; tail -20 /tmp/claude-1000/w31-t.out; exit 1; }; tail -n1 /tmp/claude-1000/w31-t.out; done'; echo rc=$?
 shellcheck --severity=warning -x .github/scripts/*.sh; echo sc=$?
 ```
-Expected: every suite ends in its `All … passed.` line (arch-gate, artifact-step, release-arch, remote-build, retry, snapcraft-close, snap-release, w29-workflows, w31-workflows), `rc=0`, `sc=0`.
+Expected: rc=0 for each suite (arch-gate, artifact-step, release-arch, remote-build, retry, snapcraft-close, snap-release, w29-workflows, w31-workflows); the last line printed is the suite's own (`snap-release.test.sh` ends with an `ok   - live: …` line, not an `All … passed.` line). Then `rc=0`, `sc=0`.
 
 - [ ] **Step 5: Report** the branch head and the outputs of Steps 1–4 on the item (`wishlist_report` note, with `commit` and `branch`). Record F-a and F-b as `followUp`s (Global Constraints). Ask the controller for the push.
 
@@ -477,21 +490,21 @@ Expected: one `Lint & test` run and one `PR Build Snap` run on the pushed head.
 - [ ] **Step 2: S5, Lint & test.** When it completes:
 
 ```bash
-id=<Lint & test databaseId>
+id=$(gh run list --branch feat/w31-ci-hygiene --workflow "Lint & test" --json databaseId --jq '.[0].databaseId')
 gh run view "$id" --json conclusion,jobs --jq '.conclusion, (.jobs[] | .name + " " + .conclusion)'
 gh run view "$id" --log > /tmp/claude-1000/w31-lint.log
 grep -m1 -A1 'ShellCheck - shell script analysis tool' /tmp/claude-1000/w31-lint.log     # → version: 0.11.x
 grep -m1 'shellcheck targets:' /tmp/claude-1000/w31-lint.log | grep -o 'tests/hub/fixtures/[a-z-]*\.sh' | wc -l   # → 8
-grep -cE 'ok   - (S0|S1a|S1b|S2|P1|P2|L1|L2) ' /tmp/claude-1000/w31-lint.log                 # → 16
+grep -cE 'ok   - (S0|S1a|S1b|S2|P1|P2|L1|L2) ' /tmp/claude-1000/w31-lint.log                 # → 14
 grep -m1 'All w31-workflows tests passed.' /tmp/claude-1000/w31-lint.log
 ```
-Expected: conclusion `success`, `version: 0.11.x`, 8 fixture files, 16 `ok` lines, and the passed line.
+Expected: conclusion `success`, `version: 0.11.x`, 8 fixture files, 14 `ok` lines, and the passed line.
 **If the shellcheck step is red on a fixture (0.11-only finding):** fix it at the source in that fixture (D8). Run the fixture's own suite (`bash tests/hub/<name>.test.sh`, the one that uses that responder) and see it pass. Commit as `fix: W-31 D8 — <fixture>: <SCxxxx> (shellcheck 0.11)`, and ask the controller for the next push. A line-level `# shellcheck disable=SCxxxx  # reason` only where the flagged construct is the fixture's purpose. Never a new `-e`.
 
 - [ ] **Step 3: S4, PR Build Snap, step outcomes.** When it completes (up to about 6 h):
 
 ```bash
-id=<PR Build Snap databaseId>
+id=$(gh run list --branch feat/w31-ci-hygiene --workflow "PR Build Snap" --json databaseId --jq '.[0].databaseId')
 gh run view "$id" --json conclusion,jobs --jq '.jobs[].steps[] | .name + " " + .conclusion'
 ```
 Expected: `Configure Launchpad credentials success`, `Remote-build all archs (retry transient fetch failures) success`, `Remove Launchpad credentials success`, `Upload built archs to latest/edge/PR<N> success`. The upload step runs only `if: steps.build.outputs.snaps != '0'`, so its `success` (not `skipped`) is the marker for snaps ≥ 1, which needs an authenticated Launchpad session (spec S4). The removal step's `success` means the file is gone (`test ! -e`).
