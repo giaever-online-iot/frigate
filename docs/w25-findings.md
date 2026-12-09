@@ -64,6 +64,32 @@ With the default (10 s) the consumer got no video for about 10 s after the audio
 With the cap at 0.5 s the video flowed at 25 fps (12.5 frames a sample) throughout. The capped push logged one
 warning: `Packets poorly interleaved, failed to avoid negative timestamp -768 in stream 1`.
 
+## R5. The exact switch-on argv, and the interleave option's unit (rev 3, after the spec review's I1)
+
+Same `in.ts` (HEVC + ADTS AAC 16 kHz mono), same go2rtc and snap ffmpeg, under the suite lock
+(`flock -w 3600 /tmp/claude-1000/chim-suites.lock`). The push is the spec's switch-on argv with the encode pinned:
+
+```
+ffmpeg -hide_banner -loglevel error -re -f mpegts -i in.ts -map 0:v -map 0:a? -c:v copy -c:a aac -b:a 32k \
+  -ar 16000 -ac 1 -max_interleave_delta <v> -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/x
+```
+
+run for 6 s (`timeout 6`), with an ffprobe through go2rtc 2.5 s in:
+
+```
+<v> = 0.5s:    push exit 234
+  [rtsp] [Eval] Invalid chars 's' at the end of expression '0.5s'
+  [rtsp] Unable to parse "max_interleave_delta" option value "0.5s"
+  [rtsp] Error setting option max_interleave_delta to value 0.5s.
+  [out#0/rtsp] Could not write header (incorrect codec parameters ?): Invalid argument
+  consumer: method DESCRIBE failed: 404 (Not Found)
+<v> = 500000:  push exit 124 (ended by the 6 s timeout; it was still pushing)
+  consumer: hevc / aac,16000,1
+```
+
+`-max_interleave_delta` is an integer in microseconds. Revision 2 of the spec wrote `0.5s`, which ffmpeg refuses:
+a switch-on helper with that argv would publish nothing. R4 ran `500000`, which is the right spelling.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
