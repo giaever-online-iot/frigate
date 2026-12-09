@@ -4,7 +4,7 @@
 (the hourly ceiling) becomes a snap setting. There is one new small module, a few lines in the configure hook, test
 updates and one tool fix. No new daemon, and no change to go2rtc, Frigate, the T-END end classes or the ledger format.
 
-**Status:** draft for spec review, 2026-12-09. Revision 3.
+**Status:** draft for spec review, 2026-12-09. Revision 4.
 **Fix log:**
 - Revision 1 (`f37b2a4`): 10 logins an hour and 10 in a row, as two snap settings.
 - Revision 2 (`46ef6fb`): D3 (the 15-minute rung repeats) decided by his answer to Q2.
@@ -14,6 +14,15 @@ updates and one tool fix. No new daemon, and no change to go2rtc, Frigate, the T
   The spec review of revision 2 (card W-33 A2, `review/w33-spec` `37c6ce5`, approve_with_changes, F1-F9) is folded in
   where its findings still apply to the new design. Each such place is marked *(A2 Fn)*. Where a finding changed shape
   with the design, the mark says how.
+- **Revision 4:** the spec review of revision 3 (card W-33 A5, `review/w33-spec` `94b3958`, approve_with_changes,
+  N1-N6) with the controller's rulings on the card: N1, N2 and N3 yes; N4, N5 and N6 taken. Each change is marked
+  *(rev 4, Nn)*. New: D3b (a published session resets the ladder), D15 (the ledger trim), and D5's video reserve,
+  talk record names and talk failure ladder. Two points are worded more narrowly than the finding:
+  - N2: the ruling's `keep_from = min(now - WINDOW_S, t of the last unlatch)`, read literally, never trims after an
+    unlatch older than a week (checked: 8,050 of 8,053 records kept on a 30-day ledger). D15 applies the ruling's
+    "bounded by TRIM_KEEP_S" as an explicit clamp.
+  - N4: W-23 S2 does say "a clean go2rtc restart after a long session gives exactly 1 new login per camera, with no
+    60 s gap" (W-23 spec line 450). D4 keeps the citation, adds its line, and adds the code and the test that prove it.
 **Builds on:** the W-23 design (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, "W-23 spec"): D4 (the
 login budget), T-END (§4.3) and D7 (state in `$SNAP_COMMON`). Also the W-27 design
 (`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`). Everything in them stays as it is, except where a
@@ -46,9 +55,11 @@ How the answer developed, in his words and on the card:
 | A wrong password (`auth_fail`, T-END E2) | latches the camera at once | **the same** (D1) |
 | Logins in a row that give no video (P2 ends, E7-E11) | 3 in a row latch the camera until he unlatches it | **never latch**. They climb the ladder like any failed session (D2) |
 | After a failed session (T-END *rung*) | 60 s, 5 min, 15 min, then until the 3-per-hour window allows | 60 s, 5 min, 15 min, then **15 min again and again**, with no end (D3) |
+| The ladder goes back to 60 s | after a session published for 60 min, or after 60 min with no login | after **any session that published**, or after 60 min with no login (D3b, *rev 4, N1*) |
 | Between two video logins | at least 60 s, measured from the earlier login | **the same** (D4) |
-| A talk login after a login that worked | (W-26 not built; its spec shares the 3-per-hour cap) | **no wait** (D5) |
+| A talk login after a login that worked | (W-26 not built; its spec shares the 3-per-hour cap) | **no wait**, unless the hour already holds 58 logins: the last 2 are kept for video (D5, *rev 4, N3*) |
 | Logins per camera in any rolling hour | at most 3 | at most **60**, video and talk together, a snap setting from 1 to 60 (D6, D7) |
+| How much ledger the gate keeps | the last 7 days, and everything since the last `published` or `unlatch` | the last 7 days (D15, *rev 4, N2*) |
 
 ## 3. What reads or assumes the old cap and the latch row
 
@@ -81,26 +92,28 @@ in its spellings. The A2 review's additions are marked.
 | `docs/w23-findings.md:125` | "up to 3 more logins that hour" | reworded (D13) |
 | W-23 spec D4, §4.3, §4.5, S1, S8; W-27 spec D3, D4; the W-23 plan | "3 per hour", "three in a row" | records of their time, **not edited** (D13) |
 
-`SPACING_S`, `WINDOW_S`, `LADDER_RESET_*`, `FIXED_WAIT_S` and the ledger trim (`gate.py:97`) keep their values and
-code. The trim keeps the window and the row's start (`_row_start`). With no row, the trim keeps only the window and
-the last `unlatch`. The plan checks that `_row_start` still gives a safe bound.
+`SPACING_S`, `WINDOW_S`, `LADDER_RESET_IDLE_S` and `FIXED_WAIT_S` keep their values and code.
+`LADDER_RESET_PUBLISHED_S` is no longer used (D3b). The ledger trim's `keep_from` (`gate.py:97`, `_row_start`) changes
+(D15, *rev 4, N2*).
 
 ## 4. What the new rules do, in numbers
 
-These come from the real `policy.decide` at `05323ac`, patched to the rev 3 rules: no row latch, the 15-min rung
-repeats, the ceiling. The script is `sim3.py`, a scratchpad file attached to the card, not committed. Each case is a
-camera in that state for 24 hours, with every login at the first moment `decide` allows (refused decisions cost no
-login).
+These come from the real `policy.decide` at `05323ac`, patched to the rev 4 rules: no row latch, the 15-min rung
+repeats, any published session resets the ladder (D3b), the ceiling of 60. The numbers are the reviewer's `sim3r.py`
+(card A6, mode `rev3r`), which I re-ran with the same results. Its sessions publish 9 s after the login. My `sim3.py`
+(A4) gives the same counts, one fewer in the loop rows (it stops before a start at exactly 24 h). Each case is a camera
+in that state for 24 hours, with every login at the first moment `decide` allows (refused decisions cost no login).
 
-| Camera state for 24 h | Session model | Logins in 24 h | Most in any hour | Latches? |
-|---|---|---|---|---|
-| logs in, never gets video (cam2's 9 Dec case) | login +10 s, start timeout +35 s | **94** (first ten at 0, 1.6, 7.2, 22.8, 38.3, 53.9, 69.5, … min) | 6 | no |
-| cannot be reached (`net_fail`) | +10 s | 97 | 6 | no |
-| delivers video, drops after 10 min (Wi-Fi flaps) | published, `session_end` +600 s | 59 | 4 | no |
-| **runaway loop: publishes, then stopped** (a go2rtc restart loop, E13) | published, `stop` +20 s | **1440** (one a minute) | 60 | no |
-| helper dies after publishing (E17, fixed 60 s) | published, no end record | 1080 | 45 | no |
-| for comparison, today (3/3): runaway loop | `stop` +20 s | 73 (A2's sim) | 3 | no |
-| for comparison, today (3/3): never gets video | as above | 3, then latched until he unlatches it | 3 | yes, after 7.8 min |
+| Camera state for 24 h | Logins in 24 h | Most in any hour | Video up | Latches? | Today (3/3): logins · video up |
+|---|---|---|---|---|---|
+| logs in, never gets video (cam2's 9 Dec case; login +10 s, start timeout +35 s) | **94** (first ten at 0, 1.6, 7.2, 22.8, 38.3, 53.9, 69.5, … min) | 6 | 0 % | no | 3, then latched until he unlatches it |
+| cannot be reached (`net_fail` +10 s) | 97 | 6 | 0 % | no | 73 · 0 % |
+| **delivers video, drops after 10 min** (Wi-Fi flaps) *(rev 4, N1)* | 130 | 6 | **89.7 %** | no | 73 · 50.0 % |
+| delivers video, drops after 50 min *(rev 4, N1)* | 29 | 2 | 97.8 % | no | 26 · 88.0 % |
+| **runaway loop: publishes, then stopped after 11 s** (a go2rtc restart loop, E13) | **1441** (one a minute) | 60 | 18.3 % | no | 73 · 0.9 % (A5) |
+| helper dies after publishing (E17, fixed 60 s) | 1081 | 45 | 13.8 % | no | — |
+
+Without D3b (rev 3), the 10-minute flapper was up only 40.6 % (59 logins), less than today's 50.0 %. That is A5's N1.
 
 A video-only loop is held to one login a minute by the spacing (D4), which is also 60 an hour: the ceiling binds
 only when talk logins add to video's (D6).
@@ -133,6 +146,20 @@ only when talk logins add to video's (D6).
   *At every ceiling* *(A2 F1)*: D3 holds whatever the ceiling is, 3 included. So a ceiling of 3 on W-33 code (rollback
   1, §7) gives today's hourly number with D3's pacing and no latch row, not today's behaviour.
 
+- **D3b. Any session that published resets the ladder to rung 1** *(rev 4, N1; controller ruling)*. In the ladder loop
+  (`policy.py:98`), the reset condition `s["published"] is not None and s["end"]["t"] - s["published"] >=
+  LADDER_RESET_PUBLISHED_S` becomes `s["published"] is not None`. As today, the reset happens before the session's own
+  end is counted, so a drop after video waits `LADDER_S[0]` = 60 s. This supersedes W-23 D4's "resets after a session
+  that stayed published for at least 60 minutes". The idle reset (60 min with no attempt) stays.
+  *Why:* «limit only what can hurt». A camera that has just delivered video is not hurting. Under rev 3 such a camera
+  climbed to 900 s after three drops and was up only 40.6 % of a day of 10-minute drops, against 50.0 % today: a step
+  backwards for the case this wish is about. With D3b it is up 89.7 %, with at most 6 logins in any hour (§4).
+  *What still holds it:* a loop that publishes and then fails waits 60 s after each drop. The 60 s spacing (D4) and the
+  ceiling (D6) still bound it to 60 an hour, as for the stop loop. A camera that never publishes never resets, so
+  D3's 15-min pace stands for it.
+  *Test:* a session that published for 10 s and then ended `session_end`, after three rung ends, gives a next allowed
+  time 60 s after its end (mutation: the 3600 s condition back → 900 s).
+
 - **D4. Video logins stay at least 60 s apart, measured from the earlier login, as today.**
   `spacing = attempts[-1] + SPACING_S` (`policy.py:118`) is unchanged and counts video `attempt` records only.
   *Why:* this is the controller's seatbelt (Q5 ruling, "video helper logins keep the 60 s spacing"). A video
@@ -140,20 +167,33 @@ only when talk logins add to video's (D6).
   without it).
   *Why from the earlier login, not from the session end* (the brief wrote "60 s after any session end"): measured from
   the end, every clean go2rtc restart after a long session would leave the cameras dark for 60 s. W-23 S2 requires
-  that such a restart gives exactly one login with no 60 s gap, and the re-arm (W-23 G1) depends on it. Measured from
+  that "a clean go2rtc restart after a long session gives exactly 1 new login per camera, with no 60 s gap" (W-23
+  spec line 450). Today's code gives it (`policy.py:118`), and `serve-ezviz.test.sh` checks it (`:373-387`,
+  check "7 (E13)") *(rev 4, N4: line, code and test added)*. Measured from
   the login, a loop is still held to one a minute. The failure path already waits from the end: rung 1 is 60 s after
-  the failed session ends (D3). So "after a failed login, at least 60 s" holds as the brief wants. *This is a reading
-  of the brief for the reviewer and the controller to confirm.*
+  the failed session ends (D3). So "after a failed login, at least 60 s" holds as the brief wants. The reviewer
+  confirmed this reading (A5).
 
 - **D5. Talk logins never wait after a login that worked.** W-33 builds no talk code. It fixes the rule that W-26
   builds on:
   - a `talk_attempt` counts toward the hourly ceiling (D6) and nothing else in video's decision;
   - video's spacing (D4) counts video `attempt` records only, so a call never delays a video reconnect by the spacing;
   - talk has no spacing after a login that worked, video or talk;
-  - an `auth_fail` or `talk_auth_fail` latches both paths (W-26 D8, unchanged);
-  - W-26 states its own wait after a failed talk login. The recommendation: the same ladder (D3), counted over talk
-    ends.
-  *Why:* his door point: calling back at once must work. The ceiling still bounds a loop of talk logins.
+  - **a video reserve** *(rev 4, N3; controller ruling)*: talk is refused while the window holds `ceiling − 2` or more
+    logins of either kind (58 at the default). Talk never takes video's last 2 logins of the hour. *Why:* video alone
+    never reaches the ceiling, because the spacing holds it to 60 an hour, but talk has no spacing. A talk loop, or an
+    automation that plays sounds often, could fill the hour and refuse video's next reconnect for up to an hour. A
+    person never notices a limit of 58 calls in an hour;
+  - **talk records never look like video's** *(rev 4, N5)*: W-26's records use `talk_*` names (`talk_attempt`,
+    `talk_ok`, `talk_end`, `talk_auth_fail`), and none of them is ever in `END_EVENTS`. `decide` tells the two apart by
+    `ev` only. *Why:* `policy._split` closes the open video session on any record whose `ev` is in `END_EVENTS`
+    (`policy.py:35`), so a talk end with a video name would end the video session in the ledger;
+  - **a failed talk login climbs the D3 ladder over talk's own ends** *(rev 4, N6: a requirement on W-26, no longer a
+    recommendation)*: 60 s, 5 min, 15 min, then 15 min again. *Why:* otherwise a failing talk path would run at the
+    ceiling, with nothing but the ceiling to stop it;
+  - an `auth_fail` or `talk_auth_fail` latches both paths (W-26 D8, unchanged).
+  *Why:* his door point: calling back at once must work. The ceiling, the reserve and the talk ladder still bound a
+  loop of talk logins.
 
 - **D6. A ceiling of 60 logins per camera in any rolling 60 minutes, video and talk together.** The window check is
   unchanged in form: `attempts[-N] + WINDOW_S` once the window holds N, with N the ceiling in effect. W-26 counts
@@ -242,6 +282,11 @@ only when talk logins add to video's (D6).
       refused;
     - at a ceiling of 3, the 4th attempt is refused;
     - E2 at the default ceiling (D1);
+    - *(rev 4, N1)* D3b: a 10-s published session after three rung ends gives 60 s, not 900 s (mutation: the 3600 s
+      reset condition back → 900 s);
+    - *(rev 4, N2)* D15: a 30-day P2 ledger at D3's pace is trimmed to the last `TRIM_KEEP_S`, and the next decision
+      is the same as on the untrimmed ledger. Run once with an old `auth_fail` + `unlatch` at its start and once without
+      (mutation: the literal `min(now - WINDOW_S, last unlatch)` → the ledger is not trimmed);
     - each case of the D8 loader: missing, valid, `true`, 0, 61, `"60"`, an extra key, not JSON;
     - D9's lowering;
     - the hook's accepts and refusals.
@@ -272,6 +317,27 @@ only when talk logins add to video's (D6).
     ezviz.cam2.unlatch=$(date +%s)`, also on his go.
   - The setting stays unset, so the ceiling is 60.
 
+- **D15. The ledger trim keeps the last 7 days** *(rev 4, N2; controller ruling)*. With no row, `_row_start` (the last
+  `published` or `unlatch`) is no longer the bound. A camera that never delivers writes about 4 sessions an hour forever,
+  and nothing it writes moves `_row_start`, so today's rule would never trim its ledger. A5 measured `parse` +
+  `decide` on such a ledger: 7 days 10 ms, 30 days 39 ms, a year 416 ms on the laptop. At W-23's estimate of a Pi 4 times
+  slower, a month passes N5's 150 ms `budget_wait` bound. The gate's trim (`gate.py:97`) becomes:
+  `keep_from = max(now - TRIM_KEEP_S, min(now - WINDOW_S, t of the last unlatch))`.
+  - *The clamp:* `ledger.trim` keeps a record when `t >= now - TRIM_KEEP_S` **or** `t >= keep_from` (`ledger.py:160`).
+    Without the clamp, an unlatch older than a week would hold `keep_from` back and nothing would ever be trimmed
+    (checked on a 30-day P2 ledger with an unlatch on day 1: 8,050 of 8,053 records kept). With it, the trim keeps the
+    last 7 days (1,941 records), and the ledger peaks at about 7 days plus an hour of records, because the trim runs
+    only once the oldest record is that old (`gate.py:96`).
+  - *Why the next decision does not change* (A5's reasons, checked on the same ledger: the same `Decision` before and
+    after the trim, `budget_wait`, next allowed in 899 s):
+    - the ladder still gives 900 s: at D3's pace the last hour always holds at least 3 failed sessions;
+    - the idle reset reads `attempts[-1]`, which is kept;
+    - every kept `auth_fail` is newer than `keep_from`, so the `unlatch` that cleared it is newer still and kept too.
+      An `auth_fail` older than the cut is dropped together with its `unlatch`. Nothing dropped can latch a camera that
+      the full ledger would not latch;
+    - the window and the spacing read only the last hour.
+  - *Test:* in D11.
+
 ## 6. What this changes for W-25, W-26 and W-27 (for the controller; their files are not edited here)
 
 - **W-25** (spec `f113a58`; plan rev 3 `27683f9` on `spec/w25-camera-audio`):
@@ -287,10 +353,16 @@ only when talk logins add to video's (D6).
     with its `SPACING_S = 1` and `LADDER_S = (1, 1, 1)`. If it needs more than 60, it can change
     `DEFAULT_LOGINS_PER_HOUR` in its copy, because a limits file accepts at most 60 (D7).
 - **W-26** (spec `41c0d59`; plan `7ed9867`) *(A2 F7, reshaped by D5)*:
-  - The budget question goes away. Its D5 ("talk only when video + talk attempts in the last hour ≤ 1", that is
+  - The budget question changes shape. Its D5 ("talk only when video + talk attempts in the last hour ≤ 1", that is
     cap − 2 at a cap of 3), OQ1 ("about one sound or call per hour") and C6 ("from 3 logins to 2") rest on the
     3-per-hour cap. Under D5 and D6 here, talk shares only the ceiling of 60, has no spacing after a login that worked,
     and never delays video's spacing. W-26's own Q3 about its share has nothing left to decide.
+  - **Requirements on W-26** *(rev 4)*:
+    - **talk never takes video's last logins** (N3): a talk login is refused while the window holds `ceiling − 2` or more
+      logins of either kind (58 at the default). This keeps W-26 D5's headline guard, now at the new ceiling;
+    - **talk records use `talk_*` names that are never in `END_EVENTS`** (N5), and W-26 adds a test that a talk end
+      inside an open video session leaves that session open;
+    - **a failed talk login climbs the D3 ladder over talk's own ends** (N6): 60 s, 5 min, 15 min, then 15 min again.
   - Its D6 change to `policy.decide` (count `talk_attempt` in the cap and the spacing) becomes: count `talk_attempt`
     in the ceiling only (D5).
   - Its planned `talk_decide(records, now, *, latch_file)` needs the `limits` argument (D8), read from the same file,
@@ -345,7 +417,7 @@ only when talk logins add to video's (D6).
 
 | Step | Text | Who |
 |---|---|---|
-| S1 | Agent: on the laptop, the policy tests pass and each new one fails under its mutation. 30 P2 ends are not latched, and the next login is allowed 900 s after the last end. After the third rung every rung waits 900 s. At the default ceiling the 61st login in an hour is refused; at a ceiling of 3 the 4th is. Video logins stay 60 s apart from the earlier login. E2 latches at once at the default ceiling. The rewritten row tests and the ladder test pass | agent |
+| S1 | Agent: on the laptop, the policy tests pass and each new one fails under its mutation. 30 P2 ends are not latched, and the next login is allowed 900 s after the last end. After the third rung every rung waits 900 s, and a session that published resets the ladder to 60 s (D3b). A 30-day P2 ledger is trimmed to the last 7 days with the same next decision (D15). At the default ceiling the 61st login in an hour is refused; at a ceiling of 3 the 4th is. Video logins stay 60 s apart from the earlier login. E2 latches at once at the default ceiling. The rewritten row tests and the ladder test pass | agent |
 | S2 | Agent: the configure hook test accepts 1-60 and unset for `ezviz.logins-per-hour`, and refuses `0`, `61`, `-1`, `1.5`, `010` and `abc` (the `snap set` fails). After a set, `limits.json` holds the value at mode 0600, written after the unlatch step, in a directory the hook created when it was missing. The hook does not restart go2rtc for this key. The loader gives 60 for a missing file, and 3 plus `limits_invalid` for each invalid shape (`true`, 0, 61, a string, an extra key, not JSON). A lowered ceiling counts the attempts already in the window. A latch file stays when the row is gone | agent |
 | S3 | Agent: the helper-level suites (`tests/ezviz`, `serve-ezviz.test.sh`, `tests/hub/ezviz-ledger.test.sh`, `tests/configure-ezviz.test.sh`) pass on the laptop and in CI on the PR's head. One helper test shows three P2 sessions in a row followed by an admitted fourth (no latch), and one shows a ceiling-3 limits file honoured. The probe writes its ceiling-3 file (D12). The `budget_wait` refusal still meets W-23 N5's bound. `frozen_d495a0c` is unchanged | agent |
 | S4 | Agent: `ezviz-ledger.sh`, against a fixture answer, prints the `limits` line for each of file, default and invalid; exits 1 only above the ceiling in effect; and prints `latched=0` for the n6 and op ledgers and `latched=1` for an `auth_fail` | agent |
@@ -371,4 +443,6 @@ No agent opens a camera frame (W-23 §9.2), so S7 needs his eyes. Talk is W-26's
   and an older revision ignores it.
 - The gate's 150 ms bound with the extra file read is to be measured (S3), not assumed.
 - D4's reading of the brief ("60 s after any session end" read as today's 60 s from the earlier login, with the
-  failure path already waiting from the end) is mine. The reviewer and the controller should confirm it.
+  failure path already waiting from the end) was confirmed by the reviewer (A5); the controller has not ruled on it.
+- D15's checks ran on a simulated ledger through the patched `policy.decide`, not through `gate.admit` and
+  `ledger.trim` themselves. The plan's test runs the real trim.
