@@ -1,119 +1,180 @@
 # W-25 Spec: the hub cameras carry their sound too (live view and recordings)
 
 **Classification: bounded.** One component changes: the W-23 helper (`spike/ezviz/ezviz_source`) gets a second
-route for the audio payload, an audio clock and an audio track in the MPEG-TS it already writes. The go2rtc
-generator and the configure hook get one per-camera switch. Frigate's per-camera recording arguments say whether
-sound is recorded. There is no new service, no new port, no change to go2rtc's or Frigate's code, and no change to
-the login budget, the locks or the ledger.
+route for the audio payload, an audio clock and an audio track in the MPEG-TS it already writes, and its ffmpeg child
+re-encodes that track to AAC. The go2rtc generator and the configure hook get one per-camera switch. Frigate's
+per-camera recording settings decide where sound is kept. There is no new service, no new port, no change to go2rtc's
+or Frigate's code, and no change to the login budget, the locks or the ledger.
 
-**Status:** draft for spec review, 2026-12-09. It builds on the W-23 design
-(`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, "W-23 spec" below) and the W-27 stall design
-(`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`, "W-27 spec"). Their decisions stay as they are,
-except W-23 D10 / OD4 (video only), which this spec replaces for the cameras that have the switch on (D9).
+**Status:** draft for spec review, 2026-12-09, **revision 2**. Revision 1 was 8a4e445 / ef776be. Revision 2 folds
+in three things:
+- his answer to Q3 (Q3.a1): «Live and recorded sound on both cameras, but only when there are movement/detection?»;
+- the builder check, marked "(rev 2, Bn)";
+- four laptop runs, `docs/w25-findings.md` R1-R4.
 
-**Evidence tags.** [VERIFIED: source read] = read in the pinned source named next to it. [VERIFIED: run] = seen in a
-run whose record is cited. [UNVERIFIED] = not proven; the gate or test that proves it is named. Library references
-are pyEzvizApi **2.0.0** (the wheel the helper pins, `spike/ezviz/requirements.txt`), read from the installed wheel.
-go2rtc references are **v1.9.14**, Frigate **v0.18.2**, Home Assistant core **2026.11.1**, the Frigate integration
-**v5.15.6**, each read at that tag.
+Two of the runs overturn revision-1 assumptions:
+- ffmpeg cannot stream-copy the camera's AAC into the RTSP push (R1). This gives the new D13.
+- A dead audio track holds the video back for 10 s (R4). D7 now rests on a measurement.
+
+This spec builds on:
+- the W-23 design (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, "W-23 spec" below);
+- the W-27 stall design (`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`, "W-27 spec").
+
+Their decisions stay as they are, except W-23 D10 / OD4 (video only). This spec replaces that decision for the
+cameras that have the switch on (D9).
+
+**Evidence tags.**
+- [VERIFIED: source read]: read in the pinned source named next to it.
+- [VERIFIED: run]: seen in a run whose record is cited.
+- [UNVERIFIED]: not proven; the gate or test that proves it is named.
+
+Pinned sources:
+- pyEzvizApi **2.0.0**, the wheel the helper pins (`spike/ezviz/requirements.txt`), read from the installed wheel.
+- go2rtc **v1.9.14**, Frigate **v0.18.2**, Home Assistant core **2026.11.1** and the Frigate integration **v5.15.6**,
+  each read at that tag.
 
 ## 1. Why
 
-His words (19 Nov, after the first real video from camera 1): «can we extend it to the audio and control packets?»
-On 9 Dec both cameras play in Home Assistant through the Frigate integration, without sound, and he asked for this as
-its own item. **His goal: sound in live view (Home Assistant and Frigate) and in recordings.**
+His words:
+- 19 Nov, after the first real video from camera 1: «can we extend it to the audio and control packets?»
+- 9 Dec, with both cameras playing in Home Assistant through the Frigate integration but without sound: he asked for
+  this as its own item.
+- 9 Dec, his answer to Q3: «Live and recorded sound on both cameras, but only when there are movement/detection?»
 
-**Success:** for a camera whose sound is switched on, Frigate's live view and Home Assistant's camera view play the
-camera's sound in step with the picture, and recordings keep sound where he has chosen it. Nothing about the video
-gets worse: the same logins, the same frame rate, the same recovery.
+**His goal:**
+- live sound in Home Assistant and Frigate on both cameras, always;
+- sound in recordings on both cameras, but only around movement or a detection.
 
-**Anti-goals** (a failure even if sound plays):
-- sound that breaks or delays the video. Video is what detection and recording depend on, so the audio path must
-  fail toward "video only", never toward "no video";
-- recordings that capture conversations without his choice (privacy, D10, Q1);
-- one more camera login, at any time, for the sound;
-- camera ids, codes, addresses or names in the public repository.
+**Success:**
+- Frigate's live view and Home Assistant's camera view play each camera's sound in step with the picture.
+- Recordings keep sound in the way §11 Q4 settles.
+- Nothing about the video gets worse: the same logins, the same frame rate, the same recovery.
 
-**Non-goals:** two-way audio and the camera speaker (W-26). Frigate's audio detection (sound events such as speech
-or barking): possible once sound flows, but a separate wish (§11). Anything carried by payload type 112: it holds
-descriptors, not media (§2.2).
+**Anti-goals** (each one is a failure even if sound plays):
+- Sound that breaks or delays the video, for any consumer: Frigate's detect and record ffmpeg, go2rtc's live viewers
+  and HA. Video is what detection and recording depend on, so the audio path must fail toward "video only", never
+  toward "no video" (rev 2, B2).
+- Recordings that keep conversations outside what he chose.
+- One more camera login, at any time, for the sound.
+- Camera ids, codes, addresses or names in the public repository.
+
+**Non-goals:**
+- Two-way audio and the camera speaker (W-26).
+- Frigate's audio detection (sound events such as speech or barking). It becomes possible once sound flows, but it is
+  a separate wish, and it would change what Frigate's motion retention keeps (§2.5).
+- Anything carried by payload type 112: it holds descriptors, not media (§2.2).
 
 ## 2. What exists today
 
 ### 2.1 The helper's pipeline (video only)
 
-`ezviz-source <name> <rtsp output>` is go2rtc's `exec:` source for each camera (W-23 D2, D8). For each packet body the
-library hands over (`camera.py`, `CameraSession.packets`), `annexb.Reassembler.push_ts` returns HEVC NAL units with
-their RTP timestamp, `annexb.AccessUnits` groups them into access units, and `output.Output.write_au` muxes each one
-into MPEG-TS (`mpegts.TsMuxer`, one HEVC PID `0x0100`, PTS = the camera's RTP clock through `RtpClock`) and writes it
-into an ffmpeg child that pushes RTSP to go2rtc with `-f mpegts -i pipe:0 … -c copy -an -f rtsp` (`output.py`,
-`child_argv`). Writing starts at the first IDR; "published" is first IDR + 5 s (W-23 D22). [VERIFIED: source read,
-`origin/main` 05323ac]
+`ezviz-source <name> <rtsp output>` is go2rtc's `exec:` source for each camera (W-23 D2, D8). For each packet body
+the library hands over (`camera.py`, `CameraSession.packets`):
+1. `annexb.Reassembler.push_ts` returns HEVC NAL units, each with its RTP timestamp.
+2. `annexb.AccessUnits` groups them into access units.
+3. `output.Output.write_au` muxes each access unit into MPEG-TS: `mpegts.TsMuxer`, one HEVC PID `0x0100`, with the
+   PTS taken from the camera's RTP clock through `RtpClock`.
+4. It writes the TS into an ffmpeg child, which pushes RTSP to go2rtc with
+   `-f mpegts -i pipe:0 … -c copy -an -f rtsp` (`output.py`, `child_argv`).
+
+Writing starts at the first IDR. "Published" is first IDR + 5 s (W-23 D22). The ffmpeg child is spawned at
+`login_ok`, before any media (`main.py`, `on_login_ok`). [VERIFIED: source read, `origin/main` 05323ac]
 
 Every non-video body is dropped at the route stage (`annexb.Reassembler.push_ts`, `drop = "route"`). On the real
-camera those are exactly the PT 104 and PT 112 bodies (`docs/w23-findings.md` GA run 2: `drop` route 2942 = 2806 +
-136). [VERIFIED: run, 19 Nov, counters only]
+camera those are exactly the PT 104 and PT 112 bodies: `drop` route 2942 = 2806 + 136 (`docs/w23-findings.md`, GA run
+2). [VERIFIED: run, 19 Nov, counters only]
 
 ### 2.2 What the camera sends besides video
 
 From the real 3-minute run (19 Nov, frozen 3a54aa1, `docs/w23-findings.md` §"GA run 2"; counters and header bytes
 only, no media kept):
-- **PT 104:** 2806 bodies in 180.2 s, **15.57 a second**. The first is 280 bytes and starts `00 10`. [VERIFIED: run]
-- **PT 112:** 136 tiny bodies. The first two carry an empty payload and RTP header-extension TLVs `[0x40, 0x45, 0x41]`
-  and `[0x42, 0x43]`. [VERIFIED: run]
-- The 0x45 TLV announced only `{15: 0x24}` (HEVC on PT 15): **no 0x45 entry names PT 104.** [VERIFIED: run]
+- **PT 104:** 2806 bodies in 180.2 s, **15.57 a second**. The first is 280 bytes and starts `00 10`.
+  [VERIFIED: run]
+- **PT 112:** 136 tiny bodies. They are the camera's **first two bodies**, before any video. Their payload is empty,
+  and their RTP header extensions carry the TLVs `[0x40, 0x45, 0x41]` and `[0x42, 0x43]`. **No PT 104 body is among
+  the first 20** (`docs/w23-findings.md` §"A1 and the diagnostic run"). [VERIFIED: run]
+- The 0x45 TLV announced only `{15: 0x24}`, HEVC on PT 15. **No 0x45 entry names PT 104.** [VERIFIED: run]
 
-What that means, read against the library:
-- **`00 10` is the RFC 3640 AU-headers-length field: 16 bits, one AU header.** The library's
-  `_idmx_aac_access_unit` (`streaming/media/rtp.py:635-644`) accepts exactly this: the first two bytes equal 16, then
-  one 16-bit AU header whose top 13 bits are the AU size and whose low 3 bits (the index) are 0, and the size must equal
-  the rest of the payload. One AAC access unit per RTP packet. A 280-byte body fits: 276 bytes of AU, header `0x08A0`.
-  [VERIFIED: source read; that the camera's every PT-104 packet has this shape is UNVERIFIED → gate GB]
-- **15.57 packets a second is 16 000 / 1024 = 15.625**: AAC at 16 kHz, 1024 samples a frame
+Read against the library, this means:
+- **`00 10` is the RFC 3640 AU-headers-length field: 16 bits, so one AU header.** The library's
+  `_idmx_aac_access_unit` (`streaming/media/rtp.py:635-644`) accepts exactly this shape:
+  - the first two bytes equal 16;
+  - then one 16-bit AU header: the top 13 bits are the AU size, the low 3 bits (the index) are 0;
+  - the size equals the rest of the payload, so there is one AAC access unit per RTP packet.
+
+  A 280-byte body fits: 276 bytes of AU, AU header `0x08A0`. [VERIFIED: source read; that every PT-104 packet from the
+  camera has this shape is UNVERIFIED → gate GB]
+- **15.57 packets a second matches 16 000 / 1024 = 15.625**: AAC at 16 kHz, 1024 samples a frame
   (`IDMX_AAC_SAMPLES_PER_FRAME = 1024`, `rtp.py:28`). [UNVERIFIED: inference from the rate → GB]
-- **TLV 0x43 is the library's AAC descriptor**: channels = (byte 4 & 1) + 1, sample rate = bytes 5-7 (22 bits)
-  (`idmx_aac_descriptor`, `rtp.py:595-614`). The camera sends it in the second PT-112 packet. [VERIFIED: source read;
-  the camera sends a 0x43 TLV: VERIFIED: run; its values: UNVERIFIED → GB]
+- **TLV 0x43 is the library's AAC descriptor**: channels = (byte 4 & 1) + 1, sample rate = bytes 5-7 (22 bits). It
+  must be at least 10 bytes long (`idmx_aac_descriptor`, `rtp.py:595-614`). [VERIFIED: source read]
+  - The camera sends a 0x43 TLV in its second body. [VERIFIED: run]
+  - Its length and values are UNVERIFIED → GB.
+  - The fake camera writes a 6-byte 0x43 (`tests/ezviz/fakecam.py`, `REAL_DESC_B`), which the library would ignore.
+    GB records the real length so the fake can copy it (rev 2, B5).
 - With no 0x45 route for audio, the library falls back to `DEFAULT_AAC_PAYLOAD_TYPES = {104}` (`rtp.py:26`;
   `codec_payload_types(..., fallback_payload_types=...)`, `local/payloads.py:180-192`). [VERIFIED: source read]
-- PT 112 is `DEFAULT_METADATA_PAYLOAD_TYPES` (`rtp.py:27`): descriptors, no media. Nothing to carry. [VERIFIED: source
-  read]
-- W-15's orchestrator probe of the same cameras over RTSP (port 554, 2026-11-12) saw **H265 + AAC 16 kHz**
-  (`2026-11-12-home-assistant-hookup-design.md` §2.7). A different route from the same camera, so it supports the
-  inference without proving it for port 8000. [VERIFIED by orchestrator, relayed]
+- PT 112 is `DEFAULT_METADATA_PAYLOAD_TYPES` (`rtp.py:27`): descriptors, no media. There is nothing to carry.
+  [VERIFIED: source read]
+- W-15's orchestrator probe of the same cameras saw **H265 + AAC 16 kHz** (`2026-11-12-home-assistant-hookup-design.md`
+  §2.7). That probe used RTSP on port 554, a different route from the same camera. It supports the inference without
+  proving it for port 8000. [VERIFIED by orchestrator, relayed]
 
 ### 2.3 How the library handles that audio
 
-- **On a clear local stream the library takes the audio as clear.** Its clear local paths pass
-  `decrypt_audio=False` (`streaming/local/capture.py:461, 534, 725`); only its encrypted path, which has a media key,
-  decrypts (`capture.py:185-191, 281-288`). [VERIFIED: source read] Our video is clear (the helper decrypts nothing and
-  decodes with 0 errors, `docs/w23-findings.md` GA run 2), so the audio of the same session is expected clear too.
-  [UNVERIFIED → GB: encrypted AAC would not decode]
-- Clear AAC is accepted when the packet is on an AAC route, the 0x43 metadata is known, the AU framing above holds,
-  and the ADTS frame fits 13 bits (`decrypt_idmx_aac_packets`, `rtp.py:680-770`, the `clear_routed_aac` branch).
+- **On a clear local stream the library takes the audio as clear.** Its clear local paths pass `decrypt_audio=False`
+  (`streaming/local/capture.py:461, 534, 725`). Only its encrypted path, which has a media key, decrypts
+  (`capture.py:185-191, 281-288`). [VERIFIED: source read]
+
+  Our video is clear: the helper decrypts nothing and the video decodes with 0 errors (`docs/w23-findings.md` GA run
+  2). So the audio of the same session is expected to be clear too. [UNVERIFIED → GB: encrypted AAC would not
+  decode]
+- Clear AAC is accepted when all of these hold (`decrypt_idmx_aac_packets`, `rtp.py:680-770`, the `clear_routed_aac`
+  branch). [VERIFIED: source read]
+  - the packet is on an AAC route;
+  - the 0x43 metadata is known;
+  - the AU framing above holds;
+  - the ADTS frame fits in 13 bits.
+- It frames each AU as **ADTS with object type 2 (AAC-LC)**, the sample-rate index of the 0x43 rate and the 0x43
+  channel count (`_aac_adts_header`, `rtp.py:658-677`; `IDMX_AAC_AUDIO_SPECIFIC_CONFIG_OBJECT_TYPE = 2`). The library
+  takes LC as given; it does not read the object type from the stream. [VERIFIED: source read]
+- Timestamps: the library expects steps of 1024 samples and allows **±1 ms of jitter** on local streams
+  (`allow_timestamp_jitter=True` at `capture.py:462, 535`; `_aac_timestamp_delta_is_supported`, `rtp.py:773-781`).
   [VERIFIED: source read]
-- It frames each AU as **ADTS with object type 2 (AAC-LC)**, the sample-rate index of the 0x43 rate and its channel
-  count (`_aac_adts_header`, `rtp.py:658-677`; `IDMX_AAC_AUDIO_SPECIFIC_CONFIG_OBJECT_TYPE = 2`). The library takes
-  LC as given; it does not read the object type from the stream. [VERIFIED: source read]
-- Timestamps: steps of 1024 samples, with **±1 ms of jitter** allowed on local streams (`allow_timestamp_jitter=True`
-  at `capture.py:462, 535`; `_aac_timestamp_delta_is_supported`, `rtp.py:773-781`). [VERIFIED: source read]
-- **Audio and video clocks.** The library's default muxers start each track at zero on its own first frame
-  ("Track origins are independently zero; no absolute RTCP alignment is inferred", `media/rtp_timing.py`
-  `NativeRtpPsMuxer`). An opt-in "shared clock" mode treats the 16 kHz audio and the 90 kHz video timestamps as one
-  epoch when `45·a − 8·v` (a 720 kHz grid) is within one second; the source calls this "observed native/TCP 90kHz
-  video and 16kHz AAC" but "not authentication of a shared epoch" (`shared_rtp_clock_offsets`,
-  `rtp_timing.py:142-166`). Whether our cameras share the epoch is [UNVERIFIED → GB].
+- **Audio and video clocks.** [VERIFIED: source read, `media/rtp_timing.py`]
+  - The library's default muxers start each track at zero on its own first frame: "Track origins are independently
+    zero; no absolute RTCP alignment is inferred" (`NativeRtpPsMuxer`).
+  - An opt-in "shared clock" mode treats the 16 kHz audio and the 90 kHz video timestamps as one epoch when
+    `45·a − 8·v` (a 720 kHz grid) is within one second (`shared_rtp_clock_offsets`, `rtp_timing.py:142-166`).
+  - The source calls this "observed native/TCP 90kHz video and 16kHz AAC", but "not authentication of a shared
+    epoch".
+
+  Whether our cameras share the epoch is [UNVERIFIED → GB].
 - The library's own AV paths are batch paths: they collect packet lists and spawn their own ffmpeg
-  (`_copy_idmx_audio_video_to_mpegts`, `local/session.py:3663`; `local/capture.py:450-540`). Not usable for a
-  long-running stream (approach C, §4). [VERIFIED: source read]
+  (`_copy_idmx_audio_video_to_mpegts`, `local/session.py:3663`; `local/capture.py:450-540`). They are not usable for
+  a long-running stream (approach C, §4). [VERIFIED: source read]
 
-### 2.4 go2rtc
+### 2.4 ffmpeg and go2rtc (laptop runs, `docs/w25-findings.md`)
 
-- The helper's ffmpeg pushes RTSP to go2rtc; with an AAC track it announces MPEG4-GENERIC, which go2rtc parses as
-  `CodecAAC` (`pkg/core/codec.go:266`, `"aac", "mpeg4-generic"`). [VERIFIED: source read; that the push is accepted
-  with both tracks is UNVERIFIED → S1]
-- **MSE (the mp4 consumer) carries AAC** (`pkg/mp4/consumer.go:44, 134`). **WebRTC does not**: its consumer offers
-  Opus, PCMA, PCMU and PCM only (`pkg/webrtc/consumer.go:66`, `pkg/webrtc/helpers.go:87-123, 265-269`).
+- **ffmpeg cannot stream-copy ADTS AAC from MPEG-TS into an RTSP push.** It stops with "AAC with no global headers is
+  currently not supported" and exit 183. `-bsf:a aac_adtstoasc` does not help, because the SDP is written before the
+  filter has produced the AudioSpecificConfig. [VERIFIED: run, R1; ffmpeg n8.1.1, the snap's own build]
+- **LATM (`-rtpflags latm`) pushes, but go2rtc does not hand it on.** The producer lists
+  `audio, recvonly, MP4A-LATM/16000`, and a consumer through go2rtc gets the video only. [VERIFIED: run, R2]
+- **Re-encoding the audio in the push works.** With `-c:v copy -c:a aac`, go2rtc lists
+  `audio, recvonly, MPEG4-GENERIC/16000` (`pkg/core/codec.go:266` maps it to `CodecAAC`). A consumer through go2rtc
+  sees `aac 16000 Hz 1 ch` and decodes it. The encode cost about 0.9 % of one laptop core in real time. The hub's
+  arm64 cores are slower; the hub figure is UNVERIFIED → S10. [VERIFIED: run, R3]
+- **A dead audio track holds the video back by ffmpeg's interleave limit.** The audio stopped 4 s into a 30 s push:
+  - With the default limit (10 s), a consumer through go2rtc got **no video for about 10 s**, then 25 fps with that
+    lag.
+  - With `-max_interleave_delta 0.5s`, the video flowed at **25 fps throughout**.
+
+  [VERIFIED: run, R4] Every downstream ffmpeg that reads both tracks has the same default, so a pause in the audio
+  could also stall it. That includes Frigate's record ffmpeg when it keeps sound. [UNVERIFIED for Frigate's ffmpeg →
+  S3]
+- **MSE (go2rtc's mp4 consumer) carries AAC** (`pkg/mp4/consumer.go:44, 134`). **WebRTC does not**: its consumer
+  offers Opus, PCMA, PCMU and PCM only (`pkg/webrtc/consumer.go:66`, `pkg/webrtc/helpers.go:87-123, 265-269`).
   [VERIFIED: source read]
 - The preload consumer asks for video only (`preload: {<name>: "video"}`, re-arm `PUT …&video`, W-23 D2, D19). It
   only keeps the producer alive; other consumers still get every track. Nothing changes there. [VERIFIED: source read,
@@ -121,53 +182,86 @@ What that means, read against the library:
 
 ### 2.5 Frigate 0.18.2
 
-- **Recording keeps sound by default.** `RECORD_FFMPEG_OUTPUT_ARGS_DEFAULT = "preset-record-generic-audio-aac"`
+**Recording keeps sound by default.** [VERIFIED: source read]
+- The default record arguments are `RECORD_FFMPEG_OUTPUT_ARGS_DEFAULT = "preset-record-generic-audio-aac"`
   (`frigate/config/camera/ffmpeg.py:23`), which is `-c:v copy -c:a aac` (`frigate/ffmpeg_presets.py:456-471`).
-  `preset-record-generic` has `-an` (`:441-455`); `preset-record-generic-audio-copy` copies the audio (`:472-485`).
-  The hub's `config.yml` (written by `tests/hub/make-config.sh`, ezviz mode, then hand-edited for W-15 PD1) sets no
-  record `output_args` [VERIFIED: source read of make-config.sh; the live hub file is UNVERIFIED]. **So the moment
-  the helper sends sound, both cameras' recordings would get it, re-encoded**, unless the config says otherwise.
-  This is why D10 orders the config change before the switch. [VERIFIED: source read]
-- The restream input (`preset-rtsp-restream`) has no `-an` (`ffmpeg_presets.py:374-380`). The detect output is
-  `-f rawvideo -pix_fmt yuv420p` to a pipe (`config/camera/ffmpeg.py:24-30`, `camera.py:271-280`); the rawvideo
-  muxer has no audio codec, so ffmpeg maps no audio to it. [source VERIFIED; the ffmpeg mapping UNVERIFIED → S6]
-- **Live view.** A camera is "restreamed" when its live stream name is a key of Frigate's `go2rtc.streams`
-  (`web/src/hooks/use-camera-live-mode.ts:76-80`). The hub's config has an empty placeholder per camera for that
-  (W-15 plan PD1). Frigate offers the speaker button when go2rtc's producer lists a media containing
-  `"audio, recvonly"` (`web/src/utils/cameraUtil.ts:163-193`, `detectCameraAudioFeatures`). The UI prefers MSE, and the
-  MSE player asks for `mp4a.40.2` (AAC-LC) (`MsePlayer.tsx:55`). A LAN browser reaches the hub's go2rtc through nginx
-  with MSE (WebRTC listens on loopback, make-config.sh header). So **Frigate's live view needs no transcode for
-  AAC**. [VERIFIED: source read; playing it is UNVERIFIED → S8]
+- `preset-record-generic` has `-an` (`:441-455`). `preset-record-generic-audio-copy` copies the audio (`:472-485`).
+- The hub's `config.yml` was written by `tests/hub/make-config.sh` (ezviz mode), then hand-edited for W-15 PD1. It
+  sets no record `output_args`. [VERIFIED: source read of make-config.sh; the live hub file is UNVERIFIED]
+- **So the moment the helper sends sound, both cameras' recordings would get it**, unless the config says otherwise.
+  That is why D10 orders the config change before the switch.
+
+**How Frigate keeps recordings, and why sound cannot follow motion inside one recording stream.**
+[VERIFIED: source read, `frigate/record/maintainer.py`, `frigate/record/cleanup.py`,
+`frigate/config/camera/ffmpeg.py`]
+- One ffmpeg record output per camera writes 10-second segments into the cache, every track included.
+- For each segment the maintainer **keeps the whole file or drops it**:
+  - If `record.continuous.days > 0`, the mode is "all" and every segment is kept. Otherwise, if
+    `record.motion.days > 0`, the mode is "motion" and a segment is kept when its `motion_count > 0` or its
+    `average_dBFS != 0` (`should_discard_segment`, `maintainer.py:63-82`; the mode choice at `:411-434`).
+  - A segment that overlaps an alert or detection, with its pre/post capture, is kept by that review item's retain
+    mode (`:437-472`).
+  - Everything else is dropped (`:474-497`).
+- A kept segment is copied to storage with `ffmpeg -i <cache> -c copy -movflags +faststart` (`move_segment`,
+  `:611-660`): **every track, as recorded**. There is no per-segment audio option.
+- Cleanup removes a segment past `continuous.days` when it has no motion, and every segment past `motion.days`
+  (`cleanup.py:128-139`).
+- A camera has **exactly one record input and must have a detect input**: "Each input role may only be used once." and
+  "The detect role is required." (`config/camera/ffmpeg.py:139-146`).
+- **So, within Frigate, the sound is in all of a camera's recordings or in none.** Getting sound "only around
+  movement" means either keeping only the segments around movement (§11 Q4 option 1), or a second path outside one
+  recording stream (Q4 option 4).
+- `average_dBFS` is fed only by Frigate's audio detector (`maintainer.py:583-599`), which is off on the hub. If audio
+  detection is ever turned on, "motion" mode also keeps any segment with sound in it. That is a non-goal here, but it
+  matters for privacy later.
+
+**Other Frigate facts.**
+- The restream input (`preset-rtsp-restream`) has no `-an` (`ffmpeg_presets.py:374-380`). [VERIFIED: source read]
+- The detect output is `-f rawvideo -pix_fmt yuv420p` to a pipe (`config/camera/ffmpeg.py:24-30`,
+  `camera.py:271-280`). [VERIFIED: source read] The rawvideo muxer has no audio codec, so ffmpeg maps no audio to it.
+  [UNVERIFIED → S6]
+- **Live view.** [VERIFIED: source read; playing it is UNVERIFIED → S8]
+  - A camera is "restreamed" when its live stream name is a key of Frigate's `go2rtc.streams`
+    (`web/src/hooks/use-camera-live-mode.ts:76-80`). The hub's config has an empty placeholder per camera for that
+    (W-15 plan PD1).
+  - Frigate offers the speaker button when go2rtc's producer lists a media containing `"audio, recvonly"`
+    (`web/src/utils/cameraUtil.ts:163-193`, `detectCameraAudioFeatures`).
+  - The UI prefers MSE, and the MSE player asks for `mp4a.40.2`, AAC-LC (`MsePlayer.tsx:55`).
+  - A LAN browser reaches the hub's go2rtc through nginx with MSE, because WebRTC listens on loopback
+    (make-config.sh header).
+  - So **Frigate's live view needs no transcode for AAC**.
 
 ### 2.6 Home Assistant
 
-- The Frigate integration hands HA `rtsp://<frigate host>:8554/<stream>` (`custom_components/frigate/camera.py:251-257,
-  259-291`). [VERIFIED: source read]
-- **HA's own go2rtc already transcodes the sound for WebRTC**: for every camera it registers the RTSP source plus
+- The Frigate integration hands HA `rtsp://<frigate host>:8554/<stream>`
+  (`custom_components/frigate/camera.py:251-257, 259-291`). [VERIFIED: source read]
+- **HA's own go2rtc already transcodes the sound for WebRTC.** For every camera it registers the RTSP source plus
   `ffmpeg:<camera>#audio=opus` (`homeassistant/components/go2rtc/__init__.py:452-462`). So HA's WebRTC player gets
   Opus made from our AAC, on HA's side, with nothing in our go2rtc. If HA has no go2rtc, it plays HLS, which carries
-  AAC as is. [VERIFIED: source read; which of the two the hub's HA uses is UNVERIFIED (our HA snap's build files name no
-  go2rtc) → S9]
-- **So no `#audio=opus` and no second stream in our go2rtc** (D8). Its cost would land on the hub for nothing; HA
-  already pays it once, and only while someone watches in HA.
+  AAC as is. [VERIFIED: source read]
 
-### 2.7 Cost on the hub (estimates, measured in S10)
+  Which of the two the hub's HA uses is UNVERIFIED: our HA snap's build files name no go2rtc. → S9
+- **So there is no `#audio=opus` and no second stream in our go2rtc** (D8). Its cost would land on the hub for
+  nothing: HA already pays it, and only while someone watches in HA.
 
-| Part | Extra work | Estimate [UNVERIFIED] |
+### 2.7 Cost on the hub
+
+| Part | Extra work | Figure |
 |---|---|---|
-| Helper (Python) | ~15.6 audio packets a second per camera beside ~60 video packets; a few header checks and one TS packet each | well under 1 % of a core |
-| Helper's ffmpeg, go2rtc | copy and forward ~34 kbit/s | negligible |
-| Frigate recording, sound kept, `audio-copy` (D10) | copy | negligible; ~0.37 GB a day per camera at ~34 kbit/s |
-| Frigate recording with the default `audio-aac` | one AAC encoder per camera | ~1 % of a core per camera; bigger files |
-| HA's Opus transcode | AAC decode + Opus encode, only while someone watches in HA | ~1-2 % of a core per viewed camera |
+| Helper (Python) | about 15.6 audio packets a second per camera, beside about 60 video packets; a few header checks and one TS packet each | well under 1 % of a core [UNVERIFIED → S10] |
+| Helper's ffmpeg: AAC decode + encode (D13) | 16 kHz mono, about 32-48 kbit/s | 0.9 % of one laptop core [VERIFIED: run, R3]; hub estimate 2-5 % of one core per camera [UNVERIFIED → S10] |
+| go2rtc | forwards about 40 kbit/s | negligible |
+| Frigate recording with sound, `audio-copy` (D10) | copy; no second encode | negligible CPU; about 0.4 GB a day per camera if every segment were kept |
+| HA's Opus transcode | AAC decode + Opus encode, only while someone watches in HA | about 1-2 % of a core per viewed camera [UNVERIFIED → S10] |
 
 ## 3. Goals, constraints
 
-- **G1.** Live sound in Frigate (MSE) and HA (WebRTC through HA's Opus, or HLS) for each camera that has it on.
-- **G2.** Recorded sound only where he chose it (Q1), per camera.
-- **G3.** Video unchanged: no extra login, frame rate as before, the W-27 watchdogs and every T-END end as before.
-- **C1.** Hub and cameras untouched until his go: a 24-hour stability run is on until 10 Dec 03:37 CET, and every
-  camera login counts toward the helper's latch and the camera's lockout.
+- **G1.** Live sound in Frigate (MSE) and HA (WebRTC through HA's Opus, or HLS) on both cameras.
+- **G2.** Recorded sound per §11 Q4, on both cameras.
+- **G3.** Video unchanged: no extra login, the frame rate as before, the W-27 watchdogs and every T-END end as
+  before.
+- **C1.** The hub and the cameras stay untouched until his go. A 24-hour stability run is on until 10 Dec 03:37 CET,
+  and every camera login counts toward the helper's latch and the camera's lockout.
 - **C2.** Public repository: test data only (synthetic tones, `cam1`/`cam2`), never real audio, ids or addresses.
 - **C3.** Stdlib only in the helper, as today.
 
@@ -175,8 +269,9 @@ What that means, read against the library:
 
 | | Approach | Trade-off | Verdict |
 |---|---|---|---|
-| **A** | **The helper adds an AAC track to the MPEG-TS it already writes** (a second PID), one ffmpeg, one RTSP push with two tracks | small change on top of reviewed code; one session, one login; audio and video share the ffmpeg child, so the audio must never stall it (D6, D7) | **recommended** |
-| B | A second output for the sound (a second ffmpeg or a second go2rtc stream merged with the first) | go2rtc's `exec` gives one `{output}`; a second producer means a second helper and **a second login**, or a second pipe plus custom plumbing; go2rtc would then align two producers it cannot align | rejected: costs logins, no sync |
+| **A** | **The helper adds an AAC track to the MPEG-TS it already writes** (a second PID); its ffmpeg re-encodes that track (D13); one RTSP push with two tracks | a small change on top of reviewed code; one session, one login. Audio and video share the ffmpeg child, so the audio must never stall it (D5, D7) | **recommended** |
+| A' | As A, but keep the camera's own AAC by feeding ffmpeg a container that carries the AudioSpecificConfig (Matroska, or FLV on a second pipe) instead of ADTS in TS | saves the encode (§2.7); but it rewrites the reviewed TS muxer, or adds a second pipe with its own stall handling | held back: only if S10 shows the encode costs too much |
+| B | A second output for the sound (a second ffmpeg, or a second go2rtc stream merged with the first) | go2rtc's `exec` gives one `{output}`. A second producer means a second helper and **a second login**, or a second pipe plus custom plumbing. go2rtc would then have to align two producers, which it cannot do | rejected: costs logins, no sync |
 | C | Use the library's own AV remux (`_copy_idmx_audio_video_to_mpegts`, `NativeRtpPsMuxer`) | built for capture lists and its own ffmpeg; it would replace the reviewed W-23 reassembler and muxer | rejected |
 | D | Stamp the sound by arrival (wall clock) in ffmpeg | the TS input carries the camera's PTS (TIMESTAMP_MODE "rtp", gate GA); one input cannot mix the two | rejected |
 
@@ -184,233 +279,374 @@ What that means, read against the library:
 
 ```
 camera ──IDMX/RTP──▶ library ──bodies──▶ Reassembler (video, PT 96) ─▶ AccessUnits ─┐
-                                    └──▶ AacRoute (PT 104 + TLV 0x43) ─▶ AudioClock ──┤
+                                    └──▶ AacRoute (PT 104 + TLV 0x43) ─▶ AudioClock ──┤ (+ silence in gaps)
                                                                                      ▼
                                     TsMuxer: PAT/PMT [HEVC 0x0100 (+ ADTS 0x0101 when audio is on)]
                                                                                      ▼
-                             ffmpeg -f mpegts -i pipe:0 -map 0:v -map 0:a? -c copy -f rtsp ─▶ go2rtc
+       ffmpeg -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy -c:a aac -max_interleave_delta 0.5s -f rtsp ─▶ go2rtc
 ```
 
 ### 5.1 The audio route
 
-A new stdlib module (`aac.py`) reads the same bodies as `annexb` (it reuses `annexb`'s frame and RTP parsing, not a
-copy of it). It accepts a body as audio only when all of these hold, following the library's clear-AAC rules (§2.3):
-the RTP payload type is 104, or the payload type a 0x45 TLV names as AAC; a 0x43 TLV has given a supported sample rate
-and 1 or 2 channels; the payload has the RFC 3640 shape (AU-headers-length 16, one AU, index 0, size equals the rest);
-and the ADTS frame fits 13 bits. It frames the AU as ADTS (object type 2, the 0x43 rate and channels), exactly as
-`_aac_adts_header` does. Anything else is counted by reason (`shape`, `nometa`, `size`) and dropped. A 0x43 that
-changes after the first audio frame stops the audio for the rest of the session (the library raises "RTP audio profile
-mutation after media began"), counted as `mutation`; the video goes on.
+A new stdlib module, `aac.py`, reads the same bodies as `annexb`. It reuses `annexb`'s frame and RTP parsing rather
+than copying it.
+
+It accepts a body as audio only when all of these hold. The rules follow the library's clear-AAC path (§2.3):
+- the RTP payload type is 104, or the payload type a 0x45 TLV names as AAC;
+- a 0x43 TLV of at least 10 bytes has given a supported sample rate and 1 or 2 channels;
+- the payload has the RFC 3640 shape: AU-headers-length 16, one AU, index 0, the size equal to the rest;
+- the ADTS frame fits in 13 bits.
+
+It frames the AU as ADTS (object type 2, the 0x43 rate and channels), exactly as `_aac_adts_header` does. Anything
+else is counted by reason (`shape`, `nometa`, `size`) and dropped.
+
+A 0x43 that changes after the first audio frame stops the real audio for the rest of the session, counted as
+`mutation`. The library raises "RTP audio profile mutation after media began" in that case. The track stays fed with
+silence (§5.5), and the video goes on.
 
 The library also checks a header extension with profile `0x4000` on audio packets (`_idmx_audio_extension_is_aac`,
-`rtp.py:617-626`) but its clear path accepts packets without it once the 0x43 metadata is known. The helper does the
-same; GB records whether the camera sends that extension, and the fake camera copies what GB finds.
+`rtp.py:617-626`). Its clear path still accepts packets without that extension once the 0x43 metadata is known, and
+the helper does the same. GB records whether the camera sends the extension, and the fake camera copies what GB finds.
 
 ### 5.2 The audio clock
 
-Each audio frame gets a 90 kHz PTS. Between anchors, the audio PTS advances by its own RTP steps × 90000 / rate
-(1024 samples at 16 kHz = 5760 ticks). A step is accepted when it is a whole number of frames within ±1 ms (the
-library's local jitter rule) and at most `SOCKET_TIMEOUT_S` long; anything else re-bases with continuity, as
-`RtpClock` does for video (counted as `audio_rebases`).
+Each audio frame gets a 90 kHz PTS. Between anchors, the audio PTS advances by its own RTP steps × 90000 / rate: 1024
+samples at 16 kHz are 5760 ticks.
+- A step is accepted when it is a whole number of frames within ±1 ms (the library's local jitter rule) and at most
+  `SOCKET_TIMEOUT_S` long.
+- Anything else re-bases with continuity, as `RtpClock` does for video. Each re-base is counted as `audio_rebases`.
 
-The **anchor** (where the audio track starts relative to the video) is chosen by the constant `AUDIO_CLOCK`, set by
-gate GB the way `TIMESTAMP_MODE` was set by GA:
-- `"shared"`: the camera's audio and video RTP timestamps share an epoch. The first audio frame's PTS is the video
-  clock's value at that epoch, from `45·a − 8·v` against the most recent video picture (the library's
-  `shared_rtp_clock_offsets` arithmetic). Lip-sync is then what the camera itself stamped.
-- `"arrival"`: no shared epoch. The first audio frame's PTS is the PTS of the last access unit written plus the
-  monotonic time since it was written. Lip-sync is then right to within the camera's send skew (a few tens of ms).
+The **anchor** is where the audio track starts relative to the video. The constant `AUDIO_CLOCK` chooses it; gate GB
+sets that constant, the way gate GA set `TIMESTAMP_MODE`:
+- **`"shared"`**: the camera's audio and video RTP timestamps share an epoch. The first audio frame's PTS is the video
+  clock's value at that epoch, computed from `45·a − 8·v` against the most recent video picture (the library's
+  `shared_rtp_clock_offsets` arithmetic). Lip-sync is then whatever the camera itself stamped.
+- **`"arrival"`**: no shared epoch. The first audio frame's PTS is the PTS of the last access unit written plus the
+  monotonic time since it was written. Lip-sync is then right to within the camera's send skew, a few tens of ms.
 
-The audio re-anchors by the same rule after any video or audio re-base. The audio never gets a PTS earlier than the
-last audio PTS written (a frame that would is dropped, counted as `late`).
+The audio re-anchors by the same rule after any video or audio re-base, and after a silence fill (§5.5). The audio
+never gets a PTS at or before the last audio PTS written: a frame that would is dropped and counted as `late`.
 
 ### 5.3 The mux
 
-`TsMuxer` gets a second elementary stream: PID `0x0101`, stream type `0x0F` (ADTS AAC), PES stream id `0xC0`, PTS
-only, one ADTS frame per PES. The PCR stays on the video PID. The PMT lists the audio stream **only in a session where
-audio is on** (D5). Audio PES are written in arrival order between access units, through the same non-blocking write
-and the same `OUTPUT_STALL_S` deadline (W-27 D2). Audio frames before the first IDR are dropped, as video is.
+`TsMuxer` gets a second elementary stream:
+- PID `0x0101`, stream type `0x0F` (ADTS AAC), PES stream id `0xC0`;
+- PTS only, one ADTS frame per PES;
+- the PCR stays on the video PID.
+
+The PMT lists the audio stream **only in a session where audio is on** (§5.5). Audio PES are written in PTS order
+between access units, through the same non-blocking write and the same `OUTPUT_STALL_S` deadline (W-27 D2). Audio
+frames before the first IDR are dropped, as video is.
 
 ### 5.4 The ffmpeg child
 
-`child_argv` drops `-an` and maps `-map 0:v -map 0:a?` (the `?` keeps a video-only session valid). It caps
-interleaving so a silent audio track cannot hold the video back: `-max_interleave_delta` at a value the plan's first
-test picks (D7). Video-only sessions keep today's argument list except for the maps.
+- **Switch on:** `-map 0:v -map 0:a? -c:v copy -c:a aac -b:a <AUDIO_BITRATE> -max_interleave_delta 0.5s` replaces
+  `-c copy -an` (D13, D7). The `?` keeps a video-only session (`audio=absent`) valid.
 
-### 5.5 When a session has sound (fail toward video)
+  This argv is used for **every** session of a camera whose switch is on, because the child is spawned at
+  `login_ok`, before the audio decision (rev 2, B4). The plan picks `AUDIO_BITRATE` from GB's measured camera
+  bitrate, at least that and at most 64 kbit/s.
+- **Switch off:** the argv is **byte for byte today's**, `-c copy -an` (rev 2, B4).
 
-Audio is **on for a session** only if the camera's switch is on (D9) **and**, when the first IDR is written, the
-0x43 metadata and at least one valid audio frame have been seen. Otherwise the session is video only, exactly as
-today, and says so (`audio=absent`). The decision is made once, at the first IDR, because the PMT in front of that IDR
-tells ffmpeg which tracks exist (D5). A camera that starts its sound late gets it at the next session; that costs no
-login of its own.
+### 5.5 When a session has sound, and keeping the track fed
 
-During a session with sound, if no valid audio frame arrives for `AUDIO_GAP_S` (1 s) while video flows, the track is
-kept alive as D7 says, and the gap is counted. The W-27 watchdogs look at video only: `NO_VIDEO_S` counts access
-units, never audio frames, so sound cannot hide a video stall.
+For a camera whose switch is on, a session **announces audio** in the PMT written in front of the first IDR if, by
+then, the 0x43 metadata is known with a rate and channel count that has a pinned silent frame (below). The decision is
+made once per session, because that PMT tells ffmpeg which tracks exist.
+- The camera sends 0x43 in its first two bodies, before any video (§2.2). So the decision does not wait for an audio
+  frame (rev 2, B1).
+- If 0x43 is not known by the first IDR, the session is video only and says `audio=absent`. A later session tries
+  again. It costs no login of its own.
+
+**Silence.** From the first IDR until the first real audio frame, and whenever no valid audio frame has arrived for
+`AUDIO_GAP_S` (1 s) while video flows:
+- the helper writes a **pinned silent AAC frame** every 1024 samples, up to the latest video PTS;
+- the frames are stamped on the audio clock;
+- when real audio returns, it re-anchors (§5.2).
+
+So, once announced, the audio track never stops while the session runs, for any consumer downstream (rev 2, B2;
+§2.4 R4). The silent frames are generated once with ffmpeg (`anullsrc` encoded AAC-LC) for each supported
+(rate, channels) pair and pinned as bytes, and a test decodes each one as silence. An unpinned pair means
+`audio=absent`.
+
+The W-27 watchdogs look at video only. `NO_VIDEO_S` counts access units, never audio frames or silence, so sound
+cannot hide a video stall.
 
 ### 5.6 What the helper says
 
-The `published` line names the session's sound: `published audio=on aac/16000/1`, `audio=off` (switch off) or
-`audio=absent` (switch on, no usable sound by the first IDR). The end line adds counters when audio was on:
-`frames`, `gaps`, `drops` by reason, `rebases`, and `skew_ms` (last audio PTS − last video PTS). No audio bytes, ever.
-The ledger's records do not change (it is the login budget's record, W-23 D3).
+- The `published` line names the session's sound:
+  - `published audio=on aac/16000/1`;
+  - `audio=off` when the switch is off;
+  - `audio=absent` when the switch is on but there is no usable 0x43 by the first IDR.
+- The end line adds counters when audio was on: `frames`, `silent`, `gaps`, `drops` by reason, `rebases`, and
+  `skew_ms` (the last audio PTS minus the last video PTS).
+- No audio bytes, ever.
+- The ledger's records do not change: the ledger is the login budget's record (W-23 D3).
 
 ### 5.7 The switch
 
-`sudo snap set frigate ezviz.<name>.audio=on|off`; unset is off. The configure hook validates it (`on`, `off` or
-unset; anything else fails the `snap set`) and prints that it takes effect at the next go2rtc start. `go2rtc-run`
-reads the effective set and passes it to the generator, which writes the helper's exec line with one more argument
-for a camera with sound on. The line keeps its prefix `exec:<SNAP>/bin/ezviz-source <name> ` (ha-check.sh matches
-that prefix, `tests/hub/ha-check.sh:110`). `main` accepts that argument and nothing else new.
+- `sudo snap set frigate ezviz.<name>.audio=on|off`; unset means off.
+- The configure hook validates it: `on`, `off` or unset. Anything else fails the `snap set`. The hook prints that the
+  change takes effect at the next go2rtc start.
+- `go2rtc-run` reads the effective set and passes it to the generator. The generator writes the helper's exec line
+  with one more argument for each camera with sound on.
+- The line keeps its prefix `exec:<SNAP>/bin/ezviz-source <name> ` (ha-check.sh matches that prefix,
+  `tests/hub/ha-check.sh:110`).
+- `main` accepts that argument and nothing else new.
 
-### 5.8 Frigate's config
+### 5.8 Frigate's config (per his answer, §11 Q4)
 
 For each camera, `cameras.<cam>.ffmpeg.output_args.record` is written explicitly:
-`preset-record-generic` (no sound) or `preset-record-generic-audio-copy` (the camera's own AAC, not re-encoded). The
-hub's `config.yml` gets this by hand on his go (a deploy step), and `tests/hub/make-config.sh` ezviz mode writes it too,
-from a new `M7C_RECORD_AUDIO` list (default: none), so a later make-config run cannot silently turn recorded sound on
-or off (the W-15 C6 lesson).
+- `preset-record-generic` for no sound;
+- `preset-record-generic-audio-copy` for sound. This keeps the AAC the helper's ffmpeg made, with no second encode.
+
+The retention settings are set to what Q4 decides.
+
+The hub's `config.yml` gets this by hand, on his go, as a deploy step. `tests/hub/make-config.sh` ezviz mode writes
+it too, from a new `M7C_RECORD_AUDIO` list (default: none) and the Q4 retention values. A later make-config run then
+cannot silently change recorded sound or retention (the W-15 C6 lesson).
 
 ## 6. Decisions
 
-- **D1. Carry the sound inside the helper's existing MPEG-TS (approach A).** *Why:* one session and one login per
-  camera (W-23 D4), one clock domain, and the smallest change to reviewed code. B costs a login or two producers go2rtc
-  cannot align; C replaces the reviewed reassembler; D cannot mix with the camera PTS (§4).
-- **D2. Payload type 104 is AAC in RFC 3640 framing, made into ADTS exactly as the library does.** *Why:* the
-  library is the only description of this protocol we have, and its clear local path already does this (§2.3); the
-  real run's `00 10` and 15.6 a second fit it (§2.2). Stated as UNVERIFIED until GB passes.
-- **D3. Sample rate and channels come from the 0x43 TLV at run time, never a constant.** *Why:* the library reads
-  them there (`idmx_aac_descriptor`), the camera sends 0x43 (§2.2), and a hard-coded 16 kHz would make a firmware
-  change silently wrong.
-- **D4. `AUDIO_CLOCK` is "shared" or "arrival", chosen by gate GB from the real cameras.** *Why:* the library itself
-  treats a shared epoch as an assertion to be proven, not a default (§2.3). Rule: "shared" if on both cameras
-  `45·a − 8·v` at the first picture is within ±1 s and moves by at most 20 ms over the 3-minute run; "arrival"
-  otherwise. Either way the audio advances by its own RTP steps (§5.2).
-- **D5. A session's sound is decided once, at the first IDR; no usable sound by then means a video-only session.**
-  *Why:* the PMT in front of the first IDR tells ffmpeg which tracks exist. An audio stream announced but never fed
-  can leave ffmpeg without codec parameters and fail the RTSP push, taking the video with it [UNVERIFIED: ffmpeg
-  behaviour → S3]. Deciding at the first IDR costs nothing: the first IDR came 0.63 s into the real session, by when
-  about nine audio frames have arrived (§2.2).
-- **D6. Audio never ends a session and never stalls the video.** Bad audio packets are counted and dropped; a 0x43
-  change stops the audio for the session; audio writes share the stall deadline but no audio rule raises. *Why:* the
-  first anti-goal; detection and recording need the video.
-- **D7. A silent audio track must not delay the video: cap ffmpeg's interleaving, and keep the track fed during a
-  gap only if the cap alone is not enough.** The plan's first task measures, with the fake camera, what happens to the
-  video through go2rtc when the audio stops for 30 s mid-session: (a) with ffmpeg's default interleaving, (b) with
-  `-max_interleave_delta` at 0.5 s. If (b) keeps the video's frame rate and adds no more than 0.5 s of delay, (b) is
-  the design. If not, the helper writes a pinned silent AAC frame for the announced rate and channels every 1024
-  samples of gap, from `AUDIO_GAP_S` until real audio returns. *Why:* ffmpeg's CLI buffers packets to interleave them,
-  up to `max_interleave_delta` (10 s by default), so a dead audio track can hold every video packet back
-  [UNVERIFIED: from ffmpeg's documented option, not run]. One flag is better than more helper code, if it is enough.
-- **D8. No Opus transcode and no second stream in the snap's go2rtc.** *Why:* Frigate's live view uses MSE, which
-  carries AAC (§2.5); HA's own go2rtc already adds `ffmpeg:<camera>#audio=opus` for its WebRTC player, or HA plays HLS
-  with AAC (§2.6). A transcode in our go2rtc would cost hub CPU for no viewer. If a later viewer needs WebRTC straight
-  from our go2rtc, an operator stream can add it without code.
-- **D9. One switch per camera, `ezviz.<name>.audio`, default off; it takes effect at the next go2rtc start, which the
-  owner does on purpose.** *Why:* default off makes the snap update itself change nothing (video only, as today), so
-  the deploy and the privacy choice are separate steps. Per camera, because the choice may differ per camera (Q1). No
-  automatic restart: a go2rtc restart costs one login per camera (W-23 §5), and the configure hook's restart logic for
-  `rtsp.access` (W-16 D9) shows how much care an automatic one needs; a once-in-a-while switch does not justify it.
-- **D10. Recorded sound is set per camera in Frigate's own config, explicitly, and before the camera's switch is
-  turned on.** `preset-record-generic` for no sound, `preset-record-generic-audio-copy` for sound. *Why:* Frigate
-  records sound by default (§2.5), so the order matters: config first, switch second. `audio-copy` keeps the camera's
-  AAC as it is: no encoder per camera, smaller files than the default re-encode (§2.7). Live sound and recorded sound
-  are then two separate, visible settings: the helper switch for live, Frigate's config for recordings. **Default pending his answer to Q3
-  (§11): option 1, live sound on both cameras, recordings without sound on both.**
-- **D11. The capture that proves D2-D4 (gate GB) keeps no sound.** It records header fields and counters only and
-  decodes the frames to `null` to count errors; no payload byte is written anywhere. *Why:* the audio carries whatever
-  is said near the camera; a test must not store it (C2, privacy).
-- **D12. The fake camera gains an audio track made from a synthetic tone, in the shape GB finds.** It also emits a
-  "click" in the audio at the same RTP instant as a white frame in the video, so a test can measure lip-sync. *Why:*
-  W-23's fake camera found the PT-96 problem only after its shape followed the real camera (`--real-shape`,
-  `docs/w23-findings.md`); the audio shape should follow GB the same way.
+- **D1. Carry the sound inside the helper's existing MPEG-TS (approach A).**
+  *Why:* one session and one login per camera (W-23 D4), one clock domain, and the smallest change to reviewed code.
+  B costs a login, or two producers that go2rtc cannot align. C replaces the reviewed reassembler. D cannot mix with
+  the camera PTS (§4).
+- **D2. Payload type 104 is AAC in RFC 3640 framing, made into ADTS exactly as the library does.**
+  *Why:* the library is the only description of this protocol we have, and its clear local path already does this
+  (§2.3). The real run's `00 10` and 15.6 packets a second fit it (§2.2). This stays UNVERIFIED until GB passes.
+- **D3. Sample rate and channels come from the 0x43 TLV at run time, never from a constant.**
+  *Why:* the library reads them there (`idmx_aac_descriptor`), and the camera sends 0x43 (§2.2). A hard-coded 16 kHz
+  would turn silently wrong after a firmware change.
+- **D4. `AUDIO_CLOCK` is "shared" or "arrival", chosen by gate GB from the real cameras.**
+  *Why:* the library itself treats a shared epoch as an assertion to be proven, not a default (§2.3).
+  - Rule: "shared" if, on both cameras, `45·a − 8·v` at the first picture is within ±1 s and moves by at most 20 ms
+    over the 3-minute run; "arrival" otherwise.
+  - Either way, the audio advances by its own RTP steps (§5.2).
+- **D5. A switch-on session announces audio when 0x43 is known by the first IDR, and then keeps the track fed with
+  silence until real audio arrives and through every gap** (rev 2, B1, B2).
+  *Why:*
+  - 0x43 arrives before any video (§2.2), while the first audio frame may not arrive before the first IDR. Requiring a
+    frame (revision 1) would have made sound a coin flip per session.
+  - An announced track that is not fed holds every two-track consumer back by its interleave limit (R4, 10 s by
+    default), and Frigate's record ffmpeg is such a consumer.
+  - A track that is always fed keeps the track set and the timing steady for every consumer, including the
+    long-lived ones that stay connected across helper sessions.
+- **D6. Audio never ends a session and never stalls the video.** Bad audio packets are counted and dropped. A 0x43
+  change stops the real audio, and silence continues. Audio writes share the stall deadline, but no audio rule raises.
+  *Why:* the first anti-goal: detection and recording need the video.
+- **D7. The helper's ffmpeg caps interleaving at 0.5 s** (`-max_interleave_delta 0.5s`).
+  *Why:* R4 measured that the cap keeps the video at 25 fps through a dead audio track, where the default held it back
+  for 10 s.
+  - With D5's silence the track should never be dead. The cap covers the cases where silence cannot help: the window
+    before ffmpeg has the first audio packet, and a helper stall on the audio side.
+  - Revision 1 left the choice between the cap and silence open; R4 and B2 decide on both.
+- **D8. No Opus transcode and no second stream in the snap's go2rtc.**
+  *Why:*
+  - Frigate's live view uses MSE, which carries AAC (§2.5).
+  - HA's own go2rtc already adds `ffmpeg:<camera>#audio=opus` for its WebRTC player, or HA plays HLS with AAC
+    (§2.6).
+  - A transcode in our go2rtc would cost hub CPU for no viewer. If a later viewer needs WebRTC straight from our
+    go2rtc, an operator stream can add it without code.
+- **D9. One switch per camera, `ezviz.<name>.audio`, default off. It takes effect at the next go2rtc start, which the
+  owner does on purpose. His answer turns it on for both cameras at the deploy (S6).**
+  *Why:*
+  - Default off makes the snap update itself change nothing (video only, as today), so the code deploy and the sound
+    going live are separate steps, with D10's order between them.
+  - Per camera, because a later choice may differ per camera.
+  - No automatic restart: a go2rtc restart costs one login per camera (W-23 §5), and the configure hook's restart
+    logic for `rtsp.access` (W-16 D9) shows how much care an automatic restart needs. A once-in-a-while switch does
+    not justify that.
+- **D10. Recorded sound is set per camera in Frigate's own config, explicitly, before the camera's switch is turned
+  on.** `preset-record-generic` means no sound; `preset-record-generic-audio-copy` means sound. *Why:*
+  - Frigate records sound by default (§2.5), so the order matters: config first, switch second.
+  - `audio-copy` keeps the helper's AAC as it is: no second encoder per camera, and smaller files than the default
+    re-encode (§2.7).
+  - Live sound and recorded sound are then two separate, visible settings: the helper switch for live, Frigate's
+    config for recordings.
+
+  **His answer (Q3.a1): sound in recordings on both cameras, only around movement or a detection.** Within Frigate
+  that means "all of a camera's kept segments have sound" together with a retention rule that keeps only
+  movement/detection segments (§2.5). The remaining choice, what to keep, is Q4 (§11). Until he answers Q4, the spec's
+  default is Q4 option 1.
+- **D11. The capture that proves D2-D4 (gate GB) keeps no sound.** It records header fields and counters only, and
+  decodes the frames to `null` to count errors. No payload byte is written anywhere.
+  *Why:* the audio carries whatever is said near the camera, and a test must not store it (C2, privacy).
+- **D12. The fake camera gains an audio track made from a synthetic tone, in the shape GB finds**, including the
+  0x43 length (rev 2, B5). It also emits a "click" in the audio at the same RTP instant as a white frame in the
+  video, so a test can measure lip-sync.
+  *Why:* W-23's fake camera found the PT-96 problem only after its shape followed the real camera (`--real-shape`,
+  `docs/w23-findings.md`). The audio shape should follow GB the same way.
+- **D13. The helper's ffmpeg re-encodes the audio to AAC (`-c:a aac`); the video stays a copy** (rev 2, B3).
+  *Why:*
+  - ffmpeg refuses to stream-copy ADTS AAC into RTSP, with or without `aac_adtstoasc` (R1).
+  - LATM pushes, but go2rtc drops it for consumers (R2).
+  - Re-encoding works end to end through go2rtc (R3), at about 0.9 % of a laptop core.
+  - Keeping the camera's own bits (approach A') would mean rewriting the reviewed TS muxer or adding a second pipe.
+    That is held back unless the hub measurement (S10) shows the encode too costly.
+  - A side effect: the AAC that leaves the helper is always ffmpeg's own LC with a proper AudioSpecificConfig,
+    whatever the camera's exact flavour.
 
 ## 7. Gate GB: the audio capture (needs his go)
 
-**What it proves:** D2 (RFC 3640 AAC on PT 104, clear, LC decodes), D3 (the 0x43 values), D4 (the clock mode), and whether
-the audio packets carry the 0x4000 extension (§5.1).
+**What it proves:**
+- D2: RFC 3640 AAC on PT 104, clear, LC that decodes;
+- D3: the 0x43 values and its length;
+- D4: the clock mode;
+- whether the audio packets carry the 0x4000 extension (§5.1);
+- the camera's audio bitrate (§5.4);
+- the order of arrival: when the first 0x43, the first valid PT-104 frame and the first IDR come, relative to each
+  other (rev 2, B1).
 
-**How:** the existing probe (`tests/ezviz/probe.py`, `probe-run.sh`) gains `PROBE_AUDIO=1`. It counts, for PT 104:
-packets; the extension profile and TLV ids; the 0x43 rate and channels; AU-header shape good/bad by reason; AU size
-min/median/max; RTP step histogram in samples; `45·a − 8·v` at the first picture and at the end. It frames the AUs as
-ADTS and pipes them into `ffmpeg -f aac -i pipe:0 -f null -`, counting decode errors and the decoded duration. It
-writes no payload byte and no address or id (D11). One output line, like GA's.
+**How:** the existing probe (`tests/ezviz/probe.py`, `probe-run.sh`) gains `PROBE_AUDIO=1`. For PT 104 it counts:
+- packets;
+- the extension profile and the TLV ids, and the 0x43 TLV's length, rate and channels;
+- the AU-header shape, good or bad by reason;
+- the AU size: min, median and max;
+- an RTP step histogram in samples;
+- `45·a − 8·v` at the first picture and at the end;
+- the arrival times named above.
 
-**Where and when:** after the stability run ends (10 Dec 03:37 CET), with `frigate.go2rtc` stopped on the hub (the
-helper must not hold the camera while the probe logs in, as for W-23's make-config ezviz step), from the laptop, cam1
-then cam2, 3 minutes each, then `frigate.go2rtc` started again. **Logins: 2 per camera** (the probe's and go2rtc's
-restart), inside the 3-an-hour cap. Runs only on his go.
+It frames the AUs as ADTS and pipes them into `ffmpeg -f aac -i pipe:0 -f null -`, counting decode errors and the
+decoded duration. It writes no payload byte, and no address or id (D11). It prints one output line, as GA did.
 
-**Pass:** on both cameras every PT-104 packet has the RFC 3640 shape (bad = 0), 0x43 gives one rate and one channel
-count, steps are 1024 samples (±1 ms) apart from any counted re-base, and ffmpeg decodes with 0 errors and a decoded
-duration within 1 % of the session. **If it fails:** stop; the spec comes back to review with what GB found.
+**Where and when:**
+- After the stability run ends (10 Dec 03:37 CET).
+- With `frigate.go2rtc` stopped on the hub, so the helper does not hold the camera while the probe logs in (as for
+  W-23's make-config ezviz step).
+- From the laptop: cam1, then cam2, 3 minutes each. Then `frigate.go2rtc` is started again.
+- **Logins: 2 per camera**, the probe's and go2rtc's restart, inside the 3-an-hour cap.
+- It runs only on his go.
+
+**Pass:** on both cameras:
+- every PT-104 packet has the RFC 3640 shape (bad = 0);
+- 0x43 is at least 10 bytes and gives one rate and one channel count, with a pinned silent frame;
+- steps are 1024 samples (±1 ms), apart from any counted re-base;
+- ffmpeg decodes with 0 errors, and the decoded duration is within 1 % of the session.
+
+**If it fails:** stop. The spec comes back to review with what GB found.
 
 ## 8. Tests (laptop; CI for the ones without a snap file)
 
-- `aac.py`: the shapes of §5.1, each reject reason, ADTS bytes equal the library's `_aac_adts_header` for the same
-  input (a differential test against the pinned wheel, as W-23 Task 9 did for video), the 0x43 mutation rule.
-- The audio clock: steps, jitter, re-base continuity, both anchors, never backwards (§5.2).
-- `TsMuxer`: PMT with and without audio, PID/stream type/PES id, CRCs, an ffprobe of the output shows HEVC + AAC
-  with the right rate and channels.
-- `Output`/`child_argv`: the new maps and the interleave cap; a video-only session's argv.
-- Helper with the fake camera through go2rtc 1.9.14: S1-S5 below. Each test that matters is mutation-tested (break
-  the rule, see the test fail).
+- **`aac.py`:**
+  - the shapes of §5.1 and each reject reason;
+  - the ADTS bytes equal the library's `_aac_adts_header` for the same input. This is a differential test against
+    the pinned wheel, as W-23 Task 9 did for video;
+  - the 0x43 mutation rule.
+- **The audio clock:** steps, jitter, re-base continuity, both anchors, never backwards, the re-anchor after a silence
+  fill (§5.2).
+- **The silence:** each pinned frame decodes as silence; the fill starts at the first IDR and at `AUDIO_GAP_S`, stops
+  at real audio, and never writes past the latest video PTS (§5.5).
+- **`TsMuxer`:**
+  - the PMT with and without audio;
+  - the PID, stream type and PES id;
+  - the CRCs;
+  - an ffprobe of the output shows HEVC + AAC with the right rate and channels.
+- **`Output`/`child_argv`:**
+  - switch off: byte for byte today's argv;
+  - switch on: the maps, the encode and the cap.
+- **The helper with the fake camera through go2rtc 1.9.14:** S1-S3 below.
+- Each test that matters is mutation-tested: break the rule and see the test fail.
 
 ## 9. Acceptance steps
 
 | Step | Text | Who |
 |---|---|---|
-| S1 | Agent: on the laptop, the fake camera with audio through the built helper and go2rtc 1.9.14: go2rtc's producer for `cam1` lists a video and an `audio, recvonly` AAC media; a decoding consumer gets ≥ 250 video frames and ≥ 150 audio frames in 10 s with 0 decode errors; the fake camera saw exactly 1 login | agent |
-| S2 | Agent: lip-sync on the fake camera: the audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose | agent |
-| S3 | Agent: fail toward video on the fake camera: (a) switch on but no audio sent → `published audio=absent`, video as in W-23 S2; (b) audio stops for 30 s mid-session → video keeps ≥ 20 fps with no gap over 1 s at the consumer; (c) malformed PT-104 packets and a 0x43 change → counted, video unaffected; (d) switch off → the exec line, argv and PMT are exactly today's video-only ones | agent |
-| S4 | Agent: GB passed on both real cameras (its output lines in the findings file, no payload) and `AUDIO_CLOCK` equals its `chosen:` line (a test compares them, as for TIMESTAMP_MODE) | agent |
-| S5 | Agent: the configure hook accepts `on`/`off`/unset for `ezviz.<name>.audio` and refuses anything else; the generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
-| S6 | Agent: on the hub, after the deploy and before any switch: both cameras `published audio=off`, camera fps as before, 1 login each; then (per Q1) the record `output_args` set, the switch turned on, go2rtc restarted on purpose: `published audio=on aac/<rate>/<ch>`, exactly 1 `login_ok` per camera for that restart, camera fps unchanged, Frigate's detect ffmpeg running | agent |
-| S7 | Agent: recordings follow Q1: for a camera with recorded sound, an ffprobe of a new segment lists one AAC stream; for one without, it lists none (stream counts only, nothing played or kept) | agent |
-| S8 | Him: in Frigate's live view of each camera with sound on, unmute: you hear the room, and it matches the picture (speak or clap in front of it: no more than about half a second apart) | his ears |
-| S9 | Him: in Home Assistant, open each camera with sound on and unmute: you hear it. The agent notes whether HA played WebRTC (Opus through HA's go2rtc) or HLS | his ears |
-| S10 | Agent: 24-hour soak with sound on: W-23 S8's video and login bounds hold; per camera `skew_ms` at the end lines stays within ±500 ms; CPU of the helper, go2rtc and Frigate's record ffmpeg measured against the W-23 soak numbers and reported (§2.7) | agent |
+| S1 | Agent: on the laptop, the fake camera with audio runs through the built helper and go2rtc 1.9.14. go2rtc's producer for `cam1` lists a video media and an `audio, recvonly` MPEG4-GENERIC media. A decoding consumer gets ≥ 250 video frames and ≥ 150 audio frames in 10 s, with 0 decode errors. The fake camera saw exactly 1 login | agent |
+| S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose | agent |
+| S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and a Frigate-like long-lived consumer, an ffmpeg with `preset-rtsp-restream` input and `preset-record-generic-audio-copy` segment output that stays connected through helper restarts (rev 2, B2). (a) Switch on, but no 0x43 is sent: `published audio=absent`, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segment consumer's segments are complete. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. (d) A helper restart that goes from `audio=on` to `audio=absent` and back: the long-lived consumer keeps writing video segments. (e) Switch off: the exec line, the argv and the PMT are exactly today's video-only ones | agent |
+| S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. `AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it; tests compare them, as for TIMESTAMP_MODE | agent |
+| S5 | Agent: the configure hook accepts `on`, `off` or unset for `ezviz.<name>.audio` and refuses anything else. The generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
+| S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off`, camera fps as before, 1 login each. Then, in this order: the record `output_args` and the retention set per Q4 (D10); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>`; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
+| S7 | Agent: recordings follow Q4. A new segment of each camera lists one AAC stream in an ffprobe (stream counts only; nothing played or kept). The kept segments follow the Q4 retention: for option 1, a 10-minute window with no motion and no review item leaves no segment in storage | agent |
+| S8 | Him: in Frigate's live view of each camera, unmute. You hear the room, and it matches the picture: speak or clap in front of it, and the two are no more than about half a second apart | his ears |
+| S9 | Him: in Home Assistant, open each camera and unmute. You hear it. The agent notes whether HA played WebRTC (Opus through HA's go2rtc) or HLS | his ears |
+| S10 | Agent: a 24-hour soak with sound on. W-23 S8's video and login bounds hold, except the recordings-coverage bound when Q4 drops 24/7 video. Per camera, `skew_ms` in the end lines stays within ±500 ms. The CPU of the helper, its ffmpeg, go2rtc and Frigate's record ffmpeg is measured against the W-23 soak numbers and reported (§2.7) | agent |
 
 ## 10. Risks
 
-- **R1. The audio is not what the library says** (not LC, not RFC 3640 on every packet, another rate). GB finds it
-  before any helper code reaches the hub; the spec comes back to review.
-- **R2. ffmpeg's interleaving holds the video back** when the audio pauses. D7 measures it first and picks the cap or
-  the silence fill; S3(b) proves it.
-- **R3. Recorded conversations.** Recordings keep sound by default in Frigate (§2.5). D10's order (config before switch)
-  and S7 guard it; the switch defaults off (D9).
-- **R4. Lip-sync drifts** if the camera's audio and video clocks drift apart in "arrival" mode. S10 measures `skew_ms`
-  over 24 h; if it drifts past ±500 ms, a periodic re-anchor is the follow-up.
+- **R1. The audio is not what the library says**: not LC, not RFC 3640 on every packet, another rate, or encrypted.
+  GB finds it before any helper code reaches the hub, and the spec comes back to review.
+- **R2. A consumer's interleaving holds the video back.** D5 keeps the track fed, D7 caps the helper's own ffmpeg, and
+  S3 measures both a fresh and a long-lived consumer.
+- **R3. Recorded conversations.** Frigate records sound by default (§2.5). D10's order (config before switch) and S7
+  guard it, and the switch defaults off (D9). If Frigate's audio detection is ever turned on, "motion" retention also
+  keeps segments that only have sound (§2.5). That needs its own decision then.
+- **R4. Lip-sync drifts** if the camera's audio and video clocks drift apart in "arrival" mode. S10 measures
+  `skew_ms` over 24 h. If it drifts past ±500 ms, a periodic re-anchor is the follow-up.
 - **R5. HA plays without sound** if HA's go2rtc lacks ffmpeg with Opus. S9 records which path HA took; HLS is the
   fallback HA picks itself.
+- **R6. The encode costs more on the hub than estimated.** S10 measures it, and approach A' is the fallback.
 
-## 11. Open question for him (asked on the item's Q&A as Q3)
+## 11. Open questions
 
-**PENDING his answer to Q3. This spec is written with option 1 as the default; if he picks 2 or 3, only the
-config values of D10, §5.8 and S6/S7 change, never the code.**
+**Q3 (answered, Q3.a1):** «Live and recorded sound on both cameras, but only when there are movement/detection?»
+Live sound: both cameras, no condition. Recorded sound: both cameras, around movement or a detection. That leads to
+Q4.
 
-**Q1. Sound in recordings, per camera.** Recordings with sound capture conversations: his household's, visitors',
-and anyone within the microphone's reach, possibly beyond the property. Live sound is heard only while someone watches
-and unmutes; recorded sound is kept for the retention time.
-1. **Live sound on both cameras; recordings without sound on both; turn recorded sound on later per camera if wanted
-   (recommended).** Meets the live-view goal at once and keeps nothing said near the cameras until he decides it
-   should be.
-2. Live and recorded sound on both cameras.
-3. Per camera: he names which cameras get live sound, and which of those also record it.
+**Q4 (to the controller, for him): what should recordings keep, now that sound goes into them?** Frigate writes each
+camera's recording as one stream of 10-second segments and keeps or drops whole segments. It copies every kept
+segment with all its tracks, and allows one recording input per camera (§2.5, from source). So **sound cannot be kept
+only around movement while 24/7 video stays as it is today** (the hub keeps continuous video for 1 day), not without
+something new outside Frigate's recorder. Options:
 
-Whatever the answer, D9/D10 make it a config choice, not code: the build is the same.
+1. **Recordings only around movement and detections, all with sound (recommended).**
+   - Settings: `record.continuous.days: 0`, `record.motion.days: 1`, alerts and detections as today, and
+     `audio-copy` on both cameras.
+   - This is exactly "sound only when there is movement", with Frigate's own rules and no code.
+   - Cost: the quiet 24/7 video goes. Frigate's "motion" is any pixel change it sees (light, rain, trees), so more
+     gets kept than "a person moved", but nothing from a still scene.
+2. **Recordings only around detections (a person or another tracked object), all with sound.**
+   - Settings: `continuous.days: 0`, `motion.days: 0`, alerts and detections as today, with their pre- and
+     post-capture.
+   - Strictest for privacy and smallest on disk.
+   - Cost: no 24/7 video, and nothing for motion without a detection.
+3. **Keep 24/7 video for 1 day, with sound in all of it.**
+   - Settings: today's retention plus `audio-copy`.
+   - No code.
+   - Cost: it does not meet "only when movement": a whole day of sound is kept.
+4. **24/7 video without sound, plus sound only around movement: a new "audio scrubber" outside Frigate.**
+   - It would be its own wish: a snap timer that reads Frigate's database, finds segments with no motion and no
+     overlapping review item, and rewrites them without the audio track (`ffmpeg -c copy -an`, an atomic rename).
+   - Cost on the Pi:
+     - about 1-2 % of one core on average [UNVERIFIED estimate];
+     - **twice the disk writes** for the quiet hours: about 2-3 GB a day per camera rewritten at the cameras' video
+       bitrate [UNVERIFIED estimate];
+     - the sound of quiet periods still sits on disk for a few minutes before it is scrubbed;
+     - it depends on Frigate's database layout, so a Frigate upgrade can break it.
+   - A second Frigate camera per physical camera (sound-only, recorded around motion) is not an option: Frigate
+     requires a detect input per camera, which means a second full HEVC decode per camera on the Pi, the hub's
+     largest single CPU cost.
+
+Whatever he picks is configuration for options 1-3 (D10, §5.8). Option 4 adds a wish; the helper is the same in
+every case.
 
 ## 12. Out of scope
 
-Two-way audio and the speaker (W-26). Frigate audio detection and its HA entities (a later wish if wanted). An Opus
-stream in our go2rtc (D8). Any change to the login budget, the ledger, the locks, the preload or its re-arm. The
-library itself.
+Two-way audio and the speaker (W-26). Frigate audio detection and its HA entities: a later wish if wanted, with R3's
+note. An Opus stream in our go2rtc (D8). Any change to the login budget, the ledger, the locks, the preload or its
+re-arm. The library itself. The audio scrubber of Q4 option 4: its own wish if he picks it.
 
 ## 13. What I could not verify
 
-- The codec facts of PT 104 on the real cameras (D2, D3), the clock relation (D4) and the 0x4000 extension: GB.
-- ffmpeg's behaviour with an announced but unfed audio stream (D5) and with a pausing one (D7): S3 and the plan's
-  first task.
-- Which player the hub's HA uses (S9), and the CPU figures of §2.7 (S10).
-- The hub's live `config.yml` (its record `output_args`): read on the hub at S6, with his go.
+- The codec facts of PT 104 on the real cameras (D2, D3), the clock relation (D4), the 0x43 length and the 0x4000
+  extension. These need GB.
+- How Frigate's record ffmpeg behaves, as a long-lived consumer, when the track set changes between helper sessions.
+  These need S3.
+- Which player the hub's HA uses (S9), and the CPU figures of §2.7 on the hub (S10).
+- The hub's live `config.yml`, including its record `output_args` and retention. This is read on the hub at S6, with
+  his go.
+
+## 14. Builder check (rev 2)
+
+A fresh reviewer read revision 1 cold (2026-12-09) and asked five things. All are settled here without him:
+- **B1.** Would audio be "seen by the first IDR"? Not reliably: no PT-104 body was among the first 20 (§2.2). D5 now
+  decides on 0x43 alone and fills with silence until the first frame. GB records the arrival order.
+- **B2.** Does "fail toward video" cover long-lived consumers such as Frigate's record ffmpeg? Yes (§1 anti-goals).
+  D5 keeps the track fed, and S3 measures a long-lived segment consumer across helper restarts.
+- **B3.** Can ffmpeg stream-copy the ADTS track into RTSP? No: proven by run R1. D13 re-encodes; approach A' is held
+  back.
+- **B4.** Is the switch-off argv exactly today's? Yes (§5.4). Every switch-on session uses the new argv, because the
+  child starts before the audio decision.
+- **B5.** The fake camera's 6-byte 0x43 would be ignored by the library. GB records the real length, and the fake
+  copies it (D12).
