@@ -183,7 +183,7 @@ mkenv() {
   mkdir -p "$s/bin" "$s/config" "$s/opt" "$s/usr/bin" "$s/usr/lib/ffmpeg/8.0/bin" "$s/usr/local/go2rtc/bin" \
     "$E/data/config" "$E/data/ezviz/cameras" "$E/common"
   chmod 700 "$E/data/ezviz/cameras"
-  cp spike/bin/ezviz-source spike/bin/ezviz-rearm spike/bin/go2rtc-config-gen.py "$s/bin/"
+  cp spike/bin/ezviz-source spike/bin/ezviz-rearm spike/bin/go2rtc-config-gen.py spike/bin/lib-wait.sh spike/bin/lib-rtsp.sh "$s/bin/"
   cp spike/config/go2rtc.yaml.in "$s/config/"
   ln -s "$VENV" "$s/opt/ezviz-py"                         # bin/python3.12 + the ezviz_source .pth
   ln -s "$FF" "$s/usr/lib/ffmpeg/8.0/bin/ffmpeg"; ln -s "$G" "$s/usr/local/go2rtc/bin/go2rtc"

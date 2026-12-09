@@ -77,6 +77,13 @@ CORAL_CFG_BAK=""
 OPERATOR_CFG_STASH=""
 OPERATOR_CFG_SHA=""
 BRIDGE_CFG_BAK=""
+# W-16 (RTSP login gate): W16_CFG_BAK is its config.yml backup while it injects go2rtc.rtsp keys; W16_IMMUTABLE names the
+# password file it made immutable (chattr +i) for V2/V2b. The EXIT trap restores the one and clears the other.
+# W16_ACTIVE is set only while the gated full-gate block runs (never in nvr-safe); an abort inside it makes the EXIT
+# trap repair go2rtc's credential state and options (T7 review, R14).
+W16_CFG_BAK=""
+W16_IMMUTABLE=""
+W16_ACTIVE=""
 # M8 (R4): the semantic-search proof's own backup while it injects semantic_search.enabled into
 # the operator config; the EXIT trap restores from it if the proof dies mid-flight.
 M8_SEM_CFG_BAK=""
@@ -95,6 +102,11 @@ jqr()   { jq -r "$2" "$RESULTS/$1.json" 2>/dev/null; }
 # W-3: /logs go2rtc predicate (cwd is the repo root after the cd above).
 # shellcheck source=tests/lib-go2rtc-logs.sh
 . tests/lib-go2rtc-logs.sh
+# W-16: raw RTSP probes (rtsp_req, rtsp_token_file, rtsp_lan_addr, rtsp_settle, rtsp_retry) and the V12 gather.
+# shellcheck source=tests/lib-rtsp-probe.sh
+. tests/lib-rtsp-probe.sh
+# shellcheck source=tests/lib-rtsp-v12.sh
+. tests/lib-rtsp-v12.sh
 # M8 Task 6: hardware/env capability probe for the HARDWARE-AWARE full gate. Each hardware- or
 # environment-dependent assertion runs UNTOUCHED when its capability is present (host full gates lose
 # NO coverage) and SKIPs with an explicit reason NAMING the missing capability when absent (headless
@@ -392,6 +404,33 @@ trap '
       rm -f "$BRIDGE_CFG_BAK"
     fi
     snap restart $SNAP_NAME 2>/dev/null || true
+  fi
+  # W-16: if the RTSP login gate died mid-flight, clear the immutable bit it set on the password file (V2/V2b) and
+  # restore the operator config it was mutating (go2rtc.rtsp keys injected) the bridge way: rm the backup only after
+  # the copy succeeded, then cycle the snap so go2rtc regenerates.
+  if [ -n "${W16_IMMUTABLE:-}" ]; then chattr -i -- "$W16_IMMUTABLE" 2>/dev/null || true; fi
+  if [ -n "${W16_CFG_BAK:-}" ] && [ -f "${W16_CFG_BAK:-}" ]; then
+    if cp -p "$W16_CFG_BAK" "/var/snap/$SNAP_NAME/current/config/config.yml" 2>/dev/null; then
+      rm -f "$W16_CFG_BAK"
+    fi
+    snap restart $SNAP_NAME 2>/dev/null || true
+  fi
+  # W-16 (R14): an abort anywhere inside the full-gate block (W16_ACTIVE; nvr-safe never sets it) can leave the
+  # password file immutable, unusable or a directory, rtsp.access/certsync.interval set and go2rtc failed. Put the
+  # file back to "missing or usable" (go2rtc-run then regenerates it), drop the options, restart go2rtc the D6 way, and
+  # delete the temp files of the block by name.
+  if [ -n "${W16_ACTIVE:-}" ]; then
+    chattr -i -- "${PWF:?}" 2>/dev/null || true
+    if [ -d "${PWF:?}" ]; then
+      rmdir -- "${PWF:?}" 2>/dev/null || true
+    elif [ -e "${PWF:?}" ] && ! { [ -f "$PWF" ] && [ -r "$PWF" ] && grep -q "[^[:space:]]" "$PWF"; }; then
+      rm -f -- "${PWF:?}"
+    fi
+    snap unset $SNAP_NAME rtsp.access certsync.interval 2>/dev/null || true
+    systemctl reset-failed "snap.$SNAP_NAME.go2rtc.service" 2>/dev/null || true
+    snap restart $SNAP_NAME.go2rtc 2>/dev/null || true
+    rm -f -- "${EVIDENCE:?}/w16-g2r-journal.txt" "${EVIDENCE:?}/w16-g2r-api-config.txt" "${EVIDENCE:?}/w16-frigate-config.txt" \
+      /run/frigate-w16-qzop.pw
   fi
   # M8 (R4): if the semantic-search proof died mid-flight, restore the operator config it was
   # mutating (semantic_search.enabled injected) and restart frigate. Same rm-after-copy discipline.
@@ -1162,6 +1201,15 @@ check "net: :1984 NOT all-interfaces (go2rtc control API/UI sealed)" sh -c "! ss
 ss -tln > "$EVIDENCE/ss-tln.txt" 2>/dev/null || true
 echo "  net finding: $(grep -E ':5000|:5001|:8971|:1984' "$EVIDENCE/ss-tln.txt" 2>/dev/null | sed 's/  */ /g' | tr '\n' '|')"
 
+# --- W-16 V12: the restream login state (read-only; nvr-safe). Plan Task 6 has the branch table (SF4). ---
+IFS=$'\t' read -r W16_K W16_MSG < <(rtsp_v12_gather)
+case "$W16_K" in
+  PASS) pass_ "w16: $W16_MSG" ;;
+  SKIP) echo "SKIP (version-skew): w16: $W16_MSG" ;;
+  OPEN) echo "OPEN: w16: $W16_MSG" ;;
+  *)    fail_ "w16: $W16_MSG" ;;
+esac
+
 if [ "$NVR_SAFE" -eq 0 ]; then
 # Money check 5: certsync — automated cert-swap proof (Task 3 manual → automated)
 # Swap the cert on disk; poll openssl s_client fingerprint; assert changed ≤90 s + journal reload line.
@@ -1798,6 +1846,308 @@ else
   echo "SKIP (nvr-safe): go2rtc bridge injection + whole-snap restarts"
 fi
 
+if [ "$NVR_SAFE" -eq 0 ]; then
+# ===================== W-16: go2rtc RTSP login gate (V2-V9, V13-V15; plan Task 7) ==========================
+# Mutates the install: snap set/unset rtsp.access, go2rtc stops and restarts, go2rtc.rtsp keys injected into config.yml
+# (backed up in W16_CFG_BAK, trap-restored), chattr +i on the password file (W16_IMMUTABLE, trap-cleared). No secret is
+# printed or put on a command's argv: the Basic token is built by rtsp_token_file (builtins and a pipe) and handed to
+# rtsp_req as a shell-function argument, go2rtc's password is compared with `grep -F -c -f <file>` (counts only), and
+# check 11's operator password is read from its file by path inside the snap's python. V12 ran above, in both modes.
+W16_DATA="/var/snap/$SNAP_NAME/current"
+W16_CFG="$W16_DATA/config/config.yml"
+W16_PY="/snap/$SNAP_NAME/current/usr/bin/python3.11"
+W16_UNIT="snap.$SNAP_NAME.go2rtc.service"
+W16_CD="/var/snap/$SNAP_NAME/common/credentials"
+PWF=/var/snap/$SNAP_NAME/common/credentials/GO2RTC_RTSP_PASSWORD
+W16_GL="$W16_DATA/go2rtc-logs/current"
+W16_JR="$EVIDENCE/w16-g2r-journal.txt"     # go2rtc's journal since check 2; deleted at the end of this block
+W16_ACTIVE=1   # the EXIT trap's abort repair (R14) is armed until the normal end of this block
+W16_FC='go2rtc-run: ERROR rtsp credentials unavailable; refusing to start'
+W16_D3='go2rtc-run: RTSP login now required for LAN clients'
+W16_LOOP_LINE='RTSP is bound to loopback; no LAN credential needed'
+W16_OP_LINE="RTSP login: the operator's credentials in config.yml (go2rtc.rtsp) are in use"
+# shellcheck disable=SC2016  # the literal ${GO2RTC_RTSP_PASSWORD} is the point
+W16_PH='  password: "${GO2RTC_RTSP_PASSWORD}"'
+w16_settle() { rtsp_settle "$SNAP_NAME" 60 "$@"; }   # [OLDPID]; tests/lib-rtsp-probe.sh
+w16_pid() { systemctl show -p MainPID --value "$W16_UNIT" 2>/dev/null; }
+w16_restart() { local p; p=$(w16_pid); systemctl reset-failed "$W16_UNIT" 2>/dev/null; snap restart "$SNAP_NAME.go2rtc" 2>/dev/null; w16_settle "${p:-0}"; }  # D6's recovery form (nit B)
+w16_retry() { rtsp_retry "$@"; }   # exec producer start-up; tests/lib-rtsp-probe.sh
+w16_cnt() { local n; n=$(grep -F -c -f "$PWF" "$1" 2>/dev/null); printf '%s' "${n:-0}"; }   # secret occurrences, count only
+# w16_zero FILE: the password is usable (so the count is not vacuous), FILE is non-empty, and holds it 0 times.
+w16_zero() { rtsp_pw_usable "$PWF" && [ -s "$1" ] && [ "$(w16_cnt "$1")" = 0 ]; }
+w16_mk() { _w16_marker "$W16_DATA/$1"; }   # a W-16 marker's value, "-" when missing (tests/lib-rtsp-v12.sh)
+w16_jsave() { (umask 077; journalctl -u "$W16_UNIT" --since "$1" > "$2" 2>/dev/null); }
+w16_jcount() { journalctl -u "$W16_UNIT" --since "$1" 2>/dev/null | grep -c -F -- "$2"; }   # drains (no grep -q)
+w16_has_lo() { ss -tln 2>/dev/null | grep -F '127.0.0.1:8554 ' >/dev/null; }
+w16_no8554() { ! ss -tln 2>/dev/null | grep ':8554 ' >/dev/null; }
+w16_lo_only() { local l; l=$(ss -tln 2>/dev/null | grep ':8554 '); [ -n "$l" ] && ! printf '%s\n' "$l" | grep -v -F '127.0.0.1:8554 ' >/dev/null; }
+w16_creds() { snap run "$SNAP_NAME.rtsp-credentials" 2>/dev/null; }
+w16_same_pid() { [ -n "$1" ] && [ "$1" != 0 ] && [ "$(w16_pid)" = "$1" ]; }
+# w16_expect LABEL WANT CMD...: one rtsp_req answer (a status code, refused or noanswer; never a secret) against WANT.
+w16_expect() { local l=$1 want=$2 r; shift 2; r=$("$@"); check "w16: $l → $want (got $r)" test "$r" = "$want"; }
+# w16_setmode MODE: snap set rtsp.access=MODE, then wait for go2rtc. D9 restarts it only when MODE differs from the
+# applied mode, so then the old MainPID is passed and the old listener cannot be read as the new one.
+w16_setmode() {
+  local p a; p=$(w16_pid); a=$(w16_mk rtsp-access.applied)
+  snap set "$SNAP_NAME" rtsp.access="$1" 2>/dev/null || { fail_ "w16: snap set rtsp.access=$1"; return 1; }
+  if [ "$a" = "$1" ]; then w16_settle; else w16_settle "${p:-0}"; fi \
+    || { fail_ "w16: go2rtc active and listening on :8554 after rtsp.access=$1 (applied was $a, MainPID ${p:-?})"; return 1; }
+}
+# w16_inject PY-SNIPPET: back up config.yml (W16_CFG_BAK, trap-restored) and set go2rtc.rtsp keys with the snap's python,
+# exactly as the bridge block does. The snippet edits the dict `r`; a password is read from a file by path inside it.
+w16_inject() {
+  [ -f "$W16_CFG" ] && [ -x "$W16_PY" ] || return 1
+  W16_CFG_BAK=$(mktemp); cp -p "$W16_CFG" "$W16_CFG_BAK" || { rm -f -- "${W16_CFG_BAK:?}"; W16_CFG_BAK=""; return 1; }
+  "$W16_PY" - "$W16_CFG" "$1" <<'PYEOF' || { w16_restore; return 1; }
+import os, sys, yaml
+p, stmt = sys.argv[1], sys.argv[2]
+with open(p) as f:
+    cfg = yaml.safe_load(f) or {}
+if not isinstance(cfg, dict):
+    cfg = {}
+g = cfg.get("go2rtc")
+if not isinstance(g, dict):
+    g = {}
+r = g.get("rtsp")
+if not isinstance(r, dict):
+    r = {}
+exec(stmt, {"r": r})
+g["rtsp"] = r
+cfg["go2rtc"] = g
+os.umask(0o077)
+with open(p, "w") as f:
+    yaml.safe_dump(cfg, f, default_flow_style=False)
+PYEOF
+}
+# w16_restore: put the operator's config back byte-exact; rm the backup only after the copy succeeded (trap retries).
+w16_restore() { if [ -n "${W16_CFG_BAK:-}" ] && cp -p "$W16_CFG_BAK" "$W16_CFG"; then rm -f -- "${W16_CFG_BAK:?}"; W16_CFG_BAK=""; fi; }
+# shellcheck source=spike/bin/lib-rtsp.sh
+if ! . "/snap/$SNAP_NAME/current/bin/lib-rtsp.sh"; then   # rtsp_pw_usable, the shipped constants
+  fail_ "w16: the installed snap has no bin/lib-rtsp.sh (not a W-16 build); RTSP login gate not run"
+# (1) the LAN address every probe below targets; without one no check can show a login.
+elif ! W16_LAN=$(rtsp_lan_addr); then
+  fail_ "w16: no non-loopback IPv4 address"
+else
+  # (2) auth, explicitly (the shipped default). W16_M bounds the journal window of V5/V14.
+  w16_setmode auth
+  W16_M=$(date '+%F %T')
+  # (3) V3: anonymous LAN DESCRIBE is challenged, for the test stream and a camera-style stream. V7: so is ANNOUNCE.
+  w16_expect "V3 anonymous LAN DESCRIBE /test" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /test
+  w16_expect "V3 anonymous LAN DESCRIBE /testclip" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /testclip
+  w16_expect "V7 anonymous LAN ANNOUNCE /test" 401 rtsp_req ANNOUNCE "$W16_LAN" 8554 /test
+  # (4) V4: the snap credential is accepted (token built from the literal user and the password file, never echoed).
+  # V4b: the literal placeholder as password is refused (go2rtc resolved ${GO2RTC_RTSP_PASSWORD}).
+  w16_expect "V4 LAN DESCRIBE /test with the snap credential" 200 \
+    w16_retry rtsp_req DESCRIBE "$W16_LAN" 8554 /test "$(rtsp_token_file frigate "$PWF")"
+  # shellcheck disable=SC2016  # the literal ${GO2RTC_RTSP_PASSWORD} is the point
+  W16_LIT=$(printf '%s' 'frigate:${GO2RTC_RTSP_PASSWORD}' | base64 -w0)
+  w16_expect "V4b LAN DESCRIBE /test with the literal placeholder as password" 401 \
+    rtsp_req DESCRIBE "$W16_LAN" 8554 /test "$W16_LIT"
+  # (5) V5: a wrong password is refused and logged; the real one appears in neither log (counts only).
+  w16_expect "V5 LAN DESCRIBE /test with a wrong password" 401 \
+    rtsp_req DESCRIBE "$W16_LAN" 8554 /test "$(printf '%s' 'frigate:QZWRONG' | base64 -w0)"
+  for _i in $(seq 1 10); do   # journald can trail go2rtc's tee by a moment
+    w16_jsave "$W16_M" "$W16_JR"; grep -F 'failed authentication' "$W16_JR" >/dev/null && break; sleep 1
+  done
+  W16_N=$(grep -c -F 'failed authentication' "$W16_JR" 2>/dev/null)
+  check "w16: V5 go2rtc's journal logs the failed authentication (count ${W16_N:-0}, want ≥ 1)" test "${W16_N:-0}" -ge 1
+  check "w16: V5 password in go2rtc's journal since the set: count $(w16_cnt "$W16_JR"), want 0" w16_zero "$W16_JR"
+  check "w16: V5 password in go2rtc-logs/current: count $(w16_cnt "$W16_GL"), want 0" w16_zero "$W16_GL"
+  # (6) V6: loopback stays anonymous, and Frigate's gate camera (testclip, a loopback restream input) is fed.
+  w16_expect "V6 anonymous loopback DESCRIBE /test" 200 w16_retry rtsp_req DESCRIBE 127.0.0.1 8554 /test
+  W16_FPS=""
+  for _i in $(seq 1 30); do
+    W16_FPS=$(curl -s --max-time 5 -H 'Remote-User: admin' -H 'Remote-Role: admin' http://127.0.0.1:5001/stats 2>/dev/null \
+      | jq -r '.cameras.testclip.camera_fps // empty' 2>/dev/null)
+    awk -v f="${W16_FPS:-0}" 'BEGIN { exit !(f + 0 > 0) }' && break
+    sleep 3
+  done
+  check "w16: V6 testclip camera_fps > 0 within 90 s (got ${W16_FPS:-none})" awk -v f="${W16_FPS:-0}" 'BEGIN { exit !(f + 0 > 0) }'
+  # (7) V9: modes and owner, then secret placement. Positive controls first, so a 0 count is not an empty body.
+  # The two API bodies are saved root-0600 under $EVIDENCE only for the counts and deleted right after.
+  W16_S=$(stat -c '%a %U' "$W16_CD" 2>/dev/null)
+  check "w16: V9 credentials dir is 700 root (got ${W16_S:-none})" test "$W16_S" = "700 root"
+  W16_S=$(stat -c '%a %U' "$PWF" 2>/dev/null)
+  check "w16: V9 password file is 600 root (got ${W16_S:-none})" test "$W16_S" = "600 root"
+  W16_GA="$EVIDENCE/w16-g2r-api-config.txt"; W16_FA="$EVIDENCE/w16-frigate-config.txt"
+  (umask 077; curl -s --max-time 5 http://127.0.0.1:1984/api/config > "$W16_GA" 2>/dev/null)
+  (umask 077; curl -s --max-time 5 -H 'Remote-User: admin' -H 'Remote-Role: admin' http://127.0.0.1:5001/config > "$W16_FA" 2>/dev/null)
+  W16_N=$(grep -c -x -F -- "$W16_PH" "$W16_GA" 2>/dev/null)
+  check "w16: V9 positive control: go2rtc /api/config holds the placeholder line once (got ${W16_N:-0})" test "${W16_N:-0}" = 1
+  W16_N=$(grep -c -F '"go2rtc"' "$W16_FA" 2>/dev/null)
+  check "w16: V9 positive control: frigate /config names \"go2rtc\" (got ${W16_N:-0} line(s))" test "${W16_N:-0}" -ge 1
+  check "w16: V9 password in go2rtc /api/config: count $(w16_cnt "$W16_GA"), want 0" w16_zero "$W16_GA"
+  check "w16: V9 password in frigate /config: count $(w16_cnt "$W16_FA"), want 0" w16_zero "$W16_FA"
+  check "w16: V9 password in go2rtc.yaml: count $(w16_cnt "$W16_DATA/go2rtc.yaml"), want 0" w16_zero "$W16_DATA/go2rtc.yaml"
+  check "w16: V9 password in config/config.yml: count $(w16_cnt "$W16_CFG"), want 0" w16_zero "$W16_CFG"
+  W16_N=$(grep -c -x -F -- "$W16_PH" "$W16_DATA/go2rtc.yaml" 2>/dev/null)
+  check "w16: V9 go2rtc.yaml holds the placeholder line once (got ${W16_N:-0})" test "${W16_N:-0}" = 1
+  rm -f -- "${W16_GA:?}" "${W16_FA:?}"
+  # (8) V14: go2rtc's output is not mangled by a resolved value (the username is never routed through ${...}).
+  # The streams body stays in memory (it can carry operator camera URLs); the V6 DESCRIBE started the exec producer.
+  W16_SB=$(curl -s --max-time 5 http://127.0.0.1:1984/api/streams 2>/dev/null)
+  W16_N=$(printf '%s' "$W16_SB" | grep -oF '/snap/frigate/' | wc -l)
+  check "w16: V14 go2rtc /api/streams names /snap/frigate/ (count $W16_N, want ≥ 1)" test "$W16_N" -ge 1
+  W16_N=$(printf '%s' "$W16_SB" | grep -oF '/snap/***/' | wc -l)
+  check "w16: V14 go2rtc /api/streams has no /snap/***/ (count $W16_N)" test "$W16_N" = 0
+  W16_SB=""
+  W16_N=$(grep -oF '/snap/***/' "$W16_JR" 2>/dev/null | wc -l)
+  check "w16: V14 go2rtc's journal since the set has no /snap/***/ (count $W16_N)" test "$W16_N" = 0
+  W16_N=$(grep -oF '/snap/***/' "$W16_GL" 2>/dev/null | wc -l)
+  check "w16: V14 go2rtc-logs/current has no /snap/***/ (count $W16_N)" test "$W16_N" = 0
+  # (9) V13: frigate.rtsp-credentials. Non-root: refused, nothing on stdout. Root (snap credential): 3 lines, checked by
+  # prefix counts; the output is held in a variable only for the counts, never printed or written.
+  if [ -n "${SUDO_USER:-}" ] && W16_U=$(id -u "$SUDO_USER" 2>/dev/null) && [ "$W16_U" != 0 ]; then
+    W16_TD=$(mktemp -d)
+    runuser -u "$SUDO_USER" -- snap run "$SNAP_NAME.rtsp-credentials" > "$W16_TD/out" 2> "$W16_TD/err"; W16_RC=$?
+    check "w16: V13 non-root rtsp-credentials exits 1 (got $W16_RC)" test "$W16_RC" = 1
+    check "w16: V13 non-root stdout is 0 bytes (got $(wc -c < "$W16_TD/out"))" test ! -s "$W16_TD/out"
+    check "w16: V13 non-root stderr says 'run with sudo'" grep -F 'run with sudo' "$W16_TD/err"
+    rm -rf -- "${W16_TD:?}"
+  else
+    echo "SKIP: w16: V13 non-root leg (no non-root SUDO_USER)"
+  fi
+  W16_OUT=$(w16_creds); W16_RC=$?
+  check "w16: V13 root rtsp-credentials exits 0 (got $W16_RC)" test "$W16_RC" = 0
+  W16_N=$(printf '%s' "$W16_OUT" | grep -c '')
+  check "w16: V13 root output is exactly 3 lines (got $W16_N)" test "$W16_N" = 3
+  W16_N=$(printf '%s\n' "$W16_OUT" | grep -c '^username: frigate')
+  check "w16: V13 root: one 'username: frigate' line (got $W16_N)" test "$W16_N" = 1
+  W16_N=$(printf '%s\n' "$W16_OUT" | grep -c '^password: ')
+  check "w16: V13 root: one 'password: ' line (got $W16_N)" test "$W16_N" = 1
+  W16_N=$(printf '%s\n' "$W16_OUT" | grep -c '^ha-template: rtsp://frigate:')
+  check "w16: V13 root: one 'ha-template: rtsp://frigate:' line (got $W16_N)" test "$W16_N" = 1
+  W16_OUT=""
+  # (10) V15, Home Assistant's hookup shape (U13): an operator rtsp.listen on loopback in auth mode. HA reads
+  # rtsp://127.0.0.1:8554/<stream> with no credentials; the LAN address is not listening at all.
+  if w16_inject 'r["listen"] = "127.0.0.1:8554"'; then
+    # R13: delete the password so go2rtc-run regenerates it on this restart (D3 pending, R22); the notice may then only be
+    # suppressed by the loopback scope, which is what the "no D3" check below tests. Its positive control is in V2's
+    # recovery. Nothing after this point uses the old password value.
+    rm -f -- "${PWF:?}"
+    W16_M10=$(date '+%F %T')
+    w16_restart || fail_ "w16: V15 go2rtc active and listening after the loopback listen injection"
+    check "w16: V15 scope marker is loopback (got $(w16_mk rtsp-listen.scope))" test "$(w16_mk rtsp-listen.scope)" = loopback
+    check "w16: V15 source marker is snap (got $(w16_mk rtsp-credentials.source))" test "$(w16_mk rtsp-credentials.source)" = snap
+    check "w16: V15 ss: 127.0.0.1:8554 bound" w16_has_lo
+    check "w16: V15 ss: :8554 only on 127.0.0.1 (no 0.0.0.0, [::] or dual-stack *)" w16_lo_only
+    w16_expect "V15 LAN OPTIONS / (RTSP on loopback only)" refused rtsp_req OPTIONS "$W16_LAN" 8554 /
+    w16_expect "V15 anonymous loopback DESCRIBE /test (the integration's URL shape)" 200 \
+      w16_retry rtsp_req DESCRIBE 127.0.0.1 8554 /test
+    W16_OUT=$(w16_creds)
+    check "w16: V15 rtsp-credentials prints the loopback line" test "$W16_OUT" = "$W16_LOOP_LINE"
+    W16_OUT=""
+    W16_N=$(w16_jcount "$W16_M10" "$W16_D3")
+    check "w16: V15 no D3 notice in go2rtc's journal since this restart (count ${W16_N:-0})" test "${W16_N:-0}" = 0
+    w16_restore
+    w16_restart || fail_ "w16: V15 go2rtc active and listening after the config restore"
+  else
+    fail_ "w16: V15 inject go2rtc.rtsp.listen=127.0.0.1:8554 into config.yml"
+  fi
+  # (11) Operator credentials in config.yml (go2rtc.rtsp.username/password): the generator keeps them (source operator).
+  # The password is generated into a root 0600 file and read by path inside the snap's python, never on argv.
+  rm -f /run/frigate-w16-qzop.pw
+  if (umask 077; python3 -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(24))' > /run/frigate-w16-qzop.pw) \
+     && w16_inject 'r["username"] = "qzop"; r["password"] = open("/run/frigate-w16-qzop.pw").read()'; then
+    w16_restart || fail_ "w16: operator credentials: go2rtc active and listening after the injection"
+    check "w16: operator credentials: source marker is operator (got $(w16_mk rtsp-credentials.source))" \
+      test "$(w16_mk rtsp-credentials.source)" = operator
+    w16_expect "operator credentials: anonymous LAN DESCRIBE /test" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /test
+    w16_expect "operator credentials: LAN DESCRIBE /test as the operator user" 200 \
+      w16_retry rtsp_req DESCRIBE "$W16_LAN" 8554 /test "$(rtsp_token_file qzop /run/frigate-w16-qzop.pw)"
+    W16_OUT=$(w16_creds)
+    check "w16: operator credentials: rtsp-credentials prints the operator line" test "$W16_OUT" = "$W16_OP_LINE"
+    W16_OUT=""
+    w16_restore
+    w16_restart || fail_ "w16: operator credentials: go2rtc active and listening after the config restore"
+  else
+    fail_ "w16: operator credentials: generate the password file and inject go2rtc.rtsp.username/password"
+  fi
+  rm -f /run/frigate-w16-qzop.pw
+  # (12) V8, mode switching (D8/D9): loopback, open, auth; a bogus value is refused; an unrelated snap set leaves
+  # go2rtc alone.
+  if w16_setmode loopback; then
+    check "w16: V8 loopback: ss shows :8554 only on 127.0.0.1" w16_lo_only
+    w16_expect "V8 loopback: LAN OPTIONS /" refused rtsp_req OPTIONS "$W16_LAN" 8554 /
+    W16_OUT=$(w16_creds)
+    check "w16: V8 loopback: rtsp-credentials prints the loopback line" test "$W16_OUT" = "$W16_LOOP_LINE"
+    W16_OUT=""
+  fi
+  if w16_setmode open; then
+    w16_expect "V8 open: anonymous LAN DESCRIBE /test" 200 w16_retry rtsp_req DESCRIBE "$W16_LAN" 8554 /test
+    IFS=$'\t' read -r W16_K W16_MSG < <(rtsp_v12_gather)
+    check "w16: V8 open: V12 reports OPEN (got $W16_K)" test "$W16_K" = OPEN
+  fi
+  if w16_setmode auth; then
+    w16_expect "V8 auth again: V3 anonymous LAN DESCRIBE /test" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /test
+    w16_expect "V8 auth again: V3 anonymous LAN DESCRIBE /testclip" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /testclip
+  fi
+  W16_E=$(snap set "$SNAP_NAME" rtsp.access=bogus 2>&1); W16_RC=$?
+  check "w16: reject rtsp.access=bogus → snap set fails (rc $W16_RC)" test "$W16_RC" != 0
+  check "w16: V8 bogus: the error carries the D8 message" grep -F 'rtsp.access must be auth|loopback|open' <<< "$W16_E"
+  W16_P0=$(w16_pid); W16_N0=$(systemctl show -p MainPID --value "snap.$SNAP_NAME.nginx.service" 2>/dev/null)
+  snap set "$SNAP_NAME" certsync.interval=60 2>/dev/null || fail_ "w16: V8 snap set certsync.interval=60 (valid) should succeed"
+  nginx_settle "${W16_N0:-0}" >/dev/null || echo "  w16: hook nginx restart NOT settled after certsync.interval=60"
+  check "w16: V8 unrelated snap set certsync.interval=60 leaves go2rtc's MainPID unchanged (${W16_P0:-?} → $(w16_pid))" \
+    w16_same_pid "$W16_P0"
+  W16_N0=$(systemctl show -p MainPID --value "snap.$SNAP_NAME.nginx.service" 2>/dev/null)
+  snap unset "$SNAP_NAME" certsync.interval 2>/dev/null || true
+  nginx_settle "${W16_N0:-0}" >/dev/null || echo "  w16: hook nginx restart NOT settled after certsync.interval unset"
+  # (13) V2 / V2b / V2c, fail closed (D6): an empty file, a newline-only file (both immutable, so the bootstrap cannot
+  # replace them) and a directory in place of the password file. go2rtc must refuse to start; D6's recovery restores it.
+  for W16_KIND in empty newline dir; do
+    case "$W16_KIND" in empty) W16_V=V2 ;; newline) W16_V=V2b ;; *) W16_V=V2c ;; esac
+    snap stop "$SNAP_NAME.go2rtc" 2>/dev/null || true
+    rm -f -- "${PWF:?}"
+    case "$W16_KIND" in
+      empty)   : > "$PWF" ;;
+      newline) printf '\n' > "$PWF" ;;
+      dir)     mkdir -- "$PWF" ;;
+    esac
+    if [ "$W16_KIND" != dir ]; then
+      W16_IMMUTABLE=$PWF
+      chattr +i -- "$PWF" || fail_ "w16: $W16_V ($W16_KIND): chattr +i on the password file"
+    fi
+    W16_M2=$(date '+%F %T')
+    snap start "$SNAP_NAME.go2rtc" 2>/dev/null || true
+    W16_ST=""; W16_N=0
+    for _i in $(seq 1 30); do
+      W16_ST=$(systemctl is-active "$W16_UNIT" 2>/dev/null)
+      W16_N=$(w16_jcount "$W16_M2" "$W16_FC")
+      [ "$W16_ST" != active ] && [ "${W16_N:-0}" -ge 1 ] && break
+      sleep 1
+    done
+    check "w16: $W16_V ($W16_KIND): go2rtc not active within 30 s (got ${W16_ST:-none})" test "$W16_ST" != active
+    check "w16: $W16_V ($W16_KIND): journal has the D6 ERROR line (count ${W16_N:-0})" test "${W16_N:-0}" -ge 1
+    check "w16: $W16_V ($W16_KIND): nothing listens on :8554" w16_no8554
+    chattr -i -- "$PWF" 2>/dev/null; W16_IMMUTABLE=""
+    if [ "$W16_KIND" = dir ]; then rmdir -- "${PWF:?}"; else rm -f -- "${PWF:?}"; fi
+    W16_M3=$(date '+%F %T')
+    w16_restart || fail_ "w16: $W16_V ($W16_KIND) recovery: go2rtc active and listening after reset-failed + restart"
+    # R13 positive control for V15's "no D3" check: the restart regenerated the password with scope lan and source
+    # snap, so the D3 notice must be in the journal (journald can trail go2rtc-run's tee by a moment).
+    for _i in $(seq 1 10); do W16_N=$(w16_jcount "$W16_M3" "$W16_D3"); [ "${W16_N:-0}" -ge 1 ] && break; sleep 1; done
+    check "w16: $W16_V ($W16_KIND) recovery: D3 notice logged on regeneration (count ${W16_N:-0}, want ≥ 1)" test "${W16_N:-0}" -ge 1
+    W16_S=$(systemctl is-active "$W16_UNIT" 2>/dev/null)
+    check "w16: $W16_V ($W16_KIND) recovery: go2rtc active (got ${W16_S:-none})" test "$W16_S" = active
+    check "w16: $W16_V ($W16_KIND) recovery: password file usable" rtsp_pw_usable "$PWF"
+    w16_expect "$W16_V ($W16_KIND) recovery: anonymous LAN DESCRIBE /test" 401 rtsp_req DESCRIBE "$W16_LAN" 8554 /test
+  done
+  # (14) End state: rtsp.access unset. The applied mode is auth, the default, so D9 must not restart go2rtc.
+  W16_P0=$(w16_pid)
+  snap unset "$SNAP_NAME" rtsp.access 2>/dev/null || fail_ "w16: snap unset rtsp.access"
+  check "w16: end: snap unset rtsp.access (applied auth = the default) leaves go2rtc's MainPID unchanged (${W16_P0:-?} → $(w16_pid))" \
+    w16_same_pid "$W16_P0"
+  W16_S=$(systemctl is-active "$W16_UNIT" 2>/dev/null)
+  check "w16: end: go2rtc active (got ${W16_S:-none})" test "$W16_S" = active
+  check "w16: end: frigate API answers (m9_wait_api 180)" m9_wait_api 180
+fi
+rm -f -- "${W16_JR:?}"   # it may hold a URL a client sent
+W16_ACTIVE=""            # normal end: the block left its own end state; the trap must not repeat the repair
+else
+  echo "SKIP (nvr-safe): w16: RTSP login gate (snap set, restarts, chattr)"
+fi
+
 # (4) Fix 3 — the Web-UI /logs API no longer 500s. It reads /dev/shm/logs/<svc>/current;
 # frigate-run creates them (nginx/current -> real error.log; M8: frigate/current is the tee sink,
 # go2rtc/current a symlink to $SNAP_DATA/go2rtc-logs/current — both carry real daemon stdout).
@@ -2089,6 +2439,7 @@ journalctl -k --since "$MARK" | grep -E "apparmor=\"DENIED\".*snap\.$SNAP_NAME" 
 # Evidence (journal 2026-07-14 23:12:23 m8-gate): apparmor="DENIED" operation="open" class="file" profile="snap.frigate.frigate" name="/sys/kernel/cpu_byteorder" pid=28168 comm="lscpu" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
 UNEXPECTED=$(grep -cvE 'psm_|name="/config/|operation="create".*class="net".*comm="python3|nr_hugepages|mountinfo|name="/proc/[^"]*/mounts"|ca-certificates|host\.conf|stub-resolv|name="/etc/hosts"|gpu-probe.*capname="sys_admin"|gpu-probe.*capname="perfmon"|name="[^"]*hugepages[/"]|name="/sys/devices/system/node/online"|name="/sys/bus/dax/|coral-probe.*capname="net_admin"|frigate\.frigate.*comm="frigate\.detecto".*capname="net_admin"|npu-probe.*capname="sys_admin"|gpu-probe.*name="/sys/devices/virtual/dmi/id/product_|vaapi-probe.*capname="sys_admin"|vaapi-probe.*capname="perfmon"|validate-config.*name="/sys/fs/cgroup/[^"]*cpu\.max"|frigate\.frigate.*name="/sys/fs/cgroup/[^"]*cpu\.max"|frigate\.frigate.*name="/sys/fs/cgroup/cgroup\.controllers"|operation="ptrace".*profile="snap\.frigate\.frigate".*comm="frigate\.recordi"|operation="ptrace".*profile="snap\.frigate\.frigate".*comm="python3\.11"|frigate\.frigate.*name="/proc/[^"]*/cmdline"|frigate\.frigate.*capname="sys_admin"|frigate\.frigate.*capname="perfmon"|frigate\.frigate.*name="/sys/devices/virtual/dmi/id/product_|frigate\.frigate.*comm="frigate\.recordi".*capname="sys_ptrace"|nginx.*capname="setgid"|nginx.*capname="setuid"|comm="frigate-run".*capname="dac_override"|comm="go2rtc-run".*capname="dac_override"|imports-probe.*name="/dev/shm/sem\.|imports-probe.*name="/usr/bin/lscpu"|imports-probe.*name="[^"]*share/fonts|frigate\.frigate.*name="/sys/kernel/cpu_byteorder".*comm="lscpu"' "$EVIDENCE/denials.txt" || true)
 echo "== denials: $(wc -l < "$EVIDENCE/denials.txt") total, $UNEXPECTED unexpected =="
+echo "  w16 finding: $(grep -cE 'profile="snap\.frigate\.(go2rtc|rtsp-credentials)"' "$EVIDENCE/denials.txt") go2rtc/rtsp-credentials denial line(s); the unexpected count above covers them"
 # FINDING (Task 8): tensorflow/openvino imports trigger network-related denials (inet/inet6 socket
 # creation, DNS resolution files, TLS CA certs, hugepages, mountinfo). Production snap will need:
 # 'network' interface + AppArmor rules for /proc/sys/vm/nr_hugepages, /proc/*/mountinfo.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# M7 configure hook: validate snap-set keys, then restart the services that consume them live.
+# M7 configure hook: validate snap-set keys, then restart the services that consume them live (nginx, certsync, and go2rtc when rtsp.access changed: W-16 D9).
 # NEVER touches config.yml (render-once: operator-owned after first boot; the `detector` key
 # applies at the NEXT config render only, not here). nginx re-renders listen.conf + reads
 # ports.https/tls.*; certsync re-reads ports.https/certsync.interval — both on restart below.
@@ -38,6 +38,11 @@ G=$(snapctl get disk-floor-gib) || G=""
 [ -z "$G" ] || { case "$G" in *[!0-9]*) fail "disk-floor-gib must be an integer 1-10000";; esac
                  [ "$G" -ge 1 ] && [ "$G" -le 10000 ] || fail "disk-floor-gib must be an integer 1-10000"; }
 
+# W-16 D8: rtsp.access = auth|loopback|open; unset means the shipped default (lib-rtsp.sh, decision 1: auth).
+. "$SNAP/bin/lib-rtsp.sh"
+R=$(snapctl get rtsp.access) || R=""
+[ -z "$R" ] || rtsp_access_valid "$R" || fail "rtsp.access must be auth|loopback|open"
+
 # W-23 §4.2 / plan P6: clear a camera's latch on purpose: snap set frigate ezviz.<name>.unlatch=$(date +%s).
 # It acts once per new value (a seen-file), so a later, unrelated snap set never clears a new latch.
 "$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.unlatch || fail "ezviz unlatch failed"
@@ -45,3 +50,27 @@ G=$(snapctl get disk-floor-gib) || G=""
 # Apply live: nginx (listen.conf/port/tls) + certsync (port/interval). No-op/absent-safe at
 # install time (services not yet started) via 2>/dev/null || true; frigate is left running.
 snapctl restart frigate.nginx frigate.certsync 2>/dev/null || true
+
+# W-16 D9 (rev 5, fix wave 2 I1): restart go2rtc only when the effective rtsp.access differs from the mode it runs with (a
+# restart drops every camera feed for a few seconds, and restarts the ezviz helper with it). go2rtc-run writes the starting
+# stamp first and the applied marker last, so starting is always at least as new as applied. When they differ, a start is in
+# flight or died half-way, and applied describes a go2rtc process that no longer exists: trusting it could leave go2rtc
+# running the old mode after the owner asked for another (open instead of auth). So when a starting stamp exists, skip the
+# restart ONLY if requested == starting == applied (a missing applied counts as differing). Cost, accepted: at install and
+# on the first refresh from a pre-W-16 revision this hook may read between go2rtc-run's stamp and its applied marker, which
+# gives one extra restart (an extra camera login on the hub), and only inside that race. Without a starting stamp (a
+# pre-stamp state): applied against requested when applied exists; with neither file, restart only when go2rtc is running
+# (the mode is unknown). If such a restart kills a first start after it made the password, go2rtc-run's D3 pending flag
+# (R22) keeps the notice for the next start. Residual (the R26 class): a hook that reads before go2rtc-run has written its
+# stamp (tens of ms) sees the old state, so the fail-safe direction is not guaranteed in that window.
+S=""; A=""
+[ -r "$SNAP_DATA/rtsp-access.starting" ] && { read -r S < "$SNAP_DATA/rtsp-access.starting" || true; }
+[ -r "$SNAP_DATA/rtsp-access.applied" ] && { read -r A < "$SNAP_DATA/rtsp-access.applied" || true; }
+W="${R:-$RTSP_ACCESS_DEFAULT}"
+if [ -n "$S" ]; then
+    { [ "$W" = "$S" ] && [ "$S" = "$A" ]; } || snapctl restart frigate.go2rtc 2>/dev/null || true
+elif [ -n "$A" ]; then
+    [ "$W" = "$A" ] || snapctl restart frigate.go2rtc 2>/dev/null || true
+elif snapctl services frigate.go2rtc 2>/dev/null | grep -q ' active'; then
+    snapctl restart frigate.go2rtc 2>/dev/null || true
+fi

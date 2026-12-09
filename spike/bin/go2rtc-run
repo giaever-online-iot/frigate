@@ -12,14 +12,69 @@
 # The generator uses the snap's own python (ruamel/PyYAML ship with frigate's deps; import
 # verified under this app's strict confinement). It NEVER prints config contents (config.yml
 # may embed a camera secret) and writes $SNAP_DATA/go2rtc.yaml under umask 077.
+#
+# W-16 credential model (D4-D6): RTSP login is on by default. rtsp.access (auth|loopback|open, default
+# auth, snap-level option) picks the policy; in auth mode a random password is generated into
+# $SNAP_COMMON/credentials/GO2RTC_RTSP_PASSWORD when it is missing or unusable, and go2rtc resolves
+# ${GO2RTC_RTSP_PASSWORD} from $CREDENTIALS_DIRECTORY, so the secret is never in config.yml or go2rtc.yaml.
+# Without a usable password file in auth mode this script refuses to start (fail closed).
 set -e
 umask 077  # defence in depth; the generator also sets 077 before writing
+. "$SNAP/bin/lib-wait.sh"
+. "$SNAP/bin/lib-rtsp.sh"
+MODE=$(cfg_get rtsp.access "$RTSP_ACCESS_DEFAULT")
+rtsp_access_valid "$MODE" || { echo "go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start" >&2; exit 1; }
+# R25: the mode this start runs with, stamped before anything can fail or be killed; the configure hook reads it while
+# no applied marker exists yet (install, first refresh from a pre-W-16 revision) instead of restarting go2rtc blind.
+printf '%s\n' "$MODE" > "$SNAP_DATA/rtsp-access.starting"
+CRED_DIR=$(rtsp_cred_dir); PW_FILE="$CRED_DIR/$RTSP_PW_NAME"
+cred_fail() { rm -f "$PW_FILE.tmp"; echo "go2rtc-run: ERROR rtsp credentials unavailable; refusing to start" >&2; exit 1; }
+# W-16 PD3 (A6 SF4): created in every mode; its existence marks "a W-16 revision ran here" and survives a revert.
+{ mkdir -p "$CRED_DIR" && chmod 0700 "$CRED_DIR"; } || cred_fail
+if [ "$MODE" = auth ]; then
+    # D5 (R31-I2b): (re)generate only when missing, or a regular file that is blank; a non-regular path, or a non-blank
+    # file that fails the content rule, is left alone and D6 refuses to start.
+    if [ ! -e "$PW_FILE" ] || { [ -f "$PW_FILE" ] && rtsp_pw_blank "$PW_FILE"; }; then
+        # R22: the D3 notice is owed from here on, and stays owed across a kill (e.g. the configure hook's
+        # install/first-refresh restart) until a start gets past the generator and the marker reads below.
+        : > "$SNAP_DATA/rtsp-d3.pending"
+        { "$SNAP/usr/bin/python3.11" -I -c 'import secrets,sys; sys.stdout.write(secrets.token_urlsafe(24))' > "$PW_FILE.tmp" \
+            && mv -f "$PW_FILE.tmp" "$PW_FILE"; } || cred_fail
+    fi
+    rtsp_pw_usable "$PW_FILE" || cred_fail   # D6: fail closed
+fi
 "$SNAP/usr/bin/python3.11" "$SNAP/bin/go2rtc-config-gen.py" \
+    --rtsp-access="$MODE" --marker-dir="$SNAP_DATA" \
     "$SNAP/config/go2rtc.yaml.in" \
     "$SNAP_DATA/config/config.yml" \
     "$SNAP" \
     "$SNAP_DATA/go2rtc.yaml" \
     "$SNAP_DATA/ezviz/cameras"
+# R31-I2c: in every mode, each ${NAME} or ${NAME:default} in go2rtc.yaml whose $CRED_DIR/NAME exists must pass the content
+# rule (go2rtc substitutes it into the YAML text; a broken YAML starts go2rtc on its defaults). The name is printed, never
+# the content. go2rtc splits at the first ":" only after the first character, as here. R32: go2rtc's match spans lines
+# and the generator's dump folds long values, so the text is joined first. R35: go2rtc reads filepath.Join(dir, NAME),
+# which cleans the path, so a name with "/" is refused. The go2rtc env: section is the generator's check (R33).
+REFS=$(tr '\n' ' ' < "$SNAP_DATA/go2rtc.yaml" | grep -o '\${[^{}][^{}]*}') || true
+while IFS= read -r REF; do
+    REF=${REF#??}; REF=${REF%?}
+    case "$REF" in ""|:*) ;; *) REF=${REF%%:*} ;; esac
+    case "$REF" in */*) echo "go2rtc-run: ERROR credential reference $REF is not a plain name; refusing to start" >&2; exit 1 ;; esac
+    if [ -n "$REF" ] && [ -e "$CRED_DIR/$REF" ] && ! rtsp_cred_ok "$CRED_DIR/$REF" 1; then
+        echo "go2rtc-run: ERROR credential file $REF is not one line of A-Z a-z 0-9 - _; refusing to start" >&2; exit 1
+    fi
+done <<< "$REFS"
+SCOPE=""; SOURCE=""
+read -r SCOPE < "$SNAP_DATA/rtsp-listen.scope" || true
+read -r SOURCE < "$SNAP_DATA/rtsp-credentials.source" || true
+if [ -e "$SNAP_DATA/rtsp-d3.pending" ]; then
+    if [ "$SCOPE" = lan ] && [ "$SOURCE" = snap ]; then
+        echo "go2rtc-run: RTSP login now required for LAN clients; see 'sudo frigate.rtsp-credentials'"
+    fi
+    rm -f "$SNAP_DATA/rtsp-d3.pending"
+fi
+printf '%s\n' "$MODE" > "$SNAP_DATA/rtsp-access.applied"
+export CREDENTIALS_DIRECTORY="$CRED_DIR"
 # M8 /logs tee: go2rtc has NO shm-private plug, so it CANNOT write /dev/shm/logs itself
 # (AppArmor-DENIED — verified M8). It tees to its own writable $SNAP_DATA/go2rtc-logs/current
 # instead; frigate-run (the shm-private holder, and the app that starts AFTER go2rtc) symlinks
