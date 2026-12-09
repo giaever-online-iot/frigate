@@ -20,6 +20,7 @@ from pathlib import Path
 import fixtures
 from ezviz_source import policy
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
+from fixtures import desc43, rfc3640, rtp_body, tlvs
 
 HERE = Path(__file__).resolve().parent
 PROBE = HERE / "probe.py"
@@ -468,6 +469,94 @@ class DiagUnit(unittest.TestCase):
         self.assertEqual(res["rtp_rej"], {"13:fa": 15})
         self.assertEqual(res["multi"], 3)                                        # two sentinels in one body
         self.assertEqual(res["drop"], {"rtp": 15, "frame": 8})
+
+
+def _load_probe():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("w25_probe", PROBE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+probe = _load_probe()
+
+
+class AudioDiagTest(unittest.TestCase):
+    """W-25 Task 3: the --audio counters (gate GB's tooling), fed directly with bodies from fixtures.rtp_body."""
+
+    def test_counts_and_chosen_line(self):
+        ff = fixtures.real_ffmpeg()
+        d = probe.AudioDiag(ff)
+        with tempfile.TemporaryDirectory() as tmp:
+            tone = fixtures.aac_tone(ff, tmp, seconds=12)               # list of raw AUs, 16 kHz mono
+        d.packet(0.00, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        d.video(0.05, rtp_ts=90000, idr=True)                          # first IDR after the first 0x43
+        for k, au in enumerate(tone):
+            t = 0.06 + k * 0.064
+            d.packet(t, rtp_body(104, k, 16000 + k * 1024, rfc3640(au)), reasm_desc={})
+            d.video(t, rtp_ts=90000 + int(k * 0.064 * 90000), idr=False)
+        r = d.result()
+        self.assertEqual(r["pkts"], len(tone))
+        self.assertEqual(r["desc43"], {"len": 10, "rate": 16000, "ch": 1, "n": 1})
+        self.assertEqual(r["bad"], {"shape": 0, "size": 0})
+        self.assertEqual(r["steps"]["other"], 0)
+        self.assertEqual(r["desc43_before_idr"], 1)
+        self.assertEqual(r["decode"]["errors"], 0)
+        self.assertAlmostEqual(r["decode"]["s"], len(tone) * 0.064, delta=0.07)
+        self.assertEqual(r["chosen"]["rate"], 16000)
+        self.assertIn(r["chosen"]["clock"], ("shared", "arrival"))
+
+    def test_no_payload_reaches_disk(self):                          # D11: no audio byte in any file
+        canary = b"QZPAYLOADCANARY" * 4
+        cwd, old = os.getcwd(), tempfile.tempdir
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            tempfile.tempdir = tmp
+            try:
+                d = probe.AudioDiag(fixtures.real_ffmpeg())
+                d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+                d.video(0.01, rtp_ts=0, idr=True)
+                for k in range(20):
+                    d.packet(0.02 + k * 0.064, rtp_body(104, k + 2, k * 1024, rfc3640(canary)), reasm_desc={})
+                d.result()
+            finally:
+                os.chdir(cwd)
+                tempfile.tempdir = old
+            hits = [f for f in Path(tmp).rglob("*") if f.is_file() and canary[:15] in f.read_bytes()]
+        self.assertEqual(hits, [])
+
+    def test_bad_shape_counted(self):
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        for k in range(3):                                           # the old fake's G.711-like body
+            d.packet(k * 0.02, rtp_body(104, k, k * 160, b"\xd5" * 160), reasm_desc={})
+        r = d.result()
+        self.assertEqual((r["bad"]["shape"], r["decode"]["frames"]), (3, 0))
+
+    def test_shared_clock_when_audio_and_video_share_an_epoch(self):  # A3 m3 (Step 5's mutant), m14 (idr)
+        # Both streams on one epoch: audio frame j at 0.064 j s (RTP 1024 j), video every 40 ms for 10 s, then every
+        # 200 ms (a night-mode frame-rate drop), an IDR every 2 s. With the arrival term skew720 is 0 throughout; without
+        # it the medians are 11520 and 69120 (worked on 2026-12-09), so the m3 mutant chooses "arrival".
+        ff = fixtures.real_ffmpeg()
+        d = probe.AudioDiag(ff)
+        with tempfile.TemporaryDirectory() as tmp:
+            tone = fixtures.aac_tone(ff, tmp, seconds=20)
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        ev, t = [], 0.0
+        while t < 20.0 - 1e-9:
+            ev.append((round(t, 6), 0, round(t * 90000)))
+            t += 0.040 if t < 10.0 - 1e-9 else 0.200
+        ev += [(round(j * 0.064, 6), 1, j) for j in range(min(len(tone), 312))]
+        for t, kind, x in sorted(ev):
+            if kind == 0:
+                d.video(t, rtp_ts=x, idr=x % 180000 == 0)
+            else:
+                d.packet(t, rtp_body(104, x + 2, x * 1024, rfc3640(tone[x])), reasm_desc={})
+        r = d.result()
+        self.assertEqual(r["skew720"]["first_med"], 0)
+        self.assertEqual(r["skew720"]["last_med"], 0)
+        self.assertEqual(r["chosen"]["clock"], "shared")
+        self.assertEqual((r["idr"]["n"], r["idr"]["med_s"], r["idr"]["max_s"]), (9, 2.0, 2.0))
 
 
 class ProbeCheckout(ProbeCase):

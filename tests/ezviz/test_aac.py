@@ -83,6 +83,13 @@ class Route(unittest.TestCase):
             self.assertIsNone(r.push(rtp_body(96, k, k * 3600, b"\x40\x01" + bytes(50)), {96: 0x24}))
         self.assertEqual(r.drops, {})
 
+    def test_ext_4000_counts_the_audio_extension_profile(self):   # Task 2 review: ext_4000 and _Rtp.profile
+        r = aac.AacRoute()
+        r.push(rtp_body(104, 1, 0, rfc3640(b"\x01"), ext=tlvs(desc43(16000, 1)), profile=0x4000), {})
+        r.push(rtp_body(104, 2, 1024, rfc3640(b"\x01"), ext=tlvs(desc43(16000, 1))), {})            # 0xBEDE
+        r.push(rtp_body(104, 3, 2048, rfc3640(b"\x01")), {})                                        # no extension
+        self.assertEqual(r.ext_4000, 1)
+
     def test_descriptor_routes(self):
         self.assertEqual(aac.aac_pts({}), frozenset({104}))
         self.assertEqual(aac.aac_pts({15: 0x24}), frozenset({104}))

@@ -119,13 +119,13 @@ SENTINEL = b"\x55\x66\x77\x88"
 
 
 def rtp_body(pt: int, seq: int, ts: int, payload: bytes, marker: bool = False, header13: bool = False,
-             ext: bytes = b"") -> bytes:
+             ext: bytes = b"", profile: int = 0xBEDE) -> bytes:
     """4-byte LE length + one IDMX frame: RTP v2 header (SSRC = sentinel) + payload.
 
     header13 puts the 0x0D lead byte in front of the RTP header (the X80 shape). ext (a multiple of 4 bytes, see
-    tlvs()) adds the 0xBEDE extension header and sets the X bit.
+    tlvs()) adds the extension header (profile 0xBEDE unless `profile` says otherwise) and sets the X bit.
     """
-    xhdr = b"\xbe\xde" + (len(ext) // 4).to_bytes(2, "big") + ext if ext else b""
+    xhdr = profile.to_bytes(2, "big") + (len(ext) // 4).to_bytes(2, "big") + ext if ext else b""
     rtp = bytes([0x90 if ext else 0x80, (0x80 if marker else 0) | pt]) + (seq & 0xFFFF).to_bytes(2, "big") \
         + (ts & 0xFFFFFFFF).to_bytes(4, "big") + SENTINEL + xhdr + payload
     frame = (b"\x0d" + rtp) if header13 else rtp
@@ -151,6 +151,20 @@ def tlvs(*items: bytes) -> bytes:
 def rfc3640(au: bytes) -> bytes:
     """One RFC 3640 AU: 16-bit AU-headers-length (16 bits), the AU header (size << 3), the AU."""
     return b"\x00\x10" + (len(au) << 3).to_bytes(2, "big") + au
+
+
+def aac_tone(ffmpeg: str, tmp, seconds: int = 12) -> list:
+    """A 440 Hz sine, 16 kHz mono AAC-LC at 32 kbit/s through `ffmpeg`, as a list of raw access units (the ADTS
+    frames of <tmp>/tone.aac with their 7-byte headers stripped). Synthetic; written under `tmp` only."""
+    out = Path(tmp) / "tone.aac"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"sine=f=440:r=16000:d={seconds}", "-c:a", "aac",
+                    "-b:a", "32k", "-ac", "1", "-f", "adts", str(out)], check=True, timeout=120)
+    data, frames, o = out.read_bytes(), [], 0
+    while o + 7 <= len(data):
+        n = ((data[o + 3] & 0x03) << 11) | (data[o + 4] << 3) | (data[o + 5] >> 5)
+        frames.append(data[o + 7:o + n])
+        o += n
+    return frames
 
 
 def hevc_nal(nal_type: int, size: int, first_slice: bool = True, fill: int = 0x5A) -> bytes:

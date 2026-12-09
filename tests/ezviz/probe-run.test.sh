@@ -16,7 +16,7 @@ mkdir -p "$TREE/spike/ezviz"; cp -r spike/ezviz/ezviz_source "$TREE/spike/ezviz/
 cat > "$TREE/tests/ezviz/probe.py" <<'PYEOF'
 import os, stat, sys, time
 A = sys.argv[1:]
-while A[:1] in (["--diag"], ["--helper"]):                             # the real probe's optional leading flags
+while A[:1] in (["--diag"], ["--audio"], ["--helper"]):                             # the real probe's optional leading flags
     A = A[1:]
 out, n = os.environ["STUB_OUT"], A[2]
 with open(out + "/log", "a") as f:
@@ -110,6 +110,14 @@ signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.a
   check "$name: camera dir gone" 0 "$([ -e "$(cat "$T/$k/out/camdir.cam1")" ] && echo 1 || echo 0)"
   check "$name: nothing left in the temp dir" 0 "$(find "$T/$k/tmp" -mindepth 1 | wc -l)"
 done
+
+# W-25 A3 m10: PROBE_AUDIO=1 puts --audio first in the probe's argv and names the decoding ffmpeg before the login
+run a1 PROBE_AUDIO=1 -- cam1 3 extend
+check "audio: --audio first in argv" "--audio" "$(sed -n 1p "$T/a1/out/argv.cam1")"
+check "audio: names the decoding ffmpeg" 1 "$(grep -c '^probe-run: audio decode with PROBE_FFMPEG: ' "$T/a1.out")"
+check "audio: the probe's line is passed on" 1 "$(grep -c '^probe cam1: end=stop' "$T/a1.out")"
+run a2 PROBE_AUDIO=1 -- both 3 extend
+check "audio: both is refused (one camera per run, m1)" 2 "$(rc a2)"; check "audio: refused before any probe" 0 "$(find "$T/a2/out" -name 'argv.*' | wc -l)"
 
 # --- S4 (fix wave 1): the real probe never uses the shared default venv another checkout's test may retarget ---
 ( unset W23_VENV; run v1 PROBE_PYTHON= HOME="$T/v1/home" -- cam1 0.5 extend )
