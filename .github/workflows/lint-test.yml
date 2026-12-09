@@ -16,6 +16,8 @@ on:
       - '.github/workflows/lint-test.yml'
       # W-23: .github/scripts/artifact-step.test.sh pins the opt-in artifact step in this file.
       - '.github/workflows/pr-build-snap.yml'
+      # W-29: .github/scripts/w29-workflows.test.sh pins the sweep workflow.
+      - '.github/workflows/lp-sweep.yml'
   workflow_dispatch:
 
 permissions:
