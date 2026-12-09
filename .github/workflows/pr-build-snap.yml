@@ -92,6 +92,13 @@ jobs:
         id: build
         run: .github/scripts/remote-build.sh "${{ steps.meta.outputs.archs }}"
 
+      # W-31 D2: no later step needs the Launchpad credential (the upload uses the Store's), so the
+      # file lives only for the build. always(), not !cancelled(): the removal must also run when the
+      # run is cancelled, and rm/test cannot hang. `test ! -e` makes the step green only if it is gone.
+      - name: Remove Launchpad credentials
+        if: ${{ always() }}
+        run: f=~/.local/share/snapcraft/launchpad-credentials; rm -f "$f"; test ! -e "$f"
+
       # remote-build writes its detailed error (e.g. the BadRequest reason) only to a
       # log file on the runner, which is otherwise lost. Surface it when no snap built.
       - name: Dump snapcraft log on build failure

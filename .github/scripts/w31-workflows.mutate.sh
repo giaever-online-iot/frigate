@@ -34,6 +34,8 @@ mutate "M2 M1 without spaces"                                  $P S1a  's/'"$PF"
 mutate "M3 M1 in index form"                                   $P S1a  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ secrets[\x27LAUNCHPAD_CREDENTIALS\x27] }}"/'
 mutate "M4 a secret in release-on-merge's run"                 $R S1a  's/V="\$\{\{ steps\.meta\.outputs\.version \}\}"/V="\${{ steps.meta.outputs.version }}\${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}"/'
 mutate "M5 a secret in github-script's script"                 $P S1a  's/(const marker = )/const t = \x27\${{ secrets.GITHUB_TOKEN }}\x27; $1/'
+mutate "M6 no umask 077 in the credentials step"               $P P1   's/\n *umask 077\n/\n/'
+mutate "M7 the removal step without if: always()"              $P "P2 it runs if" 's/(- name: Remove Launchpad credentials\n) *if: \$\{\{ always\(\) \}\}\n/$1/'
 if [[ "M10 " == "${ONLY:-}"* ]]; then
   ran=$((ran + 1))
   rm -rf "$M/empty"; mkdir "$M/empty"; rc=0; run_test "$M/empty" || rc=$?
@@ -43,6 +45,8 @@ mutate "M11 the env back door: \${{ env.LAUNCHPAD_CREDENTIALS }}" $P S1b 's/'"$P
 mutate "M12 an alias of the secret as a run"                   $P S1a  's/(LAUNCHPAD_CREDENTIALS: )(\$\{\{ secrets\.LAUNCHPAD_CREDENTIALS \}\})/$1&lp $2/; s/(\n      - name: Resolve version \/ archs\n)/\n      - run: *lp$1/'
 mutate "M13 a secret in a docker step's with.args"             $P S1a  's/(\n      - name: Resolve version \/ archs\n)/\n      - uses: docker:\/\/alpine\n        with:\n          args: \${{ secrets.LAUNCHPAD_CREDENTIALS }}$1/'
 mutate "M14 M1 split across two lines"                         $P S1a  's/( *)'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/$1'"$PF"'"\${{\n$1secrets.LAUNCHPAD_CREDENTIALS }}"/'
+mutate "M15 the removal step deleted"                          $P "P2 exactly one" 's/\n *- name: Remove Launchpad credentials\n *if: [^\n]*\n *run: [^\n]*\n/\n/'
+mutate "M16 the removal step before the build step"            $P "P2 it comes after" 's/(\n *- name: Remove Launchpad credentials\n *if: [^\n]*\n *run: [^\n]*\n)//; s/(\n      - name: Remote-build all archs)/\n      - name: Remove Launchpad credentials\n        if: \${{ always() }}\n        run: f=~\/.local\/share\/snapcraft\/launchpad-credentials; rm -f "\$f"; test ! -e "\$f"\n$1/'
 mutate "M17 a chained env: B from env.LAUNCHPAD_CREDENTIALS"   $P S1b  's/(LAUNCHPAD_CREDENTIALS: \$\{\{ secrets\.LAUNCHPAD_CREDENTIALS \}\}\n)/$1          B: \${{ env.LAUNCHPAD_CREDENTIALS }}\n/; s/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ env.B }}"/'
 mutate "M18 the whole env context: \${{ toJSON(env) }}"          $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ toJSON(env) }}"/'
 mutate "M19 the env object filter: \${{ join(env.*, ',') }}"      $P S1b  's/'"$PF"'"\$LAUNCHPAD_CREDENTIALS"/'"$PF"'"\${{ join(env.*, \x27,\x27) }}"/'

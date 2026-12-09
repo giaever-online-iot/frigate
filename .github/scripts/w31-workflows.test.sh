@@ -91,5 +91,29 @@ check "S2 workflow files present" "yes" "$([ "${#files[@]}" -gt 0 ] && echo yes 
 check "S2 every workflow file parses" "" "${unparsed% }"
 check "S2 allowed secret uses" "6" "$allowed"
 
+PR="$WFDIR/pr-build-snap.yml"
+[ -f "$PR" ] || { echo "FAIL - no workflow file at $PR"; exit 1; }
+yf() { yq "$1" - <"$2"; }
+# shellcheck disable=SC2088  # the path as the workflow text spells it, compared, never expanded
+CREDS='~/.local/share/snapcraft/launchpad-credentials'
+cfg='.jobs."build-and-release".steps[] | select(.name == "Configure Launchpad credentials")'
+cfg_run="$(yf "$cfg | .run" "$PR")"
+lineno() { printf '%s\n' "$cfg_run" | grep -nxF -- "$1" | head -n1 | cut -d: -f1; }
+umask_ln="$(lineno 'umask 077')"
+printf_ln="$(lineno "printf '%s\\n' \"\$LAUNCHPAD_CREDENTIALS\" > $CREDS")"
+check "P1 the credentials step takes the secret through env" '${{ secrets.LAUNCHPAD_CREDENTIALS }}' "$(yf "$cfg | .env.LAUNCHPAD_CREDENTIALS" "$PR")"
+check "P1 umask 077 comes before the printf from \$LAUNCHPAD_CREDENTIALS" "yes" \
+  "$([ -n "$umask_ln" ] && [ -n "$printf_ln" ] && [ "$umask_ln" -lt "$printf_ln" ] && echo yes || echo no)"
+RM="f=$CREDS; rm -f \"\$f\"; test ! -e \"\$f\""
+steps='.jobs."build-and-release".steps'
+rm_idx="$(F="$RM" yq "$steps | to_entries | map(select((.value.run // \"\") == strenv(F))) | map(.key) | join(\",\")" - <"$PR")"
+build_idx="$(yf "$steps | to_entries | map(select(.value.id == \"build\")) | map(.key) | join(\",\")" "$PR")"
+check "P2 exactly one step removes the file and checks it is gone" "1" \
+  "$(yf "[${steps}[] | select((.run // \"\") | (test(\"launchpad-credentials\") and test(\"rm -f\")))] | length" "$PR")"
+check "P2 that step's run is exactly the removal" "yes" "$([[ "$rm_idx" =~ ^[0-9]+$ ]] && echo yes || echo no)"
+check "P2 it runs if: \${{ always() }}" '${{ always() }}' "$([[ "$rm_idx" =~ ^[0-9]+$ ]] && yf "${steps}[$rm_idx].if" "$PR")"
+check "P2 it comes after the step with id: build" "yes" \
+  "$([[ "$rm_idx" =~ ^[0-9]+$ ]] && [[ "$build_idx" =~ ^[0-9]+$ ]] && [ "$rm_idx" -gt "$build_idx" ] && echo yes || echo no)"
+
 [ "$fail" -eq 0 ] && echo "All w31-workflows tests passed." || echo "Some w31-workflows tests FAILED."
 exit "$fail"
