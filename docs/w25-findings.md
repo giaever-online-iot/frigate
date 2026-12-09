@@ -143,6 +143,22 @@ What this shows:
   it), what wall-clock stamping does to lip-sync inside recorded segments (plan Task 11 measures S2 at the
   Frigate-shaped consumer too), and the hub's CPU with this preset.
 
+**Build worktree runs (plan Task 1 Step 6, 2026-12-09, feat/w25-camera-audio, under the suite lock, snap ffmpeg n8.1.1
+and go2rtc 1.9.14 from the local amd64 file).** The harness and its test moved to `tests/ezviz/` (19 tests OK; all ten
+mutants of Step 3 caught). The wrapper `tests/ezviz/restart-gate.test.sh` three times, then one control run of today's
+input preset (recorded, not asserted):
+
+```
+restart-gate: PASS source=synth sessions=av,s,av,av input=generic record=full continuous=0 restarts=4   (P2 max gap 11.0 s, P3 4.94-5.09 fps)
+restart-gate: PASS source=synth sessions=av,s,av,av input=generic record=full continuous=0 restarts=4   (P2 max gap 11.0 s, P3 4.87-5.09 fps)
+restart-gate: PASS source=synth sessions=av,s,av,av input=generic record=full continuous=0 restarts=4   (P2 max gap 11.0 s, P3 4.95-5.15 fps)
+restart-gate: FAIL source=synth sessions=v,v,v,v input=restream record=full continuous=0 restarts=3     (control: P1 pts/dts pair unsupported, P2 75 s, P3 flood, P3b 22.5 s stall)
+```
+
+The wrapper's mutant (the generic preset without `-use_wallclock_as_timestamps 1`) gave `FAIL` (P1 `pts/dts pair
+unsupported`, P2 55 s, P3 a flood of 3510 fps), rc 1. **The gate holds in the build worktree: 3 of 3 PASS with
+`preset-rtsp-generic`; today's restream input, video only, fails again (now 4 of 4).**
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
