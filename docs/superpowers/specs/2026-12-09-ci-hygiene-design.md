@@ -1,7 +1,7 @@
 # W-31 Design Spec — CI hygiene: the Launchpad secret off the run script, and shellcheck for the hub fixtures
 
 **Date:** 2026-12-09
-**Status:** rev 1, for review.
+**Status:** rev 2, for review. Rev 1 (`b847360`) plus the controller's Q1 ruling: notes on F-a and F-b in §6, each marked *(rev 2)*. No D-item changed.
 **Class:** bounded. Only `.github/**` changes, plus a fixture under `tests/hub/fixtures/` if shellcheck 0.11 flags one. No `snap/**` change, so the snap built from this branch is the same as main's.
 **Branch:** `spec/w31-ci-hygiene`, off `origin/main` at `c4abe30` (W-29 merged).
 **The maintainer's word:** W-29 Q4, 2026-12-09: «Yes, one item for both». The two parts are W-29 F1 (the secret) and W-15 F1 (the glob).
@@ -110,8 +110,10 @@ The brief named "build-and-release" and "cleanup". No workflow file has those na
 
 ## 6. Follow-ups (not in this wish)
 
-- **F-a:** widen CI shellcheck to `tests/hub/lockdown/*.sh`, `tests/arm64-vm/**/*.sh`, `tests/lib/*.sh` and the shell stubs, the latter selected by shebang. Fix `tests/lib/harness-arch.sh:4` SC2034 (D10).
-- **F-b:** `pr-build-snap.yml`'s "Dump snapcraft log" step folds up to 50 KB of snapcraft's log into a **public PR comment** through `github-script`. Log masking applies to the Actions log, not to text that a step posts as a comment. If a snapcraft log ever held credential material, it would be published. Not observed, and not verified either way. Worth a look: grep a real failed-build log for the credential's key names, without printing values.
+*(rev 2)* The controller ruled on Q1: F-a and F-b stay out of this wish and become follow-ups on the item. Chim takes follow-ups only from the build stage on, so they are recorded then, with the facts below.
+
+- **F-a:** widen CI shellcheck to `tests/hub/lockdown/*.sh`, `tests/arm64-vm/**/*.sh`, `tests/lib/*.sh` and the shell stubs, the latter selected by shebang. Fix `tests/lib/harness-arch.sh:4` SC2034 (D10). *(rev 2) Note: the survey numbers are in D10; shellcheck 0.11 has not been run on any of these files.*
+- **F-b:** `pr-build-snap.yml`'s "Dump snapcraft log" step folds up to 50 KB of snapcraft's log into a **public PR comment** through `github-script`. Log masking applies to the Actions log, not to text that a step posts as a comment. If a snapcraft log ever held credential material, it would be published. Not observed, and not verified either way. Worth a look: grep a real failed-build log for the credential's key names, without printing values. *(rev 2) Note: checked 2026-12-09 on the two posted comments that hold a log (PRs 7 and 8). Neither holds a token, an OAuth key or an Authorization header. "credential" appears only on the line naming the credentials file's path. But each names the Launchpad account 4 times (in `~<owner>/+git/snapcraft-frigate-<id>` paths) and shows runner paths. GitHub documents redaction for workflow logs and job outputs only. The comment body is read from a file and posted through the API, so treat it as unmasked.*
 - **F-c:** several `run:` lines expand non-secret step outputs and event fields inline (`${{ steps.meta.outputs.archs }}`, `${{ github.event.pull_request.number }}`, and `release-on-merge.yml`'s `V=`/`PR=`). Their values come from this repo's own `snapcraft.yaml` or are numbers, so this is not an injection path today. The same env-variable pattern would remove the class entirely.
 
 ## 7. NOT PROVEN (and what would prove it)
