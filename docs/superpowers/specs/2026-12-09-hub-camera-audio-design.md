@@ -467,8 +467,8 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
 
   **His answer (Q3.a1): sound in recordings on both cameras, only around movement or a detection.** Within Frigate
   that means "all of a camera's kept segments have sound" together with a retention rule that keeps only
-  movement/detection segments (§2.5). The remaining choice, what to keep, is Q4 (§11). Until he answers Q4, the spec's
-  default is Q4 option 1.
+  movement/detection segments (§2.5). The remaining choice, what to keep, is Q4 (§11), raised with him as the item's
+  Q5. **Pending his answer to Q5; the spec's default is Q4 option 1.**
 - **D11. The capture that proves D2-D4 (gate GB) keeps no sound.** It records header fields and counters only, and
   decodes the frames to `null` to count errors. No payload byte is written anywhere.
   *Why:* the audio carries whatever is said near the camera, and a test must not store it (C2, privacy).
@@ -584,7 +584,8 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 Live sound: both cameras, no condition. Recorded sound: both cameras, around movement or a detection. That leads to
 Q4.
 
-**Q4 (to the controller, for him): what should recordings keep, now that sound goes into them?** Frigate writes each
+**Q4 (raised with him as the item's Q5; PENDING; the spec's default is option 1): what should recordings keep, now
+that sound goes into them?** Frigate writes each
 camera's recording as one stream of 10-second segments and keeps or drops whole segments. It copies every kept
 segment with all its tracks, and allows one recording input per camera (§2.5, from source). So **sound cannot be kept
 only around movement while 24/7 video stays as it is today** (the hub keeps continuous video for 1 day), not without
