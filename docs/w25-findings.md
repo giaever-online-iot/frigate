@@ -90,6 +90,59 @@ run for 6 s (`timeout 6`), with an ffprobe through go2rtc 2.5 s in:
 `-max_interleave_delta` is an integer in microseconds. Revision 2 of the spec wrote `0.5s`, which ffmpeg refuses:
 a switch-on helper with that argv would publish nothing. R4 ran `500000`, which is the right spelling.
 
+## R6. Gate S3(d) on the laptop: the restart gate, synthetic source (plan Task 1, spec D14)
+
+Tool: `docs/w25-gate/restart_gate.py` (plan Task 1 moves it to `tests/ezviz/`). The snap's go2rtc 1.9.14 and ffmpeg
+n8.1.1, loopback only, under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`. go2rtc runs an `exec:` source that
+plays one 20-second session per start with the spec's switch-on argv (§5.4); go2rtc restarts it for its consumer, as
+it restarts ezviz-source. The consumer is Frigate 0.18.2's one detect+record command (`_get_ffmpeg_cmd` order: the
+input preset, `-i rtsp://127.0.0.1:<port>/cam1`, the `preset-record-generic-audio-copy` segment output, then
+`-r 5 -vf fps=5,scale=320:180 -f rawvideo pipe:`). Each session replays the same file, so the source's timestamps
+start at the same value in every session, as the reviewer's harness did. Sessions: `av` HEVC + AAC tone, `s` HEVC + AAC
+silence (`audio=silent`), `v` HEVC only (today). Checks: P1 no muxer error; P2 a segment at least every 12 s and
+within 12 s of the end; P3 detect at 0.9-1.5 x 5 fps over each stretch between restarts (4 s cut off at each end);
+P4 the last complete segment has audio.
+
+The first round (5 runs) had a harness bug: the source stopped after its last session, so its P2/P3 were not valid. It
+is left out below, except for its P1 lines (muxer errors are real wherever they occur). Every run below has 2 to 4
+restarts.
+
+| Frigate input preset | Sessions | Mitigation | Runs | PASS | What failed |
+|---|---|---|---|---|---|
+| `preset-rtsp-restream` (today) | v,v,v,v | none (today, video only) | 3 | 0 | 3/3 `pts/dts pair unsupported`, record dead for 75 s; detect stalled for 32-52 s, or flooded (6497 fps: ffmpeg duplicating frames over a timestamp jump) |
+| `preset-rtsp-restream` | av,s,av,av / av,av,av,av | none | 2 | 0 | muxer error and record dead (1); detect stalled 35 s (1) |
+| `preset-rtsp-restream` + `-fflags +genpts` | av,s,av,av | 2a | 1 (round 1) | 0 | P1: `pts/dts pair unsupported` |
+| `preset-rtsp-restream` | av,s,av,av | 1: source PTS continue across sessions (`-itsoffset`) | 2 | 0 | muxer error, record dead (1); 17 s segment gap, detect stalled (1) |
+| `preset-rtsp-restream`, record via `?video` | av,s,av,av | 3 | 1 | 0 | muxer error, record dead, detect stalled 32 s |
+| **`preset-rtsp-generic`** (`-use_wallclock_as_timestamps 1`, `+genpts+discardcorrupt`, `-avoid_negative_ts make_zero`) | **av,s,av,av** | **2b** | **4** | **4** | none: max segment gap 11.0 s, detect 4.94-5.09 fps in every stretch, audio in the segments |
+| `preset-rtsp-generic` | v,v,v,v | 2b, video only | 1 | 0 | only P2: one segment gap of 13.0 s (> 12); no muxer error, detect 4.96-5.00 fps |
+
+After the table, P3 gained its upper bound (1.5 x fps; before it, a duplicate flood such as 6497 fps counted as a
+pass, though each such run had already failed on P1 or P2). Rerun with that harness, which is the one committed:
+`preset-rtsp-generic`, av,s,av,av: PASS (4 restarts); `preset-rtsp-generic`, av,s,av,av,av,av: PASS (6 restarts, max
+segment gap 11.0 s, detect 4.87-5.09 fps); `preset-rtsp-restream`, av,s,av,av: FAIL (P1 `pts/dts pair unsupported`,
+P2 75 s, P3 a flood of 1892-2246 fps). Through the wrapper `restart-gate.test.sh`: PASS; and with only
+`-use_wallclock_as_timestamps 1` taken out of the generic preset (the wrapper's mutant): FAIL (P1 `pts/dts pair
+unsupported`, P2 75 s, P3 a flood of 4439 fps). So the wall-clock option is what fixes it, not `+genpts`,
+`+discardcorrupt` or `-avoid_negative_ts make_zero`. **`preset-rtsp-generic` with audio: 7 of 7 runs pass.**
+
+Verdict lines are in the scratch logs `gate-matrix-2.log`, `-3.log`, `-4.log` and `gate-wrapper.log` (not in the repository).
+
+What this shows:
+- **Mitigation 2b (`preset-rtsp-generic` as the camera's input preset) passes S3(d) on the synthetic source: 7 of 7
+  runs.** Mitigations 1, 2a and 3 fail. The plan uses 2b (D14 lets the plan pick it). The real helper must pass the
+  same gate again (plan Task 11).
+- **Today's video-only setup fails the same gate: 3 of 3 runs.** So R7 is not caused by the audio. A restart of the
+  source breaks Frigate's record output (and can stall or flood detect) with `preset-rtsp-restream` with or without
+  sound. Sound makes no difference that 5 runs can show.
+- *Hypothesis, not isolated:* each session's ffmpeg starts a new RTSP push with new RTP timestamp bases, so a consumer
+  that keeps the RTP timestamps (`preset-rtsp-restream`) sees them jump at each restart, back (the muxer error) or
+  forward (the duplicate flood, or a stall). Mitigation 1 changes only the source's PTS and does not help, which fits.
+  Wall-clock stamping removes the jumps.
+- Not shown: whether the real helper on the hub shows the same failure today (the W-23 soak logs were not read for
+  it), what wall-clock stamping does to lip-sync inside recorded segments (plan Task 11 measures S2 at the
+  Frigate-shaped consumer too), and the hub's CPU with this preset.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
