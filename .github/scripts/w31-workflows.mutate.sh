@@ -36,6 +36,9 @@ mutate "M4 a secret in release-on-merge's run"                 $R S1a  's/V="\$\
 mutate "M5 a secret in github-script's script"                 $P S1a  's/(const marker = )/const t = \x27\${{ secrets.GITHUB_TOKEN }}\x27; $1/'
 mutate "M6 no umask 077 in the credentials step"               $P P1   's/\n *umask 077\n/\n/'
 mutate "M7 the removal step without if: always()"              $P "P2 it runs if" 's/(- name: Remove Launchpad credentials\n) *if: \$\{\{ always\(\) \}\}\n/$1/'
+L=lint-test.yml
+mutate "M8 the fixtures dropped from the shellcheck targets"   $L L1   's/ tests\/hub\/fixtures\/\*\.sh//'
+mutate "M9 .github/workflows/** dropped from lint-test's paths" $L L2  's/\n *- \x27\.github\/workflows\/\*\*\x27//'
 if [[ "M10 " == "${ONLY:-}"* ]]; then
   ran=$((ran + 1))
   rm -rf "$M/empty"; mkdir "$M/empty"; rc=0; run_test "$M/empty" || rc=$?

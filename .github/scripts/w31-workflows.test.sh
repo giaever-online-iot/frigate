@@ -115,5 +115,11 @@ check "P2 it runs if: \${{ always() }}" '${{ always() }}' "$([[ "$rm_idx" =~ ^[0
 check "P2 it comes after the step with id: build" "yes" \
   "$([[ "$rm_idx" =~ ^[0-9]+$ ]] && [[ "$build_idx" =~ ^[0-9]+$ ]] && [ "$rm_idx" -gt "$build_idx" ] && echo yes || echo no)"
 
+LINT="$WFDIR/lint-test.yml"
+[ -f "$LINT" ] || { echo "FAIL - no workflow file at $LINT"; exit 1; }
+targets="$(yp '(?m)^ *targets=\(' '.jobs[].steps[] | select((.run // "") | test(strenv(PAT))) | .run' "$LINT" | sed -n 's/^ *targets=(\(.*\)) *$/\1/p')"
+check "L1 the shellcheck targets include tests/hub/fixtures/*.sh" "1" "$(printf '%s\n' "$targets" | tr ' ' '\n' | grep -cxF 'tests/hub/fixtures/*.sh')"
+check "L2 lint-test runs on any workflow change" "1" "$(yf '.on.pull_request.paths[]' "$LINT" | grep -cxF '.github/workflows/**')"
+
 [ "$fail" -eq 0 ] && echo "All w31-workflows tests passed." || echo "Some w31-workflows tests FAILED."
 exit "$fail"
