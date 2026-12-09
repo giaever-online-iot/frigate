@@ -316,7 +316,8 @@ or off (the W-15 C6 lesson).
   turned on.** `preset-record-generic` for no sound, `preset-record-generic-audio-copy` for sound. *Why:* Frigate
   records sound by default (§2.5), so the order matters: config first, switch second. `audio-copy` keeps the camera's
   AAC as it is: no encoder per camera, smaller files than the default re-encode (§2.7). Live sound and recorded sound
-  are then two separate, visible settings: the helper switch for live, Frigate's config for recordings.
+  are then two separate, visible settings: the helper switch for live, Frigate's config for recordings. **Default pending his answer to Q3
+  (§11): option 1, live sound on both cameras, recordings without sound on both.**
 - **D11. The capture that proves D2-D4 (gate GB) keeps no sound.** It records header fields and counters only and
   decodes the frames to `null` to count errors; no payload byte is written anywhere. *Why:* the audio carries whatever
   is said near the camera; a test must not store it (C2, privacy).
@@ -384,7 +385,10 @@ duration within 1 % of the session. **If it fails:** stop; the spec comes back t
 - **R5. HA plays without sound** if HA's go2rtc lacks ffmpeg with Opus. S9 records which path HA took; HLS is the
   fallback HA picks itself.
 
-## 11. Open question for him (asked on the item's Q&A)
+## 11. Open question for him (asked on the item's Q&A as Q3)
+
+**PENDING his answer to Q3. This spec is written with option 1 as the default; if he picks 2 or 3, only the
+config values of D10, §5.8 and S6/S7 change, never the code.**
 
 **Q1. Sound in recordings, per camera.** Recordings with sound capture conversations: his household's, visitors',
 and anyone within the microphone's reach, possibly beyond the property. Live sound is heard only while someone watches
