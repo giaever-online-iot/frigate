@@ -7,7 +7,7 @@ per-camera recording settings decide where sound is kept. There is no new servic
 or Frigate's code, and no change to the login budget, the locks or the ledger.
 
 **Status:** draft for spec re-review, 2026-12-09, **revision 3**. Revision 3 folds in the independent spec review of
-`faaa26d` (`docs/superpowers/reviews/2026-12-09-w25-spec-review.md`, branch `review/w25-spec`, 1d95961): I1-I5 and
+`faaa26d` (the item's A1: `docs/superpowers/reviews/2026-12-09-w25-spec-review.md`, branch `review/w25-spec`, 1d95961): I1-I5 and
 m1-m8, each marked "(rev 3, In/mn)". **A correction of mine (I1):** revision 2 wrote the interleave cap as
 `-max_interleave_delta 0.5s`, a spelling ffmpeg refuses (the helper would have had no video). My own run R4 used
 `500000` (microseconds); the spec now says that everywhere.
