@@ -77,10 +77,11 @@ def _strip_trailer(body: bytes) -> bytes:
 
 
 class _Rtp:
-    __slots__ = ("payload", "pt", "seq", "ts", "marker", "ext", "has_ext")
+    __slots__ = ("payload", "pt", "seq", "ts", "marker", "ext", "has_ext", "profile")
 
-    def __init__(self, payload, pt, seq, ts, marker, ext, has_ext):
+    def __init__(self, payload, pt, seq, ts, marker, ext, has_ext, profile=None):
         self.payload, self.pt, self.seq, self.ts, self.marker, self.ext = payload, pt, seq, ts, marker, ext
+        self.profile = profile          # the extension's 16-bit profile (data[off:off+2]); None without an extension
         self.has_ext = has_ext          # library's extension_profile is not None (X bit), even if length 0
 
 
@@ -92,9 +93,11 @@ def _parse_rtp(data: bytes):
     if len(data) < off:
         return None
     ext = b""
+    profile = None
     if data[0] & 0x10:
         if len(data) < off + 4:
             return None
+        profile = int.from_bytes(data[off:off + 2], "big")
         start = off + 4
         off = start + int.from_bytes(data[off + 2:off + 4], "big") * 4
         if len(data) < off:
@@ -106,7 +109,7 @@ def _parse_rtp(data: bytes):
             return None
         payload = payload[:-payload[-1]]
     return _Rtp(payload, data[1] & 0x7F, int.from_bytes(data[2:4], "big"),
-                int.from_bytes(data[4:8], "big"), bool(data[1] & 0x80), ext, bool(data[0] & 0x10))
+                int.from_bytes(data[4:8], "big"), bool(data[1] & 0x80), ext, bool(data[0] & 0x10), profile)
 
 
 def _header_size(frame: bytes):

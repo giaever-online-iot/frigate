@@ -118,15 +118,39 @@ def run_gate(tree: Tree, hold_s: float = 0.0, *, pyflags=(), **env):
 SENTINEL = b"\x55\x66\x77\x88"
 
 
-def rtp_body(pt: int, seq: int, ts: int, payload: bytes, marker: bool = False, header13: bool = False) -> bytes:
+def rtp_body(pt: int, seq: int, ts: int, payload: bytes, marker: bool = False, header13: bool = False,
+             ext: bytes = b"") -> bytes:
     """4-byte LE length + one IDMX frame: RTP v2 header (SSRC = sentinel) + payload.
 
-    header13 puts the 0x0D lead byte in front of the RTP header (the X80 shape).
+    header13 puts the 0x0D lead byte in front of the RTP header (the X80 shape). ext (a multiple of 4 bytes, see
+    tlvs()) adds the 0xBEDE extension header and sets the X bit.
     """
-    rtp = bytes([0x80, (0x80 if marker else 0) | pt]) + (seq & 0xFFFF).to_bytes(2, "big") \
-        + (ts & 0xFFFFFFFF).to_bytes(4, "big") + SENTINEL + payload
+    xhdr = b"\xbe\xde" + (len(ext) // 4).to_bytes(2, "big") + ext if ext else b""
+    rtp = bytes([0x90 if ext else 0x80, (0x80 if marker else 0) | pt]) + (seq & 0xFFFF).to_bytes(2, "big") \
+        + (ts & 0xFFFFFFFF).to_bytes(4, "big") + SENTINEL + xhdr + payload
     frame = (b"\x0d" + rtp) if header13 else rtp
     return len(frame).to_bytes(4, "little") + frame
+
+
+def desc43(rate: int, channels: int, length: int = 10) -> bytes:
+    """One 0x43 audio descriptor TLV (the library reads data[offset+4..7], rtp.py:604-608)."""
+    value = bytearray(max(length, 6))
+    value[2] = channels - 1
+    value[3] = (rate >> 14) & 0xFF
+    value[4] = (rate >> 6) & 0xFF
+    value[5] = (rate & 0x3F) << 2
+    return bytes([0x43, length]) + bytes(value[:length]) if length >= 6 else bytes([0x43, length]) + bytes(length)
+
+
+def tlvs(*items: bytes) -> bytes:
+    """TLVs joined and zero-padded to a multiple of 4 bytes: an extension body."""
+    body = b"".join(items)
+    return body + bytes(-len(body) % 4)
+
+
+def rfc3640(au: bytes) -> bytes:
+    """One RFC 3640 AU: 16-bit AU-headers-length (16 bits), the AU header (size << 3), the AU."""
+    return b"\x00\x10" + (len(au) << 3).to_bytes(2, "big") + au
 
 
 def hevc_nal(nal_type: int, size: int, first_slice: bool = True, fill: int = 0x5A) -> bytes:
