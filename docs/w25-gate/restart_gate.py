@@ -13,14 +13,20 @@ Sources (--source):
   exec    --exec CMD is the exec line's command, with `{output}` where go2rtc puts its URL (appended when absent)
           (plan Task 11: the built helper against the fake camera).
 
-Pass (spec S3(d)), over a run of --sessions sessions:
+Pass (spec S3(d)), over a run of --sessions sessions (plan fix log A3: I1, m12, m14):
+  P0 at least MIN_RESTARTS (3) restarts of the source, and the sessions played include on -> silent -> on in that
+     order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log), when audio is on;
   P1 the consumer's stderr has no muxer error (`Error muxing`, `pts/dts pair unsupported`, `non monotonically`);
-  P2 a new segment at least every GAP_MAX_S (12 s) after the first, and one within GAP_MAX_S of the end;
+  P2 a new segment at least every SEGMENT_S + --keyint-s seconds (10 + 2 = 12 s for the synthetic source, keyint 50
+     at 25 fps: a segment can only start at a keyframe), and one within that bound of the end;
   P3 the detect pipe, over each stretch between restarts (RESTART_GUARD_S cut off at both ends), runs at 0.9 to
      1.5 x its fps (above 1.5 x is ffmpeg duplicating frames over a timestamp jump: a flood, not detection);
+     RESTART_GUARD_S (4 s) on each side of a restart is not judged by P3: 8 s of each 20-s synthetic session;
+  P3b inside the guard too: no detect stall over STALL_MAX_S (5 s) anywhere after the first 6 s;
   P4 with --record full and audio in the sessions: the last complete segment has an audio stream.
 Prints one `restart-gate:` line per check and a final `restart-gate: PASS|FAIL ...` line; exit 0 on PASS, 1 on FAIL,
-77 when a tool is missing (SKIP).
+2 on INVALID (the source never started, or the consumer never got a frame: a setup failure, not a measurement), 77
+when a tool is missing (SKIP).
 """
 import argparse
 import os
@@ -35,7 +41,12 @@ import threading
 import time
 from pathlib import Path
 
-GAP_MAX_S = 12.0
+SEGMENT_S = 10.0                   # preset-record-generic(-audio-copy): -segment_time 10
+KEYINT_S = 2.0                     # the synthetic source: libx265 keyint=50 at 25 fps
+MIN_RESTARTS = 3
+STALL_MAX_S = 5.0
+STATE_OF = {"av": "on", "s": "silent", "v": "off"}
+PUBLISHED = re.compile(r"published audio=(on|silent|off)\b")
 RESTART_GUARD_S = 4.0
 DETECT_FPS = 5
 DETECT_MAX = 1.5
@@ -158,13 +169,38 @@ def stalls(w: "Watch") -> list:
     return sorted(out, key=lambda x: -x[1])
 
 
-def judge(w: "Watch", starts: list, end_t: float, stderr: str, last_seg_streams: str, want_audio: bool) -> list:
+def published_states(go2rtc_log: str) -> list:
+    """exec mode: the helper's `published audio=` states, in session order."""
+    return PUBLISHED.findall(go2rtc_log)
+
+
+def has_on_silent_on(played: list) -> bool:
+    want, i = ["on", "silent", "on"], 0
+    for st in played:
+        if i < 3 and st == want[i]:
+            i += 1
+    return i == 3
+
+
+def valid(starts: list, w: "Watch") -> bool:
+    """A run is a measurement only if the source started and the consumer got at least one frame."""
+    return bool(starts) and bool(w.frames) and w.frames[-1][1] > 0
+
+
+def judge(w: "Watch", starts: list, end_t: float, stderr: str, last_seg_streams: str, want_audio: bool,
+          played: list = (), keyint_s: float = KEYINT_S) -> list:
     res = []
+    restarts = max(0, len(starts) - 1)
+    order_ok = has_on_silent_on(list(played)) if want_audio else True
+    res.append(("P0 >= %d restarts%s" % (MIN_RESTARTS, ", on -> silent -> on" if want_audio else ""),
+                restarts >= MIN_RESTARTS and order_ok,
+                "%d restarts, sessions %s" % (restarts, ",".join(played) or "-")))
     errs = [ln for ln in stderr.splitlines() if MUX_ERRORS.search(ln)]
     res.append(("P1 no muxer error", not errs, "%d lines%s" % (len(errs), (": " + errs[0][:120]) if errs else "")))
     seen = sorted(w.segs.values())
+    gap_max = SEGMENT_S + keyint_s
     gaps = [b - a for a, b in zip(seen, seen[1:])] + ([end_t - seen[-1]] if seen else [end_t])
-    res.append(("P2 a segment every <= %g s" % GAP_MAX_S, bool(seen) and max(gaps) <= GAP_MAX_S,
+    res.append(("P2 a segment every <= %g s" % gap_max, bool(seen) and max(gaps) <= gap_max,
                 "%d segments, max gap %.1f s" % (len(seen), max(gaps))))
     # P3 (spec S3(d)): the detect rate over each stretch BETWEEN restarts, the restart's own guard excluded
     bounds = [6.0] + [s for s in starts if s > 6.0] + [end_t]
@@ -184,6 +220,9 @@ def judge(w: "Watch", starts: list, end_t: float, stderr: str, last_seg_streams:
         res.append(("P4 the last complete segment has audio", "audio" in last_seg_streams,
                     "streams: %s" % (last_seg_streams.replace("\n", " ").strip() or "none")))
     st = stalls(w)
+    long_ = [x for x in st if x[0] + x[1] > 6.0 and x[1] > STALL_MAX_S]
+    res.append(("P3b no detect stall over %g s" % STALL_MAX_S, not long_,
+                ", ".join("%.0f s for %.1f s" % x for x in long_) or "none"))
     res.append(("info detect stalls > 1 s", True, ", ".join("%.0f s for %.1f s" % x for x in st[:4]) or "none"))
     res.append(("info restarts at", True, ", ".join("%.1f" % s for s in starts)))
     return res
@@ -200,6 +239,7 @@ def main(argv=None) -> int:
     ap.add_argument("--record", choices=("full", "video"), default="full", help="video: the record input asks ?video")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--continuous", action="store_true", help="synth: PTS continue across sessions (D14 mitigation 1)")
+    ap.add_argument("--keyint-s", type=float, default=KEYINT_S, help="the source's keyframe interval (P2's bound)")
     a = ap.parse_args(argv)
     work = Path(tempfile.mkdtemp(prefix="w25-gate-"))
     procs = []
@@ -239,7 +279,16 @@ def main(argv=None) -> int:
         want_audio = a.record == "full" and (a.source == "exec" or any(k in ("av", "s") for k in kinds))
         (work / "frames.txt").write_text("".join("%.1f %d\n" % x for x in w.frames))
         (work / "segs.txt").write_text("".join("%.1f %s\n" % (t, n) for n, t in sorted(w.segs.items(), key=lambda x: x[1])))
-        res = judge(w, starts, end_t, (work / "consumer.err").read_text(), streams, want_audio)
+        if a.source == "synth":
+            played = [STATE_OF[kinds[min(i, len(kinds) - 1)]] for i in range(len(starts))]
+        else:
+            played = published_states((work / "go2rtc.log").read_text(errors="replace"))
+        if not valid(starts, w):
+            print("restart-gate: INVALID source=%s: the source never started or the consumer got no frame "
+                  "(restarts at %s; frames %d)" % (a.source, tuple(round(x, 1) for x in starts),
+                                                   w.frames[-1][1] if w.frames else 0))
+            return 2
+        res = judge(w, starts, end_t, (work / "consumer.err").read_text(), streams, want_audio, played, a.keyint_s)
         for name, ok, why in res:
             print("restart-gate: %s %s (%s)" % ("ok  " if ok else "FAIL", name, why))
         verdict = all(ok for _, ok, _ in res)

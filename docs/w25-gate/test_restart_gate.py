@@ -23,6 +23,13 @@ def steady(end=95.0, fps=5.0, gaps=()):
 
 SEGS = {"cam1@%02d.mp4" % k: 2.0 + 10 * k for k in range(10)}
 STARTS = [0.0, 19.8, 39.6, 59.4, 79.2]
+PLAYED = ["on", "silent", "on", "on", "on"]                              # --sessions av,s,av,av (+ the last repeated)
+AV = "video\naudio\n"
+
+
+def run(frames=None, segs=SEGS, starts=STARTS, err="", streams=AV, audio=True, played=PLAYED, keyint=2.0):
+    return verdict(rg.judge(W(steady() if frames is None else frames, segs), starts, 95.0, err, streams, audio,
+                            played, keyint))
 
 
 def verdict(res):
@@ -31,39 +38,71 @@ def verdict(res):
 
 class Judge(unittest.TestCase):
     def test_clean_run_passes(self):
-        v = verdict(rg.judge(W(steady(), SEGS), STARTS, 95.0, "", "video\naudio\n", True))
-        self.assertEqual(v, {"P1": True, "P2": True, "P3": True, "P4": True})
+        self.assertEqual(run(), {"P0": True, "P1": True, "P2": True, "P3": True, "P3b": True, "P4": True})
+
+    def test_fewer_than_three_restarts_fails_p0(self):                    # A3 I1
+        self.assertFalse(run(starts=STARTS[:3], played=PLAYED[:3])["P0"])   # 2 restarts
+
+    def test_zero_restarts_fails_p0(self):                                 # A3 I1: one session, no restart
+        self.assertFalse(run(starts=[0.0], played=["on"])["P0"])
+
+    def test_no_silent_session_fails_p0(self):                             # A3 I1: on -> silent -> on is required
+        self.assertFalse(run(played=["on"] * 5)["P0"])
+        self.assertFalse(run(played=["silent", "on", "on", "on", "on"])["P0"])
+
+    def test_order_is_not_asked_without_audio(self):
+        self.assertTrue(run(audio=False, played=["off"] * 5, streams="video\n")["P0"])
+
+    def test_a_run_that_never_started_is_invalid(self):                    # A3 I1: not FAIL, not PASS
+        self.assertFalse(rg.valid([], W(steady(), SEGS)))
+        self.assertFalse(rg.valid(STARTS, W([], {})))
+        self.assertFalse(rg.valid(STARTS, W([(0.5, 0), (1.0, 0)], {})))
+        self.assertTrue(rg.valid(STARTS, W(steady(), SEGS)))
+
+    def test_published_states_in_order(self):                              # exec mode's P0 source
+        log = ("12:00:01 ezviz-source cam1: published audio=on aac/16000/1\n"
+               "12:00:30 ezviz-source cam1: published audio=silent aac/16000/1\n"
+               "12:01:00 ezviz-source cam1: published audio=on aac/16000/1\n")
+        self.assertEqual(rg.published_states(log), ["on", "silent", "on"])
 
     def test_muxer_error_fails_p1(self):
-        err = "[mp4 @ 0x1] pts/dts pair unsupported\n"
-        self.assertFalse(verdict(rg.judge(W(steady(), SEGS), STARTS, 95.0, err, "video\naudio\n", True))["P1"])
+        self.assertFalse(run(err="[mp4 @ 0x1] pts/dts pair unsupported\n")["P1"])
 
     def test_segment_gap_fails_p2(self):
         segs = {k: t for k, t in SEGS.items() if not 30 <= t <= 50}            # 20 s without a segment
-        self.assertFalse(verdict(rg.judge(W(steady(), segs), STARTS, 95.0, "", "video\naudio\n", True))["P2"])
+        self.assertFalse(run(segs=segs)["P2"])
 
     def test_no_segment_near_the_end_fails_p2(self):
-        segs = {k: t for k, t in SEGS.items() if t < 70}
-        self.assertFalse(verdict(rg.judge(W(steady(), segs), STARTS, 95.0, "", "video\naudio\n", True))["P2"])
+        self.assertFalse(run(segs={k: t for k, t in SEGS.items() if t < 70})["P2"])
+
+    def test_p2_bound_follows_the_keyframe_interval(self):                 # A3 m14: 10 s + the keyframe interval
+        segs = dict(SEGS)
+        segs["cam1@09.mp4"] = segs["cam1@08.mp4"] + 13.0                      # one 13-s gap
+        self.assertFalse(run(segs=segs, keyint=2.0)["P2"])
+        self.assertTrue(run(segs=segs, keyint=4.0)["P2"])
 
     def test_detect_stall_between_restarts_fails_p3(self):
-        frames = steady(gaps=[(63.0, 32.0)])                                    # the measured restream failure
-        self.assertFalse(verdict(rg.judge(W(frames, SEGS), STARTS, 95.0, "", "video\naudio\n", True))["P3"])
+        self.assertFalse(run(frames=steady(gaps=[(63.0, 32.0)]))["P3"])        # the measured restream failure
 
     def test_duplicate_flood_fails_p3(self):
-        frames = steady()
-        frames = [(t, n + (4000 if t >= 30 else 0) + (int((t - 30) * 300) if t >= 30 else 0)) for t, n in frames]
-        self.assertFalse(verdict(rg.judge(W(frames, SEGS), STARTS, 95.0, "", "video\naudio\n", True))["P3"])
+        frames = [(t, n + (4000 + int((t - 30) * 300) if t >= 30 else 0)) for t, n in steady()]
+        self.assertFalse(run(frames=frames)["P3"])
 
     def test_restart_dip_inside_the_guard_is_allowed(self):
         frames = steady(gaps=[(s - 1.0, 3.0) for s in STARTS[1:]])              # 3 s dark at each restart
-        self.assertTrue(verdict(rg.judge(W(frames, SEGS), STARTS, 95.0, "", "video\naudio\n", True))["P3"])
+        v = run(frames=frames)
+        self.assertTrue(v["P3"] and v["P3b"])
+
+    def test_long_stall_inside_the_guard_fails_p3b(self):                  # A3 m12
+        v = run(frames=steady(gaps=[(38.0, 6.5)]))                              # 6.5 s dark around the 39.6-s restart
+        self.assertTrue(v["P3"])
+        self.assertFalse(v["P3b"])
 
     def test_no_audio_in_last_segment_fails_p4(self):
-        self.assertFalse(verdict(rg.judge(W(steady(), SEGS), STARTS, 95.0, "", "video\n", True))["P4"])
+        self.assertFalse(run(streams="video\n")["P4"])
 
     def test_p4_only_when_audio_is_expected(self):
-        self.assertNotIn("P4", verdict(rg.judge(W(steady(), SEGS), STARTS, 95.0, "", "video\n", False)))
+        self.assertNotIn("P4", run(audio=False, played=["off"] * 5, streams="video\n"))
 
 
 class Commands(unittest.TestCase):
