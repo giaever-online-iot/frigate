@@ -41,14 +41,19 @@ jobs:
       - name: Install snapcraft
         run: sudo snap install snapcraft --classic
 
+      # W-31 D1: the secret reaches the file through env, never as script text (GitHub substitutes
+      # ${{ }} into the generated script before the shell runs it), and the file is owner-only.
       - name: Configure Launchpad credentials
+        env:
+          LAUNCHPAD_CREDENTIALS: ${{ secrets.LAUNCHPAD_CREDENTIALS }}
         run: |
           set -euo pipefail
+          umask 077
           mkdir -p ~/.local/share/snapcraft
           # Trailing newline matters: the pre-#191 working version used `echo` (which
           # appends one); `printf '%s'` dropped it and Launchpad auth/push then failed.
           # `%s\n` keeps printf's literal-safety AND restores the newline.
-          printf '%s\n' "${{ secrets.LAUNCHPAD_CREDENTIALS }}" > ~/.local/share/snapcraft/launchpad-credentials
+          printf '%s\n' "$LAUNCHPAD_CREDENTIALS" > ~/.local/share/snapcraft/launchpad-credentials
 
       # NOTE (Task 6 / Task 4 dependency): this reads root snap/snapcraft.yaml,
       # which the parallel "productize" task (M7 Task 4) is responsible for
