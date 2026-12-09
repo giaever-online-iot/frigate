@@ -1,0 +1,52 @@
+name: Launchpad sweep (remote-build leftovers)
+
+# W-29 D18. Lists, and with `delete` deletes, the snapcraft remote-build recipes and git
+# repositories named snapcraft-frigate-<32 hex> that the CI's Launchpad account left behind: older
+# than 24 h, every build final, its own project only. The same exact-identity checks as each PR
+# build's per-attempt cleanup (lp-cleanup.py). Manual only, and a dry run unless `delete` is set.
+# The first run with `delete` needs the maintainer's go.
+on:
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: 'Delete the listed objects (default: dry run, list only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lp-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    if: github.ref == 'refs/heads/main'   # D18: by hand, from main only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install snapcraft (its Python has launchpadlib)
+        run: sudo snap install snapcraft --classic
+
+      # The credentials go to a file only the helper reads (never echoed, never on a command line),
+      # and the file is removed in this step. The helper prints fixed lines only; its stderr goes
+      # to a file that is never printed (D19).
+      - name: Sweep
+        env:
+          LAUNCHPAD_CREDENTIALS: ${{ secrets.LAUNCHPAD_CREDENTIALS }}
+          DELETE: ${{ inputs.delete }}
+        run: |
+          set -euo pipefail
+          umask 077
+          creds="$RUNNER_TEMP/lp-credentials"
+          printf '%s\n' "$LAUNCHPAD_CREDENTIALS" > "$creds"
+          args=(sweep --snap-name frigate --min-age-hours 24 --credentials "$creds" --cache-dir "$RUNNER_TEMP/lp-cache")
+          if [ "$DELETE" = true ]; then args+=(--delete); fi
+          rc=0
+          /snap/snapcraft/current/bin/python -I .github/scripts/lp-cleanup.py "${args[@]}" 2>"$RUNNER_TEMP/lp-cleanup.err" || rc=$?
+          rm -f "$creds"
+          exit "$rc"

@@ -71,14 +71,18 @@ jobs:
             echo "archs=$ARCHS"
           } >> "$GITHUB_OUTPUT"
 
-      # Builds + fetches every arch. Validates each .snap and drops truncated ones.
-      # When Launchpad built an arch but its DOWNLOAD broke (PR 9, PR 10), or a Launchpad
-      # call timed out long before the deadline (exit 75; PR 10), starts a NEW remote
-      # build of just the missing archs: never --recover, which cannot find
-      # snapcraft's own Launchpad repository. At most 3 attempts, inside a 5 h
-      # budget (BUILD_BUDGET), so the upload below runs before the 6 h job limit.
-      # A genuine build failure or a real deadline is not rebuilt; it stays tolerated.
-      # Writes steps.build.outputs.snaps=<valid-count>. See remote-build.test.sh.
+      # Builds every arch on Launchpad and fetches the snaps (W-29). At snapcraft's "Fetching build
+      # artifacts..." the script reads the artifact URLs from Launchpad's anonymous API, stops
+      # snapcraft (its two-file download loses a file, W-29 §3), and fetches each arch itself:
+      # parallel curl, a stall limit, up to 3 tries from byte 0, each file validated before it
+      # is moved into ./. Without the URLs, snapcraft downloads as before. An arch Launchpad built
+      # but no try delivered gets a NEW build (never --recover). Everything runs inside
+      # BUILD_BUDGET = 21600 - 1200 - 2400 x archs s (15600 for two), which leaves room for the
+      # uploads below inside the 6 h job limit. Each attempt that reached the download has its
+      # Launchpad recipe and repository deleted (lp-cleanup.py, snapcraft's own Python, the
+      # credentials file above); that never decides the build. A Launchpad build failure (Stopped)
+      # is not rebuilt; it stays tolerated. Writes steps.build.outputs.snaps=<valid-count>. See
+      # remote-build.test.sh.
       - name: Remote-build all archs (retry transient fetch failures)
         id: build
         run: .github/scripts/remote-build.sh "${{ steps.meta.outputs.archs }}"
