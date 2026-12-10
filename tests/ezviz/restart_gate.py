@@ -18,12 +18,14 @@ Pass (spec S3(d)), over a run of --sessions sessions (plan fix log A3: I1, m12, 
   P0 at least MIN_RESTARTS (3) restarts of the source, and the sessions played include on -> silent -> on in that
      order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log), when audio is on;
   P1 the consumer's stderr has no muxer error (`Error muxing`, `pts/dts pair unsupported`, `non monotonically`);
-  P2 a new segment at least every SEGMENT_S + --keyint-s seconds (10 + 2 = 12 s for the synthetic source, keyint 50
-     at 25 fps: a segment can only start at a keyframe), and one within that bound of the end;
+  P2 a new segment at least every SEGMENT_S + --keyint-s + RESTART_OUTAGE_S seconds (10 + 2 + 8 = 20 s at a 2-s
+     keyframe interval: a segment starts only at a keyframe, and one helper restart costs up to 8 s; spec D15), and
+     one within that bound of the end;
   P3 the detect pipe, over each stretch between restarts (RESTART_GUARD_S cut off at both ends), runs at 0.9 to
      1.5 x its fps (above 1.5 x is ffmpeg duplicating frames over a timestamp jump: a flood, not detection);
      RESTART_GUARD_S (4 s) on each side of a restart is not judged by P3: 8 s of each 20-s synthetic session;
-  P3b inside the guard too: no detect stall over STALL_MAX_S (5 s) anywhere after the first 6 s;
+  P3b inside the guard too: no detect stall over STALL_MAX_S (10 s) anywhere after the first 6 s. With a 10-s bound,
+     P3b no longer fails on a stall wholly inside the guard; it is the backstop wherever P3 averages a stall away;
   P4 with --record full and audio in the sessions: the last complete segment has an audio stream.
 Prints one `restart-gate:` line per check and a final `restart-gate: PASS|FAIL ...` line; exit 0 on PASS, 1 on FAIL,
 2 on INVALID (the source never started, or the consumer never got a frame: a setup failure, not a measurement), 77
@@ -46,7 +48,8 @@ from pathlib import Path
 SEGMENT_S = 10.0                   # preset-record-generic(-audio-copy): -segment_time 10
 KEYINT_S = 2.0                     # the synthetic source: libx265 keyint=50 at 25 fps
 MIN_RESTARTS = 3
-STALL_MAX_S = 5.0
+STALL_MAX_S = 10.0                 # spec D15: the video-only helper's restart stalls were 6.0-7.5 s (findings R8 A)
+RESTART_OUTAGE_S = 8.0             # spec D15: one helper restart's outage, 5.77-7.59 s measured (findings R8 A)
 STATE_OF = {"av": "on", "s": "silent", "v": "off"}
 PUBLISHED = re.compile(r"published audio=(on|silent|off)\b")
 RESTART_GUARD_S = 4.0
@@ -219,7 +222,7 @@ def judge(w: "Watch", starts: list, end_t: float, stderr: str, last_seg_streams:
     errs = [ln for ln in stderr.splitlines() if MUX_ERRORS.search(ln)]
     res.append(("P1 no muxer error", not errs, "%d lines%s" % (len(errs), (": " + errs[0][:120]) if errs else "")))
     seen = sorted(w.segs.values())
-    gap_max = SEGMENT_S + keyint_s
+    gap_max = SEGMENT_S + keyint_s + RESTART_OUTAGE_S
     gaps = [b - a for a, b in zip(seen, seen[1:])] + ([end_t - seen[-1]] if seen else [end_t])
     res.append(("P2 a segment every <= %g s" % gap_max, bool(seen) and max(gaps) <= gap_max,
                 "%d segments, max gap %.1f s" % (len(seen), max(gaps))))

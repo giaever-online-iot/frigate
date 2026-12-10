@@ -93,11 +93,14 @@ class Judge(unittest.TestCase):
     def test_no_segment_near_the_end_fails_p2(self):
         self.assertFalse(run(segs={k: t for k, t in SEGS.items() if t < 70})["P2"])
 
-    def test_p2_bound_follows_the_keyframe_interval(self):                 # A3 m14: 10 s + the keyframe interval
-        segs = dict(SEGS)
-        segs["cam1@09.mp4"] = segs["cam1@08.mp4"] + 13.0                      # one 13-s gap
-        self.assertFalse(run(segs=segs, keyint=2.0)["P2"])
-        self.assertTrue(run(segs=segs, keyint=4.0)["P2"])
+    def test_p2_bound_follows_the_keyframe_interval(self):                 # A3 m14; rev 4: + one restart's outage (D15)
+        segs = {"cam1@%02d.mp4" % k: 2.0 + 10 * k + (11.0 if k >= 5 else 0.0) for k in range(9)}   # one 21-s gap
+        self.assertFalse(run(segs=segs, keyint=2.0)["P2"])                    # bound 10 + 2 + 8 = 20 s
+        self.assertTrue(run(segs=segs, keyint=4.0)["P2"])                     # bound 10 + 4 + 8 = 22 s
+
+    def test_p2_allows_one_restart_outage(self):                           # rev 4, D15: findings R8 A's 16.5-s gap
+        segs = {"cam1@%02d.mp4" % k: 2.0 + 10 * k + (6.5 if k >= 5 else 0.0) for k in range(9)}
+        self.assertTrue(run(segs=segs, keyint=2.0)["P2"])
 
     def test_detect_stall_between_restarts_fails_p3(self):
         self.assertFalse(run(frames=steady(gaps=[(63.0, 32.0)]))["P3"])        # the measured restream failure
@@ -111,10 +114,16 @@ class Judge(unittest.TestCase):
         v = run(frames=frames)
         self.assertTrue(v["P3"] and v["P3b"])
 
-    def test_long_stall_inside_the_guard_fails_p3b(self):                  # A3 m12
-        v = run(frames=steady(gaps=[(38.0, 6.5)]))                              # 6.5 s dark around the 39.6-s restart
-        self.assertTrue(v["P3"])
-        self.assertFalse(v["P3b"])
+    def test_long_stall_inside_the_guard_fails_p3b(self):                  # A3 m12; rev 4: over 10 s (D15)
+        v = run(frames=steady(gaps=[(36.0, 11.0)]))                             # 11 s dark around the 39.6-s restart
+        self.assertFalse(v["P3b"])          # rev 5, review I4: no P3 assert; no 11-s stall fits an 8-s guard
+
+    def test_p3b_allows_the_measured_restart_stall(self):                  # rev 4, D15: findings R8 A's 6.0-7.5 s
+        self.assertTrue(run(frames=steady(gaps=[(38.0, 7.5)]))["P3b"])
+        self.assertTrue(run(frames=steady(gaps=[(36.0, 9.0)]))["P3b"])        # rev 5, m8: measures 9.5 s
+
+    def test_p3b_stall_of_exactly_the_bound_passes(self):                  # rev 5, review m8: the edge, on purpose
+        self.assertTrue(run(frames=steady(gaps=[(36.0, 9.5)]))["P3b"])        # measures exactly 10.0 s on the 0.5-s grid
 
     def test_no_audio_in_last_segment_fails_p4(self):
         self.assertFalse(run(streams="video\n")["P4"])
