@@ -50,16 +50,16 @@ hook), bash (the hub and probe tools), `unittest`.
 These are inputs the spec implies but its listed tests do not exercise. Each one gets a test in the task named.
 1. **A `limits.json` that cannot be read as a file** (a directory, mode 000, a dangling symlink). The loader returns
    `invalid` (3), and the gate admits or refuses by that ceiling. It never raises, and never refuses as `internal`.
-   *(Task 1, `test_unreadable_or_odd_path_is_invalid`; Task 6, `test_limits_dir_is_invalid_not_internal`.)*
+   *(Task 1, `test_unreadable_or_odd_path_is_invalid`; Task 7, `test_limits_dir_is_invalid_not_internal`.)*
 2. **`snap unset` after a set.** The hook writes the value in effect, so the file returns to 60. A stale 5 must not
-   survive. *(Task 7, case `unset-after-set`.)*
+   survive. *(Task 8, case `unset-after-set`.)*
 3. **A stale `limits.json.tmp` left by a crashed writer.** It may have another mode. The next write still gives a
    0600 file with the new value, and the loader never reads the tmp file. *(Task 1,
    `test_write_replaces_stale_tmp_at_0600`.)*
 4. **The `ezviz.logins-per-hour` key inside `snapctl get -d ezviz`.** `unlatch` must skip it silently: it is not a
-   camera (D7's reason for the hyphen). *(Task 7, case `u3`.)*
+   camera (D7's reason for the hyphen). *(Task 8, case `u3`.)*
 5. **A number too big for `[`** (`99999999999999999999`). dash's `[` fails with "Illegal number". The hook must
-   refuse it through `fail`, not abort without the message. *(Task 7, case `big`.)*
+   refuse it through `fail`, not abort without the message. *(Task 8, case `big`.)*
 
 ---
 
@@ -68,23 +68,23 @@ These are inputs the spec implies but its listed tests do not exercise. Each one
 | File | Change | Tasks |
 |---|---|---|
 | `spike/ezviz/ezviz_source/limits.py` | **new**: `Limits`, `DEFAULT`, `INVALID`, `parse`, `load`, `write`, `main` | 1 |
-| `spike/ezviz/ezviz_source/constants.py` | `+DEFAULT_LOGINS_PER_HOUR = 60`, `+MAX_LOGINS_PER_HOUR = 60`, `+W23_LOGINS_PER_HOUR = 3`; `-CAP_ATTEMPTS` (Task 2), `-LATCH_ROW` (Task 4) | 1, 2, 4 |
+| `spike/ezviz/ezviz_source/constants.py` | `+DEFAULT_LOGINS_PER_HOUR = 60`, `+MAX_LOGINS_PER_HOUR = 60`, `+W23_LOGINS_PER_HOUR = 3`; `-CAP_ATTEMPTS` (Task 3), `-LATCH_ROW` (Task 5) | 1, 3, 5 |
 | `spike/ezviz/ezviz_source/paths.py` | `+limits_file()` | 1 |
-| `spike/ezviz/ezviz_source/policy.py` | ladder (D3, D3b), `limits` keyword and ceiling (D6, D8), no row (D2) | 2, 3, 4 |
-| `spike/ezviz/ezviz_source/ledger.py` | `+last_unlatch_index()`, `Ledger.trim(now)` (D15) | 5 |
-| `spike/ezviz/ezviz_source/gate.py` | loads limits, passes them, `Admitted.ceiling`, `say(..., ceiling=)`, `limits_invalid`, trim call and trigger, `-_row_start` | 2, 5, 6 |
-| `spike/ezviz/ezviz_source/main.py:189` | passes `ceiling=adm.ceiling` | 6 |
-| `spike/ezviz/ezviz_source/check.py:34`, `unlatch.py:52` | pass `limits=limits.load()` | 2 |
-| `snap/hooks/configure` | validates `ezviz.logins-per-hour`; writes the file after the unlatch | 7 |
-| `tests/hub/ezviz-ledger.sh` | `== limits` section, `limits` line, exit at the ceiling in effect | 2 (interim), 8 |
-| `tests/ezviz/probe.py`, `tests/ezviz/probe-run.sh` | the probe writes ceiling 3; `--status` passes the loaded limits | 2, 9 |
+| `spike/ezviz/ezviz_source/policy.py` | ladder (D3, D3b), `limits` keyword and ceiling (D6, D8), no row (D2) | 3, 4, 5 |
+| `spike/ezviz/ezviz_source/ledger.py` | `+last_unlatch_index()`, `Ledger.trim(now)` (D15) | 6 |
+| `spike/ezviz/ezviz_source/gate.py` | loads limits, passes them, `Admitted.ceiling`, `say(..., ceiling=)`, `limits_invalid`, trim call and trigger, `-_row_start` | 3, 6, 7 |
+| `spike/ezviz/ezviz_source/main.py:189` | passes `ceiling=adm.ceiling` | 7 |
+| `spike/ezviz/ezviz_source/check.py:34`, `unlatch.py:52` | pass `limits=limits.load()` | 3 |
+| `snap/hooks/configure` | validates `ezviz.logins-per-hour`; writes the file after the unlatch | 8 |
+| `tests/hub/ezviz-ledger.sh` | `== limits` section, `limits` line, exit at the ceiling in effect | 3 (interim), 9 |
+| `tests/ezviz/probe.py`, `tests/ezviz/probe-run.sh` | the probe writes ceiling 3; `--status` passes the loaded limits | 2, 3 |
 | `tests/ezviz/test_limits.py` | **new** | 1 |
 | `tests/ezviz/test_policy.py`, `test_runtime.py`, `test_ledger.py`, `test_gate.py`, `test_unlatch.py`, `test_check.py`, `test_helper_s1.py`, `test_helper_s14.py`, `test_helper_s15.py`, `test_probe.py` | as each task says | 1-9 |
-| `tests/configure-ezviz.test.sh`, `tests/hub/ezviz-ledger.test.sh`, `tests/ezviz/probe-run.test.sh`, `tests/ezviz/serve-ezviz.test.sh` | as each task says | 2, 4, 7, 8, 9 |
+| `tests/configure-ezviz.test.sh`, `tests/hub/ezviz-ledger.test.sh`, `tests/ezviz/probe-run.test.sh`, `tests/ezviz/serve-ezviz.test.sh` | as each task says | 2, 3, 5, 8, 9 |
 | `docs/w23-findings.md` | `:125` reworded; the Part B runbook gains the setting and the rollback | 10 |
 
 **Two test files the spec's §3 does not list, which D2 still breaks** (found while writing this plan; both are
-rewritten in Task 4 under D11's rule "the tests that assert the latch row are rewritten"):
+rewritten in Task 5 under D11's rule "the tests that assert the latch row are rewritten"):
 - `tests/ezviz/test_gate.py:126-145`: `test_row_full_writes_latch_file_and_record_once` and
   `test_latch_write_failure_is_ledger_io` seed three P2 ends to make the gate latch.
 - `tests/ezviz/probe-run.test.sh:157-160` (`t4`): "3 P2 ends, no latch file: latched=1".
@@ -93,22 +93,22 @@ rewritten in Task 4 under D11's rule "the tests that assert the latch row are re
 
 | Spec | Task(s) | | Step | Task(s) |
 |---|---|---|---|---|
-| D1 auth_fail latches at once | 4 | | S1 policy tests + mutations | 2, 3, 4, 5, 11 |
-| D2 no latch row | 4 | | S2 hook, loader, D9, latch file | 1, 2, 4, 7, 11 |
-| D3 15-min rung repeats | 3 | | S3 helper-level suites, probe, N5, frozen | 2, 4, 6, 9, 11 |
-| D3b published resets the ladder | 3 | | S4 `ezviz-ledger.sh` | 8, 11 |
-| D4 video spacing 60 s from the earlier login | 2 (kept; its tests stay) | | S5 deploy, on his go | 12 |
+| D1 auth_fail latches at once | 5 | | S1 policy tests + mutations | 3, 4, 5, 6, 11 |
+| D2 no latch row | 5 | | S2 hook, loader, D9, latch file | 1, 3, 5, 8, 11 |
+| D3 15-min rung repeats | 4 | | S3 helper-level suites, probe, N5, frozen | 2, 3, 5, 7, 11 |
+| D3b published resets the ladder | 4 | | S4 `ezviz-ledger.sh` | 9, 11 |
+| D4 video spacing 60 s from the earlier login | 3 (kept; its tests stay) | | S5 deploy, on his go | 12 |
 | D5 talk rules | none: W-26 builds talk. W-33 changes no talk code, and the plan adds none (spec D5: "W-33 builds no talk code") | | S6 24 h read | 13 |
-| D6 ceiling 60, rolling hour | 2 | | S7 his eyes | his (after 12) |
-| D7 the setting, 1-60 | 1 (range), 7 | | | |
-| D8 one source: hook writes, one loader | 1, 2, 6, 7 | | | |
-| D9 effect at the next decision | 2, 4 | | | |
-| D10 tools show the rules in effect | 6, 8 | | | |
+| D6 ceiling 60, rolling hour | 3 | | S7 his eyes | his (after 12) |
+| D7 the setting, 1-60 | 1 (range), 8 | | | |
+| D8 one source: hook writes, one loader | 1, 3, 7, 8 | | | |
+| D9 effect at the next decision | 3, 5 | | | |
+| D10 tools show the rules in effect | 7, 9 | | | |
 | D11 tests | 1-9 | | | |
-| D12 probe ceiling 3 | 9 | | | |
+| D12 probe ceiling 3 | 2 | | | |
 | D13 documents | 10 | | | |
 | D14 deploy on his go | 12 | | | |
-| D15 trim: 7 days + the last unlatch | 5 | | | |
+| D15 trim: 7 days + the last unlatch | 6 | | | |
 
 ## Conventions for every task
 
@@ -117,7 +117,7 @@ rewritten in Task 4 under D11's rule "the tests that assert the latch row are re
 - **Mutations.** Mutate only after the task's commit. Apply the edit the step names, run the named test and see it
   **fail**, then `git checkout -- <file>` and see it pass again. Put any script you need in the session scratchpad,
   never in the repo. Record each mutation's red line in the task's report.
-- Policy tests use `test_policy.py`'s helpers (`R`, `P1`, `P2`, `P3`, `T0`). Task 2 extends `at()` to
+- Policy tests use `test_policy.py`'s helpers (`R`, `P1`, `P2`, `P3`, `T0`). Task 3 extends `at()` to
   `at(recs, t, latch_file=False, ceiling=C.DEFAULT_LOGINS_PER_HOUR)`, which passes
   `limits=Limits(ceiling, "file")`.
 
@@ -131,7 +131,7 @@ rewritten in Task 4 under D11's rule "the tests that assert the latch row are re
   `spec/w33-login-limits`, so the spec and the plan travel with the PR.
 
 ```bash
-cd /home/joachimmgg/Development/giaever-online-iot/frigate
+cd "$(git rev-parse --path-format=absolute --git-common-dir)/.."     # the main checkout, from any worktree
 git fetch origin
 git worktree add -b feat/w33-login-limits .worktrees/w33-build spec/w33-login-limits
 cd .worktrees/w33-build
@@ -153,7 +153,7 @@ PATH="/snap/bin:$PATH" flock -w 3600 /tmp/claude-1000/chim-suites.lock bash test
 
 Expected: unittest `OK`, then `configure-ezviz.test: all ok`, `ezviz-ledger.test: all ok` and `probe-run.test: all
 ok` (or that script's own all-ok line). Record the `Ran N tests` count. `probe-run.test.sh` needs `yq`, which is
-only in `/snap/bin`. `serve-ezviz.test.sh` is baselined in Task 2, where it changes.
+only in `/snap/bin`. `serve-ezviz.test.sh` is baselined in Task 3, where it changes.
 
 ---
 
@@ -278,7 +278,7 @@ class TestMain(unittest.TestCase):
 
 In `test_runtime.py`, add `test_limits_constants`:
 `self.assertEqual((C.DEFAULT_LOGINS_PER_HOUR, C.MAX_LOGINS_PER_HOUR, C.W23_LOGINS_PER_HOUR), (60, 60, 3))`. Leave
-`test_budget_constants` as it is: Tasks 2 and 4 change it. Add `paths.limits_file()` to `test_paths_from_env`:
+`test_budget_constants` as it is: Tasks 3 and 5 change it. Add `paths.limits_file()` to `test_paths_from_env`:
 `"/c/ezviz/limits.json"`.
 
 - [ ] **Step 2: Run the tests and see them fail.**
@@ -316,7 +316,70 @@ git commit -m "feat(ezviz): limits.json loader and writer, the hourly ceiling's 
 
 ---
 
-### Task 2: The ceiling (D6), the `limits` argument (D8) and lowering (D9)
+### Task 2: The laptop probe keeps a ceiling of 3 (D12)
+
+**Files:**
+- Modify: `tests/ezviz/probe.py:12-23` (the docstring's budget sentence) and `main()` inside its `try:` (`:216`)
+- Test: `tests/ezviz/test_probe.py` (a new test)
+
+This task comes before the ceiling (Task 3) on purpose (plan review F3). `test_probe.py::test_probe_respects_budget`
+seeds three P1 sessions inside the hour and expects the probe refused. Once Task 3 sets the default to 60, only the
+probe's own ceiling-3 file keeps that true. It needs only Task 1's `limits.write`.
+
+**Interfaces:**
+- Consumes: `limits.write`, `paths.limits_file()`, `C.W23_LOGINS_PER_HOUR`.
+- Produces: `probe.py`, in **both** modes, writes `{"logins_per_hour": 3}` to `<state-dir>/ezviz/limits.json`. The
+  write is the first statement inside `main()`'s `try:`, after the environment lines (C18: no `ezviz_source` import
+  before them) and before `_run_helper` or `_run`, so before any gate. An `OSError` prints
+  `probe <name>: limits_write_failed` and returns 75. Being inside the `try:`, that return still runs the `finally`
+  that removes `work` (plan review N2). This is the one writer for the probe: `probe-run.sh` runs every probe
+  through `probe.py`, and `--status` must create nothing (`probe-run.test.sh`: "status creates nothing").
+
+- [ ] **Step 1: Write the failing tests** in `test_probe.py`:
+
+```python
+def test_probe_writes_ceiling_3_and_its_gate_honours_it(self):     # D12, S3
+    ff = real_ffmpeg()
+    self.start_fake(ff)
+    for _ in range(3):
+        self.assertEqual(self.probe(ff, "0.2").returncode, 0)
+        fixtures.shift_ledger(self.tmp, 120)                         # past the 60 s spacing, still in the hour
+    lf = self.tmp / "common/ezviz/limits.json"
+    self.assertEqual((lf.read_text(), lf.stat().st_mode & 0o777), ('{"logins_per_hour": 3}\n', 0o600))
+    p = self.probe(ff, "0.2")                                        # the 4th inside the hour
+    self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+    self.assertIn("budget_wait", p.stdout + p.stderr)
+```
+
+- [ ] **Step 2: Run and see it fail.**
+  Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_probe.py' -k ceiling_3 -v` (under the lock: real
+  ffmpeg)
+  Expected: an ERROR, `FileNotFoundError` on `limits.json`. The 4th probe is already refused here, by origin/main's
+  cap of 3. From Task 3 on, only the file keeps it refused.
+
+- [ ] **Step 3: Implement** the Interfaces above. In the docstring, "the D4 budget (3 attempts per 3600 s, 60 s
+  apart, the latch)" becomes "the helper's budget at a ceiling of 3 (W-33 D12: the probe writes its own limits.json),
+  60 s apart, the auth latch".
+
+- [ ] **Step 4: Run and see them pass.**
+  Run: `test_probe.py` (under the lock), then
+  `PATH="/snap/bin:$PATH" flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/probe-run.test.sh`.
+  Expected: `OK` (with `test_probe_respects_budget`) and all ok (`t2`, "status creates nothing", still passes).
+
+- [ ] **Step 5: Commit.**
+
+```bash
+git add tests/ezviz/probe.py tests/ezviz/test_probe.py
+git commit -m "test(ezviz): the laptop probe writes a ceiling-3 limits.json before its gate (W-33 D12)"
+```
+
+- [ ] **Step 6: Mutation.** Remove the write in `probe.py` → `test_probe_writes_ceiling_3_and_its_gate_honours_it`
+  red. Run this one again after Task 3, where `test_probe_respects_budget` goes red with it (the probe logs in at
+  60).
+
+---
+
+### Task 3: The ceiling (D6), the `limits` argument (D8) and lowering (D9)
 
 **Files:**
 - Modify: `policy.py:65,112-113,119`, `constants.py:8` (remove `CAP_ATTEMPTS`), `gate.py:36,83`, `check.py:34`,
@@ -329,8 +392,8 @@ git commit -m "feat(ezviz): limits.json loader and writer, the hourly ceiling's 
 - Consumes: `limits.Limits`, `limits.load()` and `limits.DEFAULT` (Task 1).
 - Produces: `policy.decide(records: list, now: float, *, latch_file: bool, limits: limits.Limits) -> Decision`.
   The window check uses `n = limits.logins_per_hour`: `cap = attempts[-n] + C.WINDOW_S if len(window) >= n else
-  0.0`. The rung-4 rule at `:112-113` reads the same `n` until Task 3 removes it. `gate.say` keeps its signature
-  in this task (Task 6 finishes D10).
+  0.0`. The rung-4 rule at `:112-113` reads the same `n` until Task 4 removes it. `gate.say` keeps its signature
+  in this task (Task 7 finishes D10).
 
 - [ ] **Step 1: Write the failing tests** in `test_policy.py`. Extend `at()` as in "Conventions". Pass
   `ceiling=3` in the tests that rest on the cap: `test_fourth_attempt_in_60_min_refused`,
@@ -371,28 +434,31 @@ def test_limits_is_required(self):                                  # D8 (A2 F8)
 `test_spacing_counts_from_the_latest_attempt` and `test_attempt_within_60_s_refused` (D4) stay as they are, at the
 default ceiling.
 
+In `probe-run.test.sh`, add `t6`: the `t1` state plus `$S/../limits.json` containing `true`. `--status` exits 0 and
+prints exactly two lines (`--status` passes the loaded limits, and an invalid file does not break it).
+
 - [ ] **Step 2: Run and see them fail.**
   Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_policy.py' -v`
   Expected: errors with `TypeError: decide() got an unexpected keyword argument 'limits'`.
 
 - [ ] **Step 3: Implement.**
   - `policy.decide` gains `limits` (no default) and uses `n` in the window check and, for now, in the rung-4 rule.
-    Remove `CAP_ATTEMPTS` from `constants.py`. Until Task 3, a 4th rung at the default ceiling waits only the
-    spacing: Task 3's tests show it (`1323` where `2164` is wanted). Nothing ships between the two tasks.
+    Remove `CAP_ATTEMPTS` from `constants.py`. Until Task 4, a 4th rung at the default ceiling waits only the
+    spacing: Task 4's tests show it (`1323` where `2164` is wanted). Nothing ships between the two tasks.
   - In `test_runtime.py:30`, pin `(C.WINDOW_S, C.SPACING_S, C.LADDER_S, C.LATCH_ROW) == (3600, 60, (60, 300, 900),
     3)` and add `self.assertFalse(hasattr(C, "CAP_ATTEMPTS"))`.
   - Callers:
     - `gate.admit` loads `lim = limits.load()` after the camera file and before `signals.hook("pause_gate")`, outside
       the ledger lock, and passes `limits=lim`. In `say`, `/{C.CAP_ATTEMPTS}` becomes
-      `/{C.DEFAULT_LOGINS_PER_HOUR}` as a placeholder, which Task 6 replaces with the ceiling in effect.
+      `/{C.DEFAULT_LOGINS_PER_HOUR}` as a placeholder, which Task 7 replaces with the ceiling in effect.
     - `check.py` and `unlatch.py` pass `limits=limits.load()`.
     - `probe-run.sh --status`: import `limits` and pass `limits=limits.load(st.parent / "limits.json")`.
       `--status` must still create nothing.
     - `ezviz-ledger.sh` passes `limits=limits.DEFAULT` with the comment `# latched does not depend on the ceiling;
-      Task 8 of W-33 replaces this with the hub's limits.json`.
+      Task 9 of W-33 replaces this with the hub's limits.json`.
   - Tests that call `decide` pass `limits=limits.DEFAULT`: `test_unlatch.py:65,81`, `test_gate.py:219`,
     `test_helper_s1.py:67,178`, `test_helper_s14.py:56-57,70,83,85`, `test_helper_s15.py:54,56,58` and
-    `test_probe.py:175`. Their latch assertions stay until Task 4.
+    `test_probe.py:175`. Their latch assertions stay until Task 5.
   - `serve-ezviz.test.sh`: add `ceiling3() { mkdir -p -m 700 "$1/common/ezviz"; printf '{"logins_per_hour":
     3}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }`. Call `ceiling3 "$E"` right
     after `mkenv` in scenarios 6 (`:400`), 8b (`:455`) and 9 (`:474`). Header `:21-22`: "6, 8b and 9 write a
@@ -404,6 +470,8 @@ default ceiling.
   lock (Task 0's command), then `bash tests/hub/ezviz-ledger.test.sh` and
   `PATH="/snap/bin:$PATH" flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/probe-run.test.sh`.
   Expected: `OK` and all ok. No latch assertion changed in this task, because the row still exists.
+  `test_probe.py::test_probe_respects_budget` stays green only because Task 2's probe writes its ceiling-3 file. If it
+  is red here, Task 2 is missing.
 
 - [ ] **Step 5: Run `serve-ezviz.test.sh` and see 6, 8b and 9 pass** (heavy, needs the local amd64 snap file):
   Run: `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/serve-ezviz.test.sh 2>&1 | tail -n 40`
@@ -413,7 +481,7 @@ default ceiling.
 - [ ] **Step 6: Commit.**
 
 ```bash
-git add -A spike/ezviz tests/ezviz tests/hub/ezviz-ledger.sh
+git add -A spike/ezviz tests/ezviz tests/hub/ezviz-ledger.sh   # tests/ezviz includes probe-run.sh and probe-run.test.sh
 git commit -m "feat(ezviz): an hourly ceiling read from limits.json, default 60; decide() requires limits (W-33 D6, D8, D9)"
 ```
 
@@ -425,7 +493,7 @@ git commit -m "feat(ezviz): an hourly ceiling read from limits.json, default 60;
 
 ---
 
-### Task 3: The ladder: the 15-min rung repeats, and a published session resets it (D3, D3b)
+### Task 4: The ladder: the 15-min rung repeats, and a published session resets it (D3, D3b)
 
 **Files:**
 - Modify: `spike/ezviz/ezviz_source/policy.py:98,110-113` and the module and `Decision` docstrings where they
@@ -433,8 +501,8 @@ git commit -m "feat(ezviz): an hourly ceiling read from limits.json, default 60;
 - Test: `tests/ezviz/test_policy.py:57-59,114-119` and new tests
 
 **Interfaces:**
-- Consumes: `decide(..., limits=)` and `at(..., ceiling=)` (Task 2).
-- Produces: the ladder that Task 4 and Task 5 assume. Every rung after the third waits `LADDER_S[-1]`, and any
+- Consumes: `decide(..., limits=)` and `at(..., ceiling=)` (Task 3).
+- Produces: the ladder that Task 5 and Task 6 assume. Every rung after the third waits `LADDER_S[-1]`, and any
   published session puts `k` back to 0 before its own end is counted.
 
 - [ ] **Step 1: Write the failing tests** in `TestBudget` and `TestTEnd`:
@@ -468,10 +536,24 @@ def test_E6_published_resets_the_ladder(self):                      # replaces t
     self.assertEqual(at(recs, 9000).cls, "ok")                       # the old E6 assertion still holds
 ```
 
+Rewrite `test_ladder_back_to_60_s_at_decision_time_after_idle_hour` (`:132-135`; plan review F1). Its third session
+is a `P3` that published, and under D3b that resets the ladder, so the test would go red. It tests the idle reset at
+decision time, so make the third session a rung that did not publish:
+
+```python
+def test_ladder_back_to_60_s_at_decision_time_after_idle_hour(self):
+    recs = P1(0) + P1(61) + P2(362, "session_end", end_after=3138)   # k=3: wait until 3500 + 900
+    self.assertEqual(at(recs, 3961).next_allowed, T0 + 4400)          # 3599 s since the last attempt
+    self.assertTrue(at(recs, 3962).allow)                             # 3600 s: rung back to 60 s, long past
+```
+
+It passes before and after this task's change (a `P2` never resets the ladder). Kept unchanged, the `P3` version
+fails after it with `1800003961.0 != 1800004400.0`.
+
 - [ ] **Step 2: Run them and see them fail.**
   Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_policy.py' -k ladder -k D3b -k E6 -v`
   Expected: three FAILs. The ladder test's first list ends `3661` and its second is `[61, 362, 1263, 1323, 1383,
-  1443]` (Task 2's interim rung-4 rule). D3b gives `1323`. E6 gives `3909`.
+  1443]` (Task 3's interim rung-4 rule). D3b gives `1323`. E6 gives `3909`.
 
 - [ ] **Step 3: Implement.**
   - `policy.py:98` becomes `if s["published"] is not None:`, which still sits before `_effect(s)`.
@@ -484,7 +566,7 @@ def test_E6_published_resets_the_ladder(self):                      # replaces t
 - [ ] **Step 4: Run the policy module and see it pass.**
   Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_policy.py' -v`
   Expected: `OK`. `test_ladder_resets_after_60_min_published` (published 3600 s) still passes: under D3b it resets
-  too.
+  too. The rewritten `test_ladder_back_to_60_s_at_decision_time_after_idle_hour` passes (4400, then allowed at 3962).
 
 - [ ] **Step 5: Commit.**
 
@@ -500,7 +582,7 @@ git commit -m "feat(ezviz): the 15-min rung repeats; any published session reset
 
 ---
 
-### Task 4: No latch row; a wrong password still latches (D2, D1)
+### Task 5: No latch row; a wrong password still latches (D2, D1)
 
 **Files:**
 - Modify: `policy.py:1-6,20,80-88`, `constants.py:15` (remove `LATCH_ROW`), comments in
@@ -570,6 +652,9 @@ Check (`test_check.py`, D10):
 - New `test_three_p2_ends_are_ok`: the ledger holds three P2 ends ending 30000, 20000 and 10000 s ago, and there is
   no latch file. Expected: `(0, "ezviz-check cam1: ok", "")`.
 - New `test_auth_fail_without_latch_file_is_latched`: expected `(1, "ezviz-check cam1: latched")`.
+- New `test_latch_file_after_three_p2_ends_stays_latched` (S2, plan review N3; cam2's state on 9 Dec): three P2 ends,
+  then a `latch` record, and the latch file present. Expected: `(1, "ezviz-check cam1: latched")`. It passes before
+  and after this task: it pins that the file, not the row, holds the latch once the row is gone.
 
 Helpers (S3):
 - `test_helper_s15.py`: `latched_next` becomes `admitted_next(prev)`. It shifts the ledger 2 h, runs the next
@@ -609,7 +694,8 @@ Shell tests:
 - [ ] **Step 4: Run everything this task touched, and see it pass.**
   Run: the helper suite under the lock (Task 0's command), `bash tests/hub/ezviz-ledger.test.sh`, and
   `PATH="/snap/bin:$PATH" flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/probe-run.test.sh`.
-  Expected: `OK`, all ok, all ok.
+  Expected: `OK` (including `test_probe.py::test_probe_respects_budget`, still held by the probe's ceiling 3), all
+  ok, all ok.
 
 - [ ] **Step 5: Commit.**
 
@@ -623,10 +709,11 @@ git commit -m "feat(ezviz): no latch row: logins without video climb the ladder 
     `test_three_p2_ends_are_admitted_without_latch`, `test_K3_..._admitted` and `n6` red.
   - Drop `auth` from `latched` → `test_E2_after_30_published_...`, `test_E2_auth_fail_latches` and
     `test_auth_fail_writes_latch_file_and_record_once` red.
+  - Drop `latch_file` from `latched` (`latched = auth`) → `test_latch_file_after_three_p2_ends_stays_latched` red.
 
 ---
 
-### Task 5: The ledger trim: the last 7 days, and always the last unlatch (D15)
+### Task 6: The ledger trim: the last 7 days, and always the last unlatch (D15)
 
 **Files:**
 - Modify: `ledger.py:158-160` (and a new module function), `gate.py:55-57,95-97`
@@ -751,7 +838,7 @@ git commit -m "feat(ezviz): trim keeps the last 7 days and always the last unlat
 
 ---
 
-### Task 6: The gate shows the ceiling in effect; an invalid file means 3 (D10, D8)
+### Task 7: The gate shows the ceiling in effect; an invalid file means 3 (D10, D8)
 
 **Files:**
 - Modify: `gate.py:33-40` (`say`), `gate.admit` (the `limits_invalid` line), `main.py:189`
@@ -760,8 +847,10 @@ git commit -m "feat(ezviz): trim keeps the last 7 days and always the last unlat
 **Interfaces:**
 - Produces:
   - `gate.Admitted` gains `ceiling: int`, set from the loaded `logins_per_hour`.
-  - `gate.say(name, cls, *, attempt=None, ceiling=None, next_in=None)`. With `attempt`, the line is
-    `ezviz-source <name>: attempt <attempt>/<ceiling> in window`.
+  - `gate.say(name, cls, *, attempt=None, ceiling=None, next_in=None)`. Its layout does not change: the line is
+    `ezviz-source <name>: <cls>`, and with `attempt` it appends ` attempt <attempt>/<ceiling> in window`. `main.py`
+    passes `cls="attempt"`, so the helper's line is `ezviz-source <name>: attempt attempt <n>/<ceiling> in window`,
+    as it is today with `/3`. Nothing parses that line (plan review F2), and D10 asks only for the ceiling in it.
   - When `lim.source == "invalid"`, `gate.admit` calls `say(name, "limits_invalid")` once, before the decision.
   - `main.py` calls `gate.say(h.name, "attempt", attempt=adm.attempts_in_window, ceiling=adm.ceiling)`.
 
@@ -772,7 +861,7 @@ git commit -m "feat(ezviz): trim keeps the last 7 days and always the last unlat
 def test_say_names_the_ceiling(self):
     with mock.patch("sys.stderr.write") as w:
         gate.say("cam1", "attempt", attempt=2, ceiling=60)
-    self.assertEqual(w.call_args_list[0].args[0], "ezviz-source cam1: attempt 2/60 in window\n")
+    self.assertEqual(w.call_args_list[0].args[0], "ezviz-source cam1: attempt attempt 2/60 in window\n")
 
 def limits_file(self, t, text):
     (t.common / "ezviz").mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -799,7 +888,7 @@ def test_limits_dir_is_invalid_not_internal(self):                 # Review Focu
 In `test_helper_s1.py`:
 - New `test_attempt_line_names_the_ceiling_in_effect`. Write a limits file of 5 (the same way, in
   `h.common/ezviz/limits.json`, before the Helper starts with `start=False`, or seeded through the tmp tree), run the
-  helper to `published`, and stop it. Its stderr must contain `ezviz-source cam1: attempt 1/5 in window`.
+  helper to `published`, and stop it. Its stderr must contain `ezviz-source cam1: attempt attempt 1/5 in window`.
 - New `test_ceiling_3_file_is_honoured` (S3). Seed the three published-and-stopped sessions above, write
   `{"logins_per_hour": 3}`, run the helper, and expect rc 75 with `budget_wait`, the fake's `connects` at 0, and no
   new `attempt`. Without the file, the same seed gives `login_ok` (a control in the same test, with a fresh tree).
@@ -810,10 +899,10 @@ In `test_helper_s1.py`:
 
 - [ ] **Step 2: Run and see them fail.**
   Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_gate.py' -v` and `-p 'test_helper_s1.py'` (under the lock).
-  Expected: `say() got an unexpected keyword argument 'ceiling'`, no `limits_invalid` line, and `attempt 1/60` where
-  `1/5` is wanted.
+  Expected: `say() got an unexpected keyword argument 'ceiling'`, no `limits_invalid` line, and `attempt attempt 1/60`
+  where `attempt attempt 1/5` is wanted.
 
-- [ ] **Step 3: Implement** the Interfaces above, and remove Task 2's placeholder text from `say`.
+- [ ] **Step 3: Implement** the Interfaces above, and remove Task 3's placeholder text from `say`.
 
 - [ ] **Step 4: Run and see them pass.**
   Run: `test_gate.py`, `test_helper_s1.py`, `test_check.py` and `test_unlatch.py`. Expected: `OK`. Record the N5
@@ -834,7 +923,7 @@ git commit -m "feat(ezviz): the gate prints attempt n/<ceiling> and limits_inval
 
 ---
 
-### Task 7: The configure hook: validate, then write after the unlatch (D7, D8, D9)
+### Task 8: The configure hook: validate, then write after the unlatch (D7, D8, D9)
 
 **Files:**
 - Modify: `snap/hooks/configure` (validation after `:39`; the write after `:48`)
@@ -922,12 +1011,13 @@ git commit -m "feat(configure): ezviz.logins-per-hour 1-60, written to limits.js
 
 - [ ] **Step 6: Mutations.**
   - Move the write line above the unlatch line → check `unlatch fails -> ... not written` red.
-  - Drop `|0*` from the `case` → the `010` and `0` checks red. The block has no `-ge 1` test: `0*` is the only
-    guard against `0`.
+  - Drop `|0*` from the `case` → the "says 1-60" checks for `0` and `010` red. Their "exit 1" and "no
+    limits.json" checks stay green: `0` and `010` pass the `case` and `-le 60`, then `limits write` refuses them by
+    its own pattern, and the hook fails with `ezviz limits could not be written` (plan review N1).
 
 ---
 
-### Task 8: `ezviz-ledger.sh` reads the hub's limits (D10, S4)
+### Task 9: `ezviz-ledger.sh` reads the hub's limits (D10, S4)
 
 **Files:**
 - Modify: `tests/hub/ezviz-ledger.sh` (the header `:1-14`, the remote command `:30`, the Python)
@@ -954,21 +1044,21 @@ git commit -m "feat(configure): ezviz.logins-per-hour 1-60, written to limits.js
   - `inv`: the same ledger with the file `true` → exit 1 and `limits logins_per_hour=3 source=invalid`.
   - `one`: `grep -c 'ezviz/limits.json' "$T/a/st/cmds"` is `1`, and `wc -l < "$T/a/st/cmds"` is `1` (still one
     remote command).
-  - `c`: `latched=1` for an `auth_fail` stays as it is. `n6` and `op` already give `latched=0` (Task 4).
+  - `c`: `latched=1` for an `auth_fail` stays as it is. `n6` and `op` already give `latched=0` (Task 5).
   - `mh`: a `limits.json` whose content is `== end` gives a malformed answer, no counts, and exit 1.
 
 - [ ] **Step 2: Run and see them fail.**
   Run: `bash tests/hub/ezviz-ledger.test.sh`
   Expected: `b`, `inv`, `one` and the `limits` line checks FAIL.
 
-- [ ] **Step 3: Implement** the Interfaces above. Replace Task 2's interim `limits.DEFAULT` with
+- [ ] **Step 3: Implement** the Interfaces above. Replace Task 3's interim `limits.DEFAULT` with
   `lim = limits.parse(body[:-1]) if "limits" in tags else limits.DEFAULT`. The header line `:14` becomes: "Exit: 0 ok;
   1 a camera is latched, its ledger is damaged, a rolling 60 min holds more attempts than the hub's ceiling in effect
   (the `limits` line: limits.json, else the default 60), or the hub's answer is incomplete; …". Also document the
   `limits` line, and that the hub's file is fetched in the same command.
 
 - [ ] **Step 4: Run and see them pass.**
-  Run: `bash tests/hub/ezviz-ledger.test.sh` and shellcheck on both files (Task 7's flags).
+  Run: `bash tests/hub/ezviz-ledger.test.sh` and shellcheck on both files (Task 8's flags).
   Expected: `ezviz-ledger.test: all ok`, and no shellcheck output.
 
 - [ ] **Step 5: Commit.**
@@ -984,65 +1074,6 @@ git commit -m "feat(hub): ezviz-ledger.sh prints the hub's ceiling in effect and
 
 ---
 
-### Task 9: The laptop probe keeps a ceiling of 3 (D12)
-
-**Files:**
-- Modify: `tests/ezviz/probe.py:12-23` (the docstring's budget sentence) and `main()` after `:215`
-- Test: `tests/ezviz/test_probe.py:164-177` and a new test; `tests/ezviz/probe-run.test.sh` (`--status` with an
-  invalid file)
-
-**Interfaces:**
-- Consumes: `limits.write`, `paths.limits_file()`, `C.W23_LOGINS_PER_HOUR`.
-- Produces: `probe.py`, in **both** modes, writes `{"logins_per_hour": 3}` to `<state-dir>/ezviz/limits.json` after it
-  sets `SNAP_COMMON` and before any gate. This is the one writer for the probe: `probe-run.sh` runs every probe
-  through `probe.py`, and `--status` must create nothing (`probe-run.test.sh`: "status creates nothing"). An
-  `OSError` prints `probe <name>: limits_write_failed` and returns 75, before the gate.
-
-- [ ] **Step 1: Write the failing tests** in `test_probe.py`:
-
-```python
-def test_probe_writes_ceiling_3_and_its_gate_honours_it(self):     # D12, S3
-    ff = real_ffmpeg()
-    self.start_fake(ff)
-    for _ in range(3):
-        self.assertEqual(self.probe(ff, "0.2").returncode, 0)
-        fixtures.shift_ledger(self.tmp, 120)                         # past the 60 s spacing, still in the hour
-    lf = self.tmp / "common/ezviz/limits.json"
-    self.assertEqual((lf.read_text(), lf.stat().st_mode & 0o777), ('{"logins_per_hour": 3}\n', 0o600))
-    p = self.probe(ff, "0.2")                                        # the 4th inside the hour
-    self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
-    self.assertIn("budget_wait", p.stdout + p.stderr)
-```
-
-In `probe-run.test.sh`, add `t6`: the `t1` state plus `$S/../limits.json` containing `true`. `--status` exits 0 and
-prints exactly two lines (`--status` passes the loaded limits, and an invalid file does not break it).
-
-- [ ] **Step 2: Run and see them fail.**
-  Run: `"$PY" -m unittest discover -s tests/ezviz -p 'test_probe.py' -k ceiling_3 -v` (under the lock: real
-  ffmpeg)
-  Expected: FAIL, because `limits.json` does not exist and the 4th run is admitted at the default 60.
-
-- [ ] **Step 3: Implement** the Interfaces above. In the docstring, "the D4 budget (3 attempts per 3600 s, 60 s
-  apart, the latch)" becomes "the helper's budget at a ceiling of 3 (W-33 D12: the probe writes its own limits.json),
-  60 s apart, the auth latch".
-
-- [ ] **Step 4: Run and see them pass.**
-  Run: `test_probe.py` (under the lock), then
-  `PATH="/snap/bin:$PATH" flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/probe-run.test.sh`.
-  Expected: `OK` and all ok.
-
-- [ ] **Step 5: Commit.**
-
-```bash
-git add tests/ezviz/probe.py tests/ezviz/test_probe.py tests/ezviz/probe-run.test.sh
-git commit -m "test(ezviz): the laptop probe writes a ceiling-3 limits.json before its gate (W-33 D12)"
-```
-
-- [ ] **Step 6: Mutation.** Remove the write in `probe.py` → `test_probe_writes_ceiling_3_and_its_gate_honours_it`
-  red.
-
----
-
 ### Task 10: Documents (D13)
 
 **Files:**
@@ -1051,6 +1082,11 @@ git commit -m "test(ezviz): the laptop probe writes a ceiling-3 limits.json befo
 - [ ] **Step 1: Reword `:125`.** "Otherwise the move forgets the last hour's attempts (up to 3 more logins that hour)
   and the latch row." becomes "Otherwise the move forgets the last hour's attempts (up to the hourly ceiling in
   effect more logins that hour) and the ladder."
+
+- [ ] **Step 1b: The N9 paragraph (`:104-110`; plan review N4).** Its framing says "(the 3-per-3600 s cap and the 60
+  s spacing)". Make that "(the hourly cap: 3 per 3600 s under W-23, the ceiling in effect since W-33; and the 60 s
+  spacing)". The quotation of the W-23 plan that follows stays as written. After it, add one sentence: "Since W-33
+  the 3 in that quotation is the ceiling in effect (`ezviz.logins-per-hour`, 60 unless set)."
 
 - [ ] **Step 2: Add a paragraph to Part B**, after the `ledger_damaged` paragraph. It is the runbook D13 asks for,
   and it holds no host, address or login:
@@ -1065,15 +1101,17 @@ its next decision: no restart and no login. `tests/hub/ezviz-ledger.sh` prints t
 - **Rollback 1** (fastest): `sudo snap set frigate ezviz.logins-per-hour=3`. This restores today's hourly number,
   not W-23's behaviour: the 15-min pacing stays, and no latch row comes back.
 - **Rollback 2:** rollback 1 first, so that a later refresh back to W-33 starts at 3. Then `sudo snap revert
-  frigate`, which restarts go2rtc (one login per camera). The reverted helper applies its own cap of 3 and its latch
+  frigate`, which restarts go2rtc (one login per camera). A revert goes back to the whole previous revision: when
+  W-33's install was also W-16's first on the hub, it takes W-16 back too. The reverted helper applies its own cap of 3 and its latch
   row of 3 to the ledger W-33 wrote, so a row of 3 or more P2 ends latches at its next decision. After a revert, read
   the ledgers with the reverted revision's own `tests/hub/ezviz-ledger.sh` and `spike/ezviz`
   (`git show <old commit>:tests/hub/ezviz-ledger.sh`): W-33's copy has no latch row.
 ```
 
 - [ ] **Step 3: Check the wording** against spec §7. Then run
-  `git diff --check && grep -n "3 more logins" docs/w23-findings.md`.
-  Expected: no whitespace errors, and no match.
+  `git diff --check && grep -n "3 more logins that hour" docs/w23-findings.md`.
+  Expected: no whitespace errors, and no match. (The N9 quotation's "up to 3 more logins inside the real hour" stays:
+  it quotes the W-23 plan.)
 
 - [ ] **Step 4: Commit.**
 
@@ -1107,9 +1145,9 @@ unchanged` and `no old names`. Copy the N5 evidence line from `test_helper_s1`. 
 not run, never as a pass.
 
 - [ ] **Step 2: Mutation summary.** List every mutation from Tasks 1-9, each with its red test name, in the hand-off
-  note. S1's list maps onto them: 30 P2 ends (Task 4), 900 repeats and D3b (Task 3), the trim and the clock-behind
-  ledger and the trigger (Task 5), 61st and 4th (Task 2), E2 (Task 4), the row tests and the ladder test (Tasks 3 and
-  4).
+  note. S1's list maps onto them: 30 P2 ends (Task 5), 900 repeats and D3b (Task 4), the trim and the clock-behind
+  ledger and the trigger (Task 6), 61st and 4th (Task 3), E2 (Task 5), the row tests and the ladder test (Tasks 4 and
+  5).
 
 - [ ] **Step 3: Whole-branch review** by a fresh reviewer against the spec. Then one fix wave and a scoped
   re-review (his sequence, steps 6-7). Before he merges, bring `origin/main` into the branch: adapt this branch to
@@ -1130,11 +1168,22 @@ CET**, the end of the stability run (D14).
 `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target>` environment, which every hub command below runs with (export both in
 the shell; never write them to a file in the repo).
 
-- [ ] **Step 1: Preconditions.** The PR's head is green, and its build has an arm64 snap artifact (its sha256 is
-  recorded). His go is on the item (his reply id). Tasks 11's review fixes are in.
+- [ ] **Step 1: Preconditions and what the install carries (plan review F4).** The PR's head is green, and its build
+  has an arm64 snap artifact (its sha256 is recorded). Task 11's review fixes are in. List what the install brings
+  onto the hub that it does not run yet:
 
-- [ ] **Step 2: Post on AM-821 before any hub command:** "frigate: installing the W-33 helper build on the hub (login
-  limits). go2rtc restarts once: one login per camera. No setting changes. cam2's latch stays until he decides."
+```bash
+git log --oneline c4abe30..<build head>     # c4abe30: the commit of the revision the hub runs (.worktrees/hub-deploy)
+```
+
+  Name every wish in that list in the go ask and in the AM-821 post. Today the list is **W-16** (the go2rtc RTSP login,
+  merged as `05323ac`, never yet on the hub) and **W-33**. Whether W-16 may go onto the hub is his call at the deploy
+  go; the controller puts it to him. This plan only makes it visible. His go, naming both, is on the item (his reply
+  id).
+
+- [ ] **Step 2: Post on AM-821 before any hub command:** "frigate: installing a new build on the hub: W-33 (login
+  limits) and W-16 (the go2rtc RTSP login, first time on the hub). go2rtc restarts once: one login per camera, two if
+  W-16's documented first-refresh restart happens. No setting changes. cam2's latch stays until he decides."
 
 - [ ] **Step 3: Baseline (N1 nit: S6 compares with this).** Run the hub's current tool from the checkout that
   matches the running revision (`.worktrees/hub-deploy`, detached at `c4abe30`), and then the W-33 tool from the
@@ -1171,17 +1220,29 @@ Expected:
 - the line `limits logins_per_hour=60 source=file`;
 - `ezviz-check cam1: ok`;
 - `ezviz-check cam2: latched`, because the 9 Dec latch file survives (D9), until the unlatch he decides on;
-- per camera, `login_ok` up by at most 1 against the baseline.
+- per camera, `login_ok` up by at most 1 against the baseline. A 2 is W-16's documented case, not a W-33 failure:
+  `snap/hooks/configure:59-62`, the first refresh from a pre-W-16 revision may give one extra go2rtc restart, so one
+  extra login. Record it as that;
+- W-16's hub check, the read-only probe of W-16's spec §E3 (`docs/superpowers/specs/2026-11-12-go2rtc-rtsp-restream-
+  exposure-design.md`): loopback `GET :5000/api/config` gives 4 ffmpeg inputs, all `rtsp://127.0.0.1:8554/…` (counts
+  only, no URL printed); loopback `GET :5000/api/stats` gives `camera_fps` > 0 for cam1 (and for cam2 once
+  unlatched); `X exec 'snap get frigate rtsp.access'` reports the key unset.
 
 If he decides to unlatch cam2, that is a separate go and a separate AM-821 post:
 `X exec 'snap set frigate ezviz.cam2.unlatch=$(date +%s)'`. Then `ezviz-check cam2: ok`.
 
-- [ ] **Step 6: Report S5** on the item (mark with the evidence lines), and post on AM-821 that the hub change is
+- [ ] **Step 6: Remove the uploaded file** once the S5 checks pass (plan review N6): `X exec 'rm -f
+  /root/frigate-w33.snap'`. snapd keeps its own copy of the revision, which is what `snap revert` uses.
+
+- [ ] **Step 7: Report S5** on the item (mark with the evidence lines), and post on AM-821 that the hub change is
   done.
 
 ---
 
 ### Task 13: S6, 24 h after S5 — **his go** (a read-only hub command)
+
+No AM-821 post for this task (plan review N5). D14 asks for the post before a hub *change*, and S6 only reads the
+ledgers. A rollback proposed from its result is a change: that one gets its post.
 
 - [ ] **Step 1:** At `$(cat "$SCRATCH/w33-s5-t0") + 86400` or later:
   `bash tests/hub/ezviz-ledger.sh --since "$(cat "$SCRATCH/w33-s5-t0")"`.
@@ -1207,9 +1268,16 @@ If he decides to unlatch cam2, that is a separate go and a separate AM-821 post:
 
 ## Merge order beside W-25 (a note for the controller)
 
-W-25 (`feat/w25-camera-audio`, being built; Tasks 1-3b are done at `8024f7b`) touches four files this plan also
-touches. It does not change `spike/ezviz/ezviz_source/{policy,gate,constants,ledger,check,unlatch}.py`, the hook or
-`ezviz-ledger.sh`. Checked with `git diff --stat origin/main...feat/w25-camera-audio`.
+W-25 (`feat/w25-camera-audio`) is being built, and its head moves. So this note names files, not a commit. Files
+both plans touch:
+- **so far on its branch** (`git diff --stat origin/main...feat/w25-camera-audio`): `tests/ezviz/probe.py`,
+  `probe-run.sh`, `probe-run.test.sh`, `test_probe.py`, and `spike/ezviz/ezviz_source/constants.py`, where W-25
+  appends `AUDIO_*` at the end;
+- **in its later tasks** (its plan's file map): `spike/ezviz/ezviz_source/main.py` (its Task 9: the argument, the
+  route, the published and end lines; W-33 edits `:189`), `constants.py` again (its Tasks 5 and 15), and
+  **`snap/hooks/configure`** (its Task 12: `audiokeys`, "before the unlatch call").
+
+W-25 does not change `policy.py`, `gate.py`, `ledger.py`, `check.py`, `unlatch.py` or `tests/hub/ezviz-ledger.sh`.
 
 **Recommendation: merge and deploy W-33 first, then W-25 merges `main` in and adapts.** Reasons:
 - W-33 fixes a live problem: cam2 goes dark by latching.
@@ -1229,8 +1297,16 @@ What W-25 must change when it takes `main` with W-33 (its files; this plan does 
    `DEFAULT_LOGINS_PER_HOUR` in the copy, because a limits file accepts at most 60. Note also that its restart helpers
    run with no `limits.json`, so the default applies.
 3. **Text conflicts to expect** when W-25 merges `main`:
-   - `tests/ezviz/probe.py`: W-33 inserts the limits write in `main()` before `try:` (after `:215`); W-25 edits the
-     line inside that `try:` and the flag parsing above. The hunks do not touch, so a clean merge is likely.
+   - `snap/hooks/configure`: W-33 adds a validation block after `:39` and the limits write after the unlatch line
+     (`:48`). **Resolution rule:** W-33's `limits write` stays **after** the unlatch, as the last step that can fail
+     (D8, spec review A2 F6). W-25's `audiokeys` step goes **before** the unlatch, as its plan says.
+   - `spike/ezviz/ezviz_source/constants.py`: W-33 deletes `CAP_ATTEMPTS` (`:8`) and `LATCH_ROW` (`:15`) and inserts
+     its three constants after `:15`; W-25 appends `AUDIO_*` at the end. Probably a clean merge; keep both.
+   - `spike/ezviz/ezviz_source/main.py`: W-33 changes only the `gate.say` call at `:189` (adds `ceiling=`). If W-25's
+     Task 9 touches that line, keep its change and add `ceiling=adm.ceiling`.
+   - `tests/ezviz/probe.py`: W-33 writes the limits file as the first statement inside `main()`'s `try:`; W-25 edits
+     the `_run` call inside that `try:` and the flag parsing above. The hunks are adjacent, so expect a conflict
+     there: keep W-33's write first, then W-25's call.
    - `tests/ezviz/probe-run.sh`: W-33 edits the `--status` Python (`:33-50`); W-25 edits the header and the run
      loop. They do not overlap.
    - `tests/ezviz/test_probe.py`: W-33 edits `:164-177` and adds one test; W-25 adds tests.
@@ -1242,6 +1318,7 @@ What W-25 must change when it takes `main` with W-33 (its files; this plan does 
    state dir, so gate GB's "2 logins per camera, inside the 3-an-hour cap" holds unchanged.
 5. **W-25 S10** says "W-23 S8's login bounds hold". It should read "at most the ceiling in effect per rolling hour".
 
-If W-25 merges first, nothing in W-33's plan changes. W-33 then merges `main` in, and the four test files above
-conflict the same way, resolved on W-33's branch. W-25's hub steps (GB, H1-H5) must then run before W-33's deploy,
+If W-25 merges first, nothing in W-33's plan changes. W-33 then merges `main` in, and the files above conflict the
+same way, resolved on W-33's branch by the same rules (the hook: W-25's step before the unlatch, W-33's write after
+it). W-25's hub steps (GB, H1-H5) must then run before W-33's deploy,
 or be re-read as above.
