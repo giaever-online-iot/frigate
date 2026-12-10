@@ -1,6 +1,6 @@
 # W-34: start timings on the ledger, a 60 s start budget, and a clean logout (design)
 
-Status: rev 2, 2026-12-10. Class: **bounded**.
+Status: rev 3, 2026-12-10. Class: **bounded**.
 
 Basis:
 - The findings: `docs/w34-start-timeout-findings.md` (aa680ba; its line citations are corrected in rev 2, see §8).
@@ -12,7 +12,9 @@ changes. Library: pyEzvizApi 2.0.0 (pinned in `spike/ezviz/requirements.txt`). g
 this document are cam1 and cam2 only.
 
 Revision 2 is the fix wave for the spec review of rev 1 (card W-34 A2, `review/w34-spec` c709a2e, verdict revise).
-Each change is marked *(rev 2, Rn/Sn/Nn)*, and §8 logs every finding and what was done with it.
+Each change is marked *(rev 2, Rn/Sn/Nn)*, and §8 logs every finding and what was done with it. Revision 3 takes
+the re-check's small text fixes (card W-34 A3, `review/w34-spec` edfd100, verdict approve_with_changes), marked
+*(rev 3, …)*.
 
 ## 1. Problem
 
@@ -45,7 +47,7 @@ off; they had been read from concatenated listings)*.
 | 4 | login exchange; `login_session` set; plan rendered | library `session.py:1536-1560` (`login_session` at `:1545`, before the render) | as the gap 3 → 5 |
 | 5 | plan step k connected, k = 0..9 (`control-0`…`control-5`, `control-111050`, `play-login`, `media`, `keyframe`) | factory calls 2..11. Call 2 first runs the `login_ok` hook: a ledger fsync and the ffmpeg spawn (`camera.py:94-98`, `main.py:39-47`) | yes: each call's start and connect duration |
 | 6 | step k's send and response read | library `_run_socket_step` (`session.py:1019-1083`) | as the gap: call k+1's start − (call k's start + connect) |
-| 7 | first media packet | `CameraSession.packets()` first yield (`camera.py:118`) | yes |
+| 7 | first media packet | `CameraSession.packets()` first yield (`camera.py:120`) *(rev 3, N11)* | yes |
 | 8 | first IDR handed to ffmpeg | `Output.write_au` sets `_first_idr` (`output.py:100-101`) | yes |
 | 9 | ffmpeg's push is up (go2rtc's wait ends) | ffmpeg writes its RTSP header, then its first packet | **only with D5** |
 | 10 | `published` | first IDR + 5 s (`output.py:103-109`) | yes: already a record |
@@ -399,7 +401,14 @@ only when the keepalive thread reconnects lazily during a long session.
     - `--slow-steps-s 4.5` gives `c` gaps of about 4.5 s and a push about 40 s in *(rev 2, N6: 3.5 s left only about
       2 s above 30 s once K2's 0.5 s probe is on main)*. The observable is go2rtc's `[exec] run rtsp launch=` line,
       not the helper's `published`.
-    - `--no-media` ends at 60 s as `start_timeout`, with 11 `c` pairs and no `pk`, then a logout.
+    - **`--slow-steps-s 8`** ends at 60 s as `start_timeout`: the 8 steps before `media` alone take ≥ 64 s, each
+      reply under the 10 s socket timeout. The record has fewer than 11 `c` pairs and no `pk`, and a `logout` record follows
+      *(rev 3, S10)*.
+    - `--no-media` ends as `session_end` about 10 s after the media step, with 11 `c` pairs and no `pk`, then a
+      logout. The library's first media read times out after the 10 s socket timeout (`SOCKET_TIMEOUT_S`) and raises
+      `PyEzvizError("… media packet read failed")` (`session.py:1435-1444`), which is W-23's E8 (stall > 10 s →
+      `session_end`, W-23 spec `:243`). go2rtc's 60 s timer never fires in this run *(rev 3, S10: rev 1 and 2 said it
+      ends at 60 s as `start_timeout`, which cannot happen)*.
     - P1 ends (`--reject`, `--silent-before-challenge`) send no logout and write no logout record.
     - Every logout mode of D11.
     - D10's SIGTERM timing runs.
@@ -453,13 +462,18 @@ only when the keepalive thread reconnects lazily during a long session.
     The laptop suite checks it (`serve-ezviz.test.sh:391`, check "7 (E13)"), and W-23's run recorded "exactly 1 new
     login" (`docs/w23-findings.md:38`). A SIGTERM in P3 ends the helper as `stop` (W-23 E13,
     `2026-11-16-hub-real-cameras-design.md:248`; `serve-ezviz.test.sh:384`, check "4").
-  - **The sequence, for each camera:**
-    1. Login 1 is the natural start after the deploy.
-    2. Only if login 1 **published** does the controlled restart happen. It ends login 1 as `stop`, and that end
-       writes `st` and a `logout` record. If login 1 did not publish, the restart is not done. The check waits for a
-       natural publish, and the agent adds no login of its own.
-    3. Login 2 is the natural start after the restart. W-33 D4 measures the spacing from the earlier login, so there
-       is no gap. Login 2 must publish, which shows that the logout did no harm.
+  - **The sequence, for both cameras together** *(rev 3, S9: one unit restart ends both helpers at once, so a
+    per-camera gate would let the restart cut the other camera's start short; that `start_timeout` is a rung, and
+    the ladder's next login would be one the check caused)*:
+    1. Login 1 of each camera is its natural start after the deploy.
+    2. The controlled restart happens only when **both** cameras are in P3 at the same moment: `ezviz-ledger.sh`
+       shows `open=P3` for cam1 and for cam2 (read-only, through go-core's master). The restart ends both login 1
+       sessions as `stop`, and each end writes `st` and a `logout` record.
+    3. Until both are in P3, the restart is not done. The check waits for natural publishes, and the agent adds no
+       login of its own. A camera that ends and logs in again by its own ladder while the check waits is not counted
+       as the check's: its newest published session becomes its login 1.
+    4. Login 2 of each camera is its natural start after the restart. W-33 D4 measures the spacing from the earlier
+       login, so there is no gap. Both must publish, which shows that the logout did no harm.
   - **Read-only checks afterwards, for each camera:**
     - login 1's end record has `st` with **at least 11** `c` pairs, the first 11 being the login and the 10 steps,
       plus `pk`, `idr` and `out` (or `fx` absent) *(rev 2, R1)*;
@@ -514,24 +528,29 @@ only when the keepalive thread reconnects lazily during a long session.
 
 ## 7. Acceptance steps (for the card)
 
-- **S1. Agent:** the whole repo suite is green on the laptop under the suite lock, and CI's shellcheck set is clean.
+On the card these are S9-S16, in the same order: spec S1 = card S9, …, spec S8 = card S16. The card's S1-S8 were rev
+1's texts and were removed *(rev 3, N12)*. Each step below gives its card number.
+
+- **S1 (card S9). Agent:** the whole repo suite is green on the laptop under the suite lock, and CI's shellcheck set is clean.
   Report the counts.
-- **S2. Agent:** each of the **ten** D14 mutations turns its test red, and the restored code turns it green. Report
+- **S2 (card S10). Agent:** each of the **ten** D14 mutations turns its test red, and the restored code turns it green. Report
   the evidence in the commit bodies.
-- **S3. Agent:** D5's gate, on the laptop. With the snap's ffmpeg 8 and go2rtc 1.9.14, `st.out` comes 0-1.0 s after
+- **S3 (card S11). Agent:** D5's gate, on the laptop. With the snap's ffmpeg 8 and go2rtc 1.9.14, `st.out` comes 0-1.0 s after
   go2rtc's `launch` line in 3 of 3 runs, or the fallback is recorded and the controller told.
-- **S4. Agent:** fake camera with **`--slow-steps-s 4.5`** and go2rtc 1.9.14 with `#starttimeout=60`: go2rtc's
+- **S4 (card S12). Agent:** fake camera with **`--slow-steps-s 4.5`** and go2rtc 1.9.14 with `#starttimeout=60`: go2rtc's
   `[exec] run rtsp launch=` line comes between 30 and 60 s. The same run against `#starttimeout=30` ends as
   `start_timeout` *(rev 2, N6)*.
-- **S5. Agent:** SIGTERM timing (D10). 20 runs each in P2 and P3, with the logout silent. In every run: the exit
+- **S5 (card S13). Agent:** SIGTERM timing (D10). 20 runs each in P2 and P3, with the logout silent. In every run: the exit
   comes ≤ 4.5 s after the SIGTERM with **status 0**, the end record is present, and a **`logout` record (`tmo` or
   `skip`)** is present *(rev 2, S1)*.
-- **S6. Agent:** privacy. Grep every ledger and stderr line from S3-S5 for the fake camera's serial, host, port and
+- **S6 (card S14). Agent:** privacy. Grep every ledger and stderr line from spec S3-S5 (card S11-S13) *(rev 3,
+  N12)* for the fake camera's serial, host, port and
   code: 0 hits. `st` holds only D1's keys and integers.
-- **S7. Agent, on his go:** D15's real-camera check through a go2rtc unit restart, causing at most 2 logins per
-  camera, with the restart only after login 1 published. Report for each camera: `st` (at least 11 `c` pairs), the
+- **S7 (card S15). Agent, on his go:** D15's real-camera check through a go2rtc unit restart, causing at most 2 logins per
+  camera, with the restart only after **both** cameras' login 1 published (both `open=P3` at once) *(rev 3, S9)*.
+  Report for each camera: `st` (at least 11 `c` pairs), the
   logout's `res` and `sent` next to the session's length, and whether login 2 published *(rev 2, R1, R2, S4)*.
-- **S8. Him:** after the deploy, both cameras show live video in Home Assistant. *(yours: his eyes)*
+- **S8 (card S16). Him:** after the deploy, both cameras show live video in Home Assistant. *(yours: his eyes)*
 
 ## 8. Revision log
 
@@ -559,3 +578,12 @@ only when the keepalive thread reconnects lazily during a long session.
 | N8: `probe.py:287` | ✔ | D5: the options go after the input |
 | N9: rollback pin | ✔ `test_helper_w27.py:10-12` | D16 pinned with the frozen W-23 policy |
 | N10: order mutation | ✔ | D9's order test and mutation 10 |
+
+**Rev 3** (the re-check of rev 2, edfd100). Each claim was re-checked in its source first.
+
+| Finding | Re-checked | Change |
+|---|---|---|
+| S9: one unit restart ends both helpers, but D15's sequence was per camera | ✔ the restart SIGTERMs the whole unit, so both helpers end at once | D15's sequence is now for both cameras together: restart only when both show `open=P3` at once; no added login while waiting; a camera's own ladder login while waiting is not the check's. Card S15's text says "both cameras' login 1 published" |
+| S10: `--no-media` cannot end at 60 s as `start_timeout` | ✔ `session.py:1435-1444` (a failed media read raises `PyEzvizError`), `read_first_media` defaults to True (`session.py:725, 830`), `classify` returns `session_end` (`camera.py:154`), W-23 E8 (spec `:243`) | D14: the 60 s `start_timeout` run uses `--slow-steps-s 8` (8 steps before `media` ≥ 64 s, each reply under 10 s); `--no-media` expects `session_end` about 10 s after the media step, 11 `c` pairs, no `pk`, then a logout |
+| N11: §2 row 7 cites the `def` | ✔ `camera.py:118` is `def packets`, the yield is `:120` | §2 row 7 cites `:120` |
+| N12: privacy step numbering | ✔ the card's steps are S9-S16 after the controller removed S1-S8 | §7 gives each step's card number; S6 (card S14) names spec S3-S5 = card S11-S13 |
