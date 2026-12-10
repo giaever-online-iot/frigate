@@ -90,15 +90,16 @@ def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> De
     latched = latch_file or auth or row >= C.LATCH_ROW
     latch_now = latched and not latch_file and not any(r["ev"] == "latch" for r in tail)
 
-    # Ladder (D4): a reset puts k back to 0 BEFORE the session's own end is counted, so the next rung
-    # after a reset waits LADDER_S[0] = 60 s ("resets TO 60 s", SF1).
+    # Ladder (D4, D3, D3b): a reset (60 min idle, or ANY published session, D3b) puts k back to 0 BEFORE
+    # the session's own end is counted, so the next rung after a reset waits LADDER_S[0] = 60 s ("resets
+    # TO 60 s", SF1). Every rung after the third waits LADDER_S[-1] (D3); the hourly ceiling is the cap.
     k, prev_a = 0, None
     for s in sess:
         if prev_a is not None and s["a"] - prev_a >= C.LADDER_RESET_IDLE_S:
             k = 0
         prev_a = s["a"]
-        if s["published"] is not None and s["end"]["t"] - s["published"] >= C.LADDER_RESET_PUBLISHED_S:
-            k = 0
+        if s["published"] is not None:
+            k = 0                                       # D3b: any published session resets the ladder
         if _effect(s) == "rung":
             k += 1
 
@@ -109,10 +110,7 @@ def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> De
         if eff == "rung":
             if attempts and now - attempts[-1] >= C.LADDER_RESET_IDLE_S:
                 k = min(k, 1)                           # 60 min with no attempt: back to the 60 s rung
-            if k <= len(C.LADDER_S):
-                wait_end = e + C.LADDER_S[k - 1]
-            elif len(attempts) >= n:                    # rung 4+: until the window allows (P7)
-                wait_end = attempts[-n] + C.WINDOW_S
+            wait_end = e + C.LADDER_S[min(k, len(C.LADDER_S)) - 1]   # D3: repeats the last rung
         elif eff == "fixed":
             wait_end = e + C.FIXED_WAIT_S
 

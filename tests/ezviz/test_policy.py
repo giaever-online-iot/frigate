@@ -56,9 +56,10 @@ class TestTEnd(unittest.TestCase):
         self.assertIsNone(d2.synthetic)
         self.assertEqual(d2.next_allowed, d.next_allowed)
 
-    def test_E6_published_resets_row(self):
+    def test_E6_published_resets_the_ladder(self):                      # replaces test_E6_published_resets_row
         recs = P2(0, "start_timeout") + P2(1000, "start_timeout") + P3(2000, "stop", 100) + P2(3000, "start_timeout")
-        self.assertEqual(at(recs, 9000).cls, "ok")
+        self.assertEqual((at(recs, 3010).cls, at(recs, 3010).next_allowed), ("budget_wait", T0 + 3069))
+        self.assertEqual(at(recs, 9000).cls, "ok")                       # the old E6 assertion still holds
 
     def test_E7_E8_E9_E10_each_add_one(self):                           # K3
         for ev in ("start_timeout", "session_end", "output_end", "protocol_fail"):
@@ -113,12 +114,23 @@ class TestBudget(unittest.TestCase):
         recs = [R(0, "attempt"), R(100, "net_fail", syn=True), R(200, "attempt"), R(205, "net_fail"), R(206, "latch")]
         self.assertEqual(at(recs, 300).attempts_in_window, 2)
 
-    def test_ladder_climbs_60_300_900_then_window(self):
+    def test_ladder_climbs_60_300_900_then_repeats_900(self):        # D3 (A2 F1), replaces ..._then_window
         recs, got = [], []
-        for t in (0, 61, 362, 3600):                                   # each attempt at its allowed time
+        for t in (0, 61, 362, 3600):                                    # each attempt at its allowed time
             recs += [R(t, "attempt"), R(t + 1, "net_fail")]
             got.append(at(recs, t + 2, ceiling=3).next_allowed - T0)
-        self.assertEqual(got, [61, 362, 3600, 3661])                   # rung 3 (900 s) is inside the cap here
+        self.assertEqual(got, [61, 362, 3600, 4501])                    # the ceiling of 3 holds rung 3; rung 4 waits 900
+        recs, got, t = [], [], 0.0                                      # at the default ceiling: the ladder alone
+        for _ in range(6):
+            recs += [R(t, "attempt"), R(t + 1, "net_fail")]
+            t = at(recs, t + 2).next_allowed - T0
+            got.append(t)
+        self.assertEqual(got, [61, 362, 1263, 2164, 3065, 3966])        # S1: after the third rung, 900 s each time
+
+    def test_D3b_a_published_session_resets_the_ladder_to_60(self):     # D3b, S1
+        recs = P1(0) + P1(61) + P1(362) + [R(1263, "attempt"), R(1265, "login_ok"), R(1270, "published"),
+                                             R(1280, "session_end")]   # three rungs, then 10 s published, then a drop
+        self.assertEqual(at(recs, 1281).next_allowed, T0 + 1340)        # 60 s after its end, not 900 s
 
     def test_third_rung_waits_900(self):                               # older attempts: the cap does not bind
         self.assertEqual(at(P1(0) + P1(3000) + P1(3400), 3402).next_allowed, T0 + 3401 + 900)
@@ -132,7 +144,7 @@ class TestBudget(unittest.TestCase):
         self.assertEqual(at(recs, 3970).next_allowed, T0 + 3963 + 60)
 
     def test_ladder_back_to_60_s_at_decision_time_after_idle_hour(self):
-        recs = P1(0) + P1(61) + P3(362, "session_end", 3138)          # k=3: wait until 3500 + 900
+        recs = P1(0) + P1(61) + P2(362, "session_end", end_after=3138)   # k=3: wait until 3500 + 900
         self.assertEqual(at(recs, 3961).next_allowed, T0 + 4400)       # 3599 s since the last attempt
         self.assertTrue(at(recs, 3962).allow)                          # 3600 s: rung back to 60 s, long past
 
