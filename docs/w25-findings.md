@@ -252,6 +252,97 @@ recordings with sound:**
   sends its consumers no RTCP sender report, so ffmpeg bases each stream on its own first packet and a consumer that
   misses the start of one stream measures a shifted pair.
 
+## R8. Spec-change note (Task 11, 2026-12-10)
+
+Proposals for the spec review, from laptop runs against the fake camera (snap ffmpeg n8.1.1, go2rtc 1.9.14, under the
+suite lock, private helper copies, nothing in the helper changed in the repo). R7 has the gate's first runs; every
+other command and number is in the build's Task 11 report (sections Diagnostic B, C, D and "Gate numbers").
+
+**A. Gate S3(d), P2 and P3b.**
+
+- *The video-only baseline (today's helper and argv), `--input generic`, 2 runs, 10 restarts:*
+  - each restart is 5.77-7.59 s with no stream (go2rtc's log, `session_end` to the next `launch=`);
+  - detect stalls 6.0-7.5 s;
+  - max segment gap 16.5 and 15.0 s;
+  - P1 and P3 pass. P0's order and P4 do not apply without audio.
+- *K2* (`-analyzeduration 500000` on the helper ffmpeg's input, with `-muxdelay 0`), switch on, 4 runs:
+  - restart outage 1.15-2.63 s;
+  - P3b passes 4/4: no stall over 5 s;
+  - P2 passes 1/4. The 3 failures are all 13.0 s and all on the first segment, with no restart in that gap. Gaps that
+    hold a restart are at most 11.5 s.
+- *Proposal, by the decision rule.* K2 does not pass at today's bounds, so: loosen the bounds from the baseline, with
+  margin.
+  - **P3b: no stall over 10 s** (measured up to 7.5 s).
+  - **P2: a segment at least every 20 s** (10 s segment + 2 s keyint + 8 s outage; measured up to 16.5 s).
+  - Neither bound comes near R7's failure (Frigate's 120-s record watchdog).
+- *What K2 still gains:*
+  - restarts about 4.5 s shorter;
+  - no detect stall over 5 s;
+  - the crushed audio at a session start (see C) falls from about 4 s to 0.8 s.
+  - With K2 the bounds could be P3b 5 s and P2 14 s.
+- *K2's detection on the fake.* 23 sessions found video (hevc 1920x1080 25 fps) and, with the switch on, audio (aac LC
+  16000 mono) every time. That includes audio starting 1 or 3 s late and a first IDR 1 s late. go2rtc's medias and the
+  published line were as expected each time.
+  - Late camera audio cannot reach the probe: the helper writes silence from the first IDR. A late IDR only delays the
+    probe's start.
+- *K2 risks the fake cannot show:*
+  - a slow or late first IDR, or parameter sets not on the first IDR;
+  - camera audio timing, unknown until GB;
+  - a stream missing from go2rtc's view: `-map 0:a?` drops an audio stream that 0.5 s of probing missed, which changes
+    the track set (D5′);
+  - wrong parameters from a short probe, such as the fps of a variable-rate camera.
+- *Proposed real-camera acceptance step for K2.* Belongs in gate GB (Task 4, the real-camera probe), with a repeat in
+  the hub soak; the controller decides.
+  - What to run: per camera, ≥ 10 helper sessions with the K2 argv, with the switch on and off, and the helper
+    ffmpeg's input logged at info (a diagnostic copy: production logs at error to /dev/null).
+  - Pass, in every session: ffmpeg's input lists HEVC at the camera's GB-measured size and fps, and (switch on)
+    `aac (LC), 16000 Hz, mono`; no "could not find codec parameters"; go2rtc's producer medias are H265
+    (+ MPEG4-GENERIC/16000); `published audio=` is as GB expects; a fresh consumer decodes ≥ 0.9 × fps for 10 s.
+  - Any failure: drop K2 and keep the loosened bounds.
+
+**B. The switch-on argv gains `-muxdelay 0` (before `-f rtsp`).** It packs one AAC frame per RTP packet; today's
+default packs up to 0.7 s.
+- At the Frigate-shaped (generic) consumer: S2 lip-sync 632 / 632 ms before, 28 / 32 ms after (25-27 ms in later
+  runs).
+- S3(b) A3 m5 count: 649 before, 22 after (all at the session start).
+- Audio bursts: 11 frames every 0.72 s before, 1 frame every 64-80 ms after.
+- The fresh consumer is unchanged (60 ms), and video only is unchanged.
+- `-max_delay 0` does the same on this build.
+
+**C. The start-up DTS lines and the A3 m5 check.**
+- *Cause:* the helper ffmpeg's input probe. It publishes about 6 s after its start and then sends its backlog at once:
+  35-55 video and 17-64 audio packets reach the consumer in 0.3 s. A consumer that joins after the start sees none
+  (0/3).
+- *Not the cause:* the silence fill (no audio gap: 4, 8, 7 lines), and AAC before the first IDR (there is none).
+- go2rtc amplifies the lines: 1-4 without it, against 19 with it in the same wave.
+- Candidates (DTS lines per run):
+  - `-muxdelay 0` alone: 2-42;
+  - K1, ignore the first 2 s: 0 in every run (a 1-s window leaves 8 and 4 in two runs);
+  - K2: 0-5;
+  - K3, drop audio for 1 s after the IDR: 31-48. K3 also puts a fresh consumer's audio 0.7-1.0 s early: rejected.
+- **Proposal: K1. The A3 m5 check ignores the first 2 s of each consumer's session.** That covers Non-monotonic DTS
+  lines with audio DTS under 2 s, plus the segment muxer's one-time `Timestamps are unset in a packet for stream 0`.
+  That line appears whenever the consumer catches the first IDR, **with the switch off too**, so the check as written
+  cannot pass even for today's video-only stream.
+
+**D. Video arrival with the switch on: no harm to detection.** Frigate-shaped detect output (`-r 5`), 3 runs per
+config, about 55 s each:
+- detect 5.00 fps on and off (minimum 5-s window 4.8);
+- no stall over 1 s;
+- no dropped or duplicated frame (each detect frame mapped to its source frame).
+- What the switch changes: about 25 % of detect frames take a neighbouring source frame (±40 ms; on 73.6 % exactly
+  every 5th source frame, off 100 %), because arrival jitters to a p95 of 65 ms instead of 40 ms.
+- `-max_interleave_delta` 500000, 100000 and 1 change the < 5 ms clumps (37 % to 0 %) but not the jitter or the
+  detect pattern. **No interleave change.**
+
+**go2rtc 1.9.14 and the helper's stderr.** go2rtc writes an exec child's stderr to its log only at `log: exec: debug`.
+The production config logs at info, so the hub's go2rtc log carries no `published audio=` line, and the ledger's
+`published` record has no audio field.
+- For S3(d): P0 reads the session order from those lines, so the harness runs go2rtc at exec debug. That is a test
+  setting, not production's.
+- For H-step evidence of `audio=on|silent|off`: either raise go2rtc's exec log to debug for the H-step, or have the
+  ledger's `published` record carry the audio status (a code change). The spec should name which.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
