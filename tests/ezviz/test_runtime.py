@@ -29,6 +29,9 @@ class TestRuntime(unittest.TestCase):
     def test_budget_constants(self):
         self.assertEqual((C.CAP_ATTEMPTS, C.WINDOW_S, C.SPACING_S, C.LADDER_S, C.LATCH_ROW), (3, 3600, 60, (60, 300, 900), 3))
 
+    def test_limits_constants(self):
+        self.assertEqual((C.DEFAULT_LOGINS_PER_HOUR, C.MAX_LOGINS_PER_HOUR, C.W23_LOGINS_PER_HOUR), (60, 60, 3))
+
     def test_exit_codes(self):
         self.assertEqual((C.EXIT_STOP, C.EXIT_TEMP, C.EXIT_AUTH, C.EXIT_CONFIG, C.EXIT_USAGE), (0, 75, 77, 78, 64))
 
@@ -52,6 +55,7 @@ class TestRuntime(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SNAP": "/s", "SNAP_DATA": "/d", "SNAP_COMMON": "/c"}):
             self.assertEqual(str(paths.camera_dir()), "/d/ezviz/cameras")
             self.assertEqual(str(paths.state_dir()), "/c/ezviz/state")
+            self.assertEqual(str(paths.limits_file()), "/c/ezviz/limits.json")
             self.assertEqual(paths.ffmpeg(), "/s/usr/lib/ffmpeg/8.0/bin/ffmpeg")
 
 
