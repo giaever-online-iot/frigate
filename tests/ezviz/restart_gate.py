@@ -16,7 +16,9 @@ Sources (--source):
 
 Pass (spec S3(d)), over a run of --sessions sessions (plan fix log A3: I1, m12, m14):
   P0 at least MIN_RESTARTS (3) restarts of the source, and the sessions played include on -> silent -> on in that
-     order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log), when audio is on;
+     order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log), when audio is on.
+     With the switch off (every published line `audio=off`) the run wants no audio: P0 asks for restarts only, P4 is
+     not assessed (spec D22);
   P1 the consumer's stderr has no muxer error (`Error muxing`, `pts/dts pair unsupported`, `non monotonically`);
   P2 a new segment at least every SEGMENT_S + --keyint-s + RESTART_OUTAGE_S seconds (10 + 2 + 8 = 20 s at a 2-s
      keyframe interval: a segment starts only at a keyframe, and one helper restart costs up to 8 s; spec D15), and
@@ -198,6 +200,16 @@ def published_states(go2rtc_log: str) -> list:
     return PUBLISHED.findall(go2rtc_log)
 
 
+def wants_audio(record: str, source: str, kinds, played) -> bool:
+    """Whether the run is judged on P0's on -> silent -> on order and P4 (spec D22): never with --record video; in
+    exec mode unless every published line (at least one) says off; in synth mode when a session has audio."""
+    if record != "full":
+        return False
+    if source == "exec":
+        return not (played and all(s == "off" for s in played))
+    return any(k in ("av", "s") for k in kinds)
+
+
 def has_on_silent_on(played: list) -> bool:
     want, i = ["on", "silent", "on"], 0
     for st in played:
@@ -309,13 +321,13 @@ def main(argv=None) -> int:
         done = sorted(segdir.glob("*.mp4"))[:-1]       # the newest one is still being written
         streams = subprocess.run([t["fp"], "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
                                   str(done[-1])], capture_output=True, text=True).stdout if done else ""
-        want_audio = a.record == "full" and (a.source == "exec" or any(k in ("av", "s") for k in kinds))
         (work / "frames.txt").write_text("".join("%.1f %d\n" % x for x in w.frames))
         (work / "segs.txt").write_text("".join("%.1f %s\n" % (t, n) for n, t in sorted(w.segs.items(), key=lambda x: x[1])))
         if a.source == "synth":
             played = [STATE_OF[kinds[min(i, len(kinds) - 1)]] for i in range(len(starts))]
         else:
             played = published_states((work / "go2rtc.log").read_text(errors="replace"))
+        want_audio = wants_audio(a.record, a.source, kinds, played)
         if not valid(starts, w):
             print("restart-gate: INVALID source=%s: the source never started or the consumer got no frame "
                   "(restarts at %s; frames %d)" % (a.source, tuple(round(x, 1) for x in starts),

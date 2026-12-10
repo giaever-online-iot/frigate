@@ -132,6 +132,28 @@ class Judge(unittest.TestCase):
         self.assertNotIn("P4", run(audio=False, played=["off"] * 5, streams="video\n"))
 
 
+class WantAudio(unittest.TestCase):                                         # rev 4, spec D22
+    def test_exec_with_the_switch_off_wants_no_audio(self):
+        self.assertFalse(rg.wants_audio("full", "exec", (), ["off", "off", "off", "off"]))
+
+    def test_exec_without_a_published_line_still_wants_audio(self):        # a lost log is not a video-only run
+        self.assertTrue(rg.wants_audio("full", "exec", (), []))
+
+    def test_exec_with_any_audio_session_wants_audio(self):
+        self.assertTrue(rg.wants_audio("full", "exec", (), ["off", "on", "off"]))
+        self.assertTrue(rg.wants_audio("full", "exec", (), ["silent"]))
+
+    def test_synth_and_record_video_as_before(self):
+        self.assertTrue(rg.wants_audio("full", "synth", ("v", "av"), []))
+        self.assertFalse(rg.wants_audio("full", "synth", ("v",), []))
+        self.assertFalse(rg.wants_audio("video", "exec", (), ["on"]))
+
+    def test_switch_off_run_passes_without_p0_order_and_p4(self):          # judge() as main() now calls it
+        v = run(audio=rg.wants_audio("full", "exec", (), ["off"] * 5), played=["off"] * 5, streams="video\n")
+        self.assertTrue(v["P0"])
+        self.assertNotIn("P4", v)
+
+
 class Commands(unittest.TestCase):
     def test_frigate_command_shape(self):                                     # Frigate 0.18.2 _get_ffmpeg_cmd order
         c = rg.frigate_cmd("ff", "rtsp://127.0.0.1:1/cam1", "generic", rg.Path("/s"))
