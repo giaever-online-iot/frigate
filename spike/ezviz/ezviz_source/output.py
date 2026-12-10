@@ -69,6 +69,7 @@ class Output:
         self._audio = audio
         self.meta = None                                     # the camera's 0x43 (rate, channels), set by audio_meta
         self._first_idr = None
+        self._idr_status = None                              # what AudioTrack.start() returned at the first IDR
         self._reported = False
         argv = child_argv(ffmpeg, url, mode, audio is not None)   # an unsupported mode raises before any spawn
         self._clock, self._mux = ((mpegts.RtpClock(), mpegts.TsMuxer(audio=audio is not None)) if mode == "rtp"
@@ -100,7 +101,7 @@ class Output:
         if first:
             self._first_idr = self._now()
             if self._audio is not None:
-                self._audio.start(self.meta, pts)            # silence from this IDR's PTS (A3 I4)
+                self._idr_status = self._audio.start(self.meta, pts)   # silence from this IDR's PTS (A3 I4)
         if self._audio is not None:
             self._write_frames(self._audio.on_video(pts, ts, self._clock.rebases != rebases))
 
@@ -122,6 +123,12 @@ class Output:
     def audio_status(self):
         """"off" without a track; with one, None until the first IDR is written, then "on" or "silent"."""
         return "off" if self._audio is None else self._audio.status
+
+    @property
+    def audio_status_at_idr(self):
+        """The track's status at the first IDR (spec 5.5: audio=on is "0x43 known by the first IDR"): "off" without a
+        track, None before the first IDR."""
+        return "off" if self._audio is None else self._idr_status
 
     def audio_counters(self):
         """The track's counters (AudioTrack.counters), or None without a track."""

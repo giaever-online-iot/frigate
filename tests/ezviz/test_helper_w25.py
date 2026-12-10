@@ -2,9 +2,11 @@
 import _path  # noqa: F401
 import json
 import re
+import unittest
 
-from fixtures import Helper, HelperCase
-from ezviz_source import output
+import fixtures
+from fixtures import Helper, HelperCase, desc43, rfc3640, rtp_body, tlvs
+from ezviz_source import audio, main, output
 from test_mpegts import packets, pmt_entries
 
 
@@ -37,7 +39,7 @@ class HelperW25(HelperCase):
         self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100), (0x0F, 0x0101)])
         self.assertGreater(sum(1 for p in packets(ts) if p["pid"] == 0x0101 and p["pusi"]), 50)   # ~5 s of silence
         self.assertRegex(h.stderr, r"ezviz-source cam1: stop audio frames=0 silent=[1-9][0-9]* gaps=0 "
-                                   r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+\n")
+                                   r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+ late_meta=0 errors=0\n")
 
     def test_bad_third_argument_is_usage(self):
         for extra in (["audio=on"], ["AUDIO"], ["audio", "x"]):
@@ -47,3 +49,56 @@ class HelperW25(HelperCase):
                 self.assertEqual(h.rc, 64, h.stderr)
                 self.assertEqual(h.new(), [])                               # no ledger write
                 self.assertIn("ezviz-source: usage: ezviz-source <name> <rtsp://127.0.0.1:...> [audio]\n", h.stderr)
+
+
+URL = "rtsp://127.0.0.1:8554/cam1"
+IDR = b"\x00\x00\x00\x01\x26\x01\x80abc"
+VALID = rtp_body(104, 1, 0, rfc3640(b"\x01" * 9), ext=tlvs(desc43(16000, 1)))      # a valid AAC body with a matching 0x43
+
+
+class AudioStep(unittest.TestCase):
+    """The audio part of the per-body step, in process (the fake camera has no valid audio until Task 10)."""
+
+    def setUp(self):
+        tmp = str(fixtures.tmpdir(self))
+        self.h = main.Helper("cam1", URL, True)
+        self.h.out = output.Output(fixtures.fake_ffmpeg(tmp), URL, mode="rtp", audio=audio.AudioTrack())
+        self.addCleanup(self.h.out.close, 0.2)
+
+    def test_late_0x43_within_the_hold_publishes_silent_and_counts_late_meta(self):   # spec 5.5 / review m3
+        self.h.out.write_au(IDR, True, 0)
+        self.h._audio_step(VALID, {})                                    # the 0x43 arrives after the first IDR
+        self.assertEqual(self.h.out.audio_status, "on")
+        self.assertEqual(self.h._published_text(), "published audio=silent aac/16000/1")   # as at the first IDR
+        self.assertRegex(self.h._audio_end(), r" skew_ms=-?[0-9]+ late_meta=1 errors=0$")
+
+    def test_0x43_known_at_the_first_idr_publishes_on(self):
+        self.h._audio_step(VALID, {})                                    # before any IDR: stored
+        self.h.out.write_au(IDR, True, 0)
+        self.assertEqual(self.h._published_text(), "published audio=on aac/16000/1")
+        self.assertRegex(self.h._audio_end(), r" late_meta=0 errors=0$")
+
+    def test_an_audio_path_exception_is_counted_and_the_session_goes_on(self):          # D6
+        self.h.out.write_au(IDR, True, 0)
+
+        def boom(body, desc):
+            raise ValueError("synthetic")
+        self.h.route.push = boom
+        self.h._audio_step(VALID, {})
+        self.h._audio_step(VALID, {})
+        self.h.out.write_au(IDR, True, 3600)                              # video keeps flowing
+        self.assertRegex(self.h._audio_end(), r" errors=2$")
+
+    def test_ffmpeg_exit_is_not_swallowed(self):
+        def boom(body, desc):
+            raise output.OutputStalled("x")
+        self.h.route.push = boom
+        with self.assertRaises(output.OutputStalled):
+            self.h._audio_step(VALID, {})
+
+    def test_switch_off_published_text_and_no_suffix(self):
+        h = main.Helper("cam1", URL)
+        h.out = output.Output(fixtures.fake_ffmpeg(str(fixtures.tmpdir(self))), URL, mode="rtp")
+        self.addCleanup(h.out.close, 0.2)
+        self.assertEqual(h._published_text(), "published audio=off")
+        self.assertEqual(h._audio_end(), "")

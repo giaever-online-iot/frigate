@@ -26,6 +26,7 @@ class Helper:
     def __init__(self, name: str, url: str, audio: bool = False):
         self.name, self.url, self.audio = name, url, audio
         self.route = aac.AacRoute() if audio else None     # W-25: no route at all with the switch off
+        self.meta, self.audio_errors = None, 0
         self.phase, self.attempt_t, self.lp = "P0", None, None
         self.cam, self.sess, self.out = None, None, None
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
@@ -53,8 +54,27 @@ class Helper:
         with signals.critical():
             self._append("published")
             self.phase = "P3"                             # SF2
-        st = self.out.audio_status                        # "on", "silent" (a track exists from the first IDR) or "off"
-        gate.say(self.name, "published audio=%s" % (st if st == "off" else f"{st} aac/16000/1"))
+        gate.say(self.name, self._published_text())
+
+    def _published_text(self) -> str:
+        """audio=on only if the 0x43 matched at the first IDR (spec 5.5); a later silent->on is late_meta on the end line."""
+        st = self.out.audio_status_at_idr                 # "on", "silent" (a track exists from the first IDR) or "off"
+        return "published audio=%s" % (st if st == "off" else f"{st} aac/{C.AUDIO_RATE}/{C.AUDIO_CHANNELS}")
+
+    def _audio_step(self, body: bytes, desc: dict) -> None:
+        """The audio part of one body (plan Task 9). D6: audio never ends a session, so any exception but an ffmpeg
+        exit or stall is counted (errors on the end line, no payload byte anywhere) and the session goes on."""
+        try:
+            got = self.route.push(body, desc)
+            if self.route.meta is not None and self.route.meta != self.meta:
+                self.meta = self.route.meta
+                self.out.audio_meta(self.meta)
+            if got:
+                self.out.write_audio(*got)
+        except (output.OutputStalled, output.FfmpegExited):
+            raise
+        except Exception:                                 # noqa: BLE001
+            self.audio_errors += 1
 
     # --- the session -------------------------------------------------------------------------------------
     def run(self):
@@ -67,7 +87,6 @@ class Helper:
             self.sess = camera.CameraSession(self.cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S,
                                              on_login_ok=self.on_login_ok)
             reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
-            meta = None
             last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
             with self.sess:
                 for body in self.sess.packets():
@@ -75,13 +94,8 @@ class Helper:
                         for au, idr, au_ts in aus.push_ts(nal, ts):   # C16: is_idr; T21: the AU's RTP ts
                             self.out.write_au(au, idr, au_ts)
                             last_au = time.monotonic()
-                    if self.route is not None:                # W-25 5.6: after the video loop, so a 0x45 in this body counts
-                        got = self.route.push(body, reasm.descriptors())
-                        if self.route.meta is not None and self.route.meta != meta:
-                            meta = self.route.meta
-                            self.out.audio_meta(meta)
-                        if got:
-                            self.out.write_audio(*got)
+                    if self.route is not None:                # after the video loop, so a 0x45 in this body counts (plan Task 9)
+                        self._audio_step(body, reasm.descriptors())
                     if self.phase == "P2" and self.out.published_due():
                         self._published()
                     now = time.monotonic()
@@ -121,16 +135,16 @@ class Helper:
         return self.why[1] if self.why is not None and self.why[0] == ev else None
 
     def _audio_end(self) -> str:
-        """W-25 5.7: the audio counters, only with the switch on. Never raises (the ledger record is written)."""
+        """W-25 5.6: the audio counters, only with the switch on. Never raises (the ledger record is written)."""
         try:
             c = self.out.audio_counters() if self.out is not None else None
             if c is None:
                 return ""
-            d = dict.fromkeys(("shape", "size"), 0) | {k: self.route.drops[k] for k in ("shape", "size")}
+            d = {k: self.route.drops[k] for k in ("shape", "size")}      # a Counter: absent is 0
             d |= {k: c["drops"].get(k, 0) for k in ("nometa", "late", "mutation")}
-            return (" audio frames=%d silent=%d gaps=%d drops=%s rebases=%d skew_ms=%d"
+            return (" audio frames=%d silent=%d gaps=%d drops=%s rebases=%d skew_ms=%d late_meta=%d errors=%d"
                     % (c["frames"], c["silent"], c["gaps"], ",".join(f"{k}:{v}" for k, v in d.items()),
-                       c["rebases"], c["skew_ms"]))
+                       c["rebases"], c["skew_ms"], c["late_meta"], self.audio_errors))
         except Exception:                                    # noqa: BLE001
             return ""
 
