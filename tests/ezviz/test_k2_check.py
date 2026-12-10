@@ -31,8 +31,17 @@ class InputStreams(unittest.TestCase):
     def test_switch_on_input(self):
         self.assertEqual(k.input_streams(ON_LOG), {"video": (1920, 1080, 25.0), "audio": (16000, "mono"), "nocodec": 0})
 
-    def test_the_output_section_is_not_read(self):                        # OFF_LOG's output still lists audio
+    def test_the_output_section_is_not_read(self):    # order of this suite's logs (Stream mapping first): OFF_LOG's output lists audio
         self.assertIsNone(k.input_streams(OFF_LOG)["audio"])
+
+    def test_the_output_section_is_not_read_in_the_old_log_order(self):   # older ffmpeg: Output #0 before Stream mapping
+        head, rest = OFF_LOG.split("Stream mapping:\n")
+        mapping, output = rest.split("Output #0")
+        swapped = head + "Output #0" + output + "Stream mapping:\n" + mapping
+        self.assertLess(swapped.index("Output #0"), swapped.index("Stream mapping:"))
+        self.assertIn("Audio: aac (LC), 16000 Hz", swapped)                # the output's audio line is there to be misread
+        self.assertIsNone(k.input_streams(swapped)["audio"])
+        self.assertEqual(k.input_streams(swapped)["video"], (1920, 1080, 25.0))
 
     def test_codec_parameter_line(self):
         log = ON_LOG + "[mpegts @ 0x1] Could not find codec parameters for stream 1 (Audio: aac)\n"
