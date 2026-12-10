@@ -597,9 +597,10 @@ scen_S3e() {
 }
 
 # ---------------------------------------------------------------- S3(d): the GATE (D14) on the real helper
-# MODE: gate | nowallclock (S3dm1) | nosilent (S3dm2) | emptyledger (S3dm3) | slowrestart (S3dm4)
+# MODE: gate | nowallclock (S3dm1) | nosilent (S3dm2) | emptyledger (S3dm3) | slowrestart (S3dm4) | noaudioarg (S3dm5)
 scen_S3d() {
-  local id=$1 mode=$2 E=$T/$1 rg=$REPO/tests/ezviz/restart_gate.py sess=1,0,1,1,1 led rc out pred d
+  local id=$1 mode=$2 E=$T/$1 rg=$REPO/tests/ezviz/restart_gate.py sess=1,0,1,1,1 led rc out pred d arg=" audio"
+  [ "$mode" = noaudioarg ] && arg=""
   if [ "$mode" = slowrestart ]; then mkenv "$id" budget+slowrestart; else mkenv "$id" budget; fi
   [ "$mode" = nosilent ] && sess=1,1,1,1,1
   start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --close-after-s 25 --desc43-sessions "$sess"
@@ -615,7 +616,7 @@ scen_S3d() {
   mkdir -p "$E/tmp"
   # shellcheck disable=SC2016  # $0 and $@ belong to the inner sh
   spawn "$E/pg.gate" "$E/gate.out" "$E/gate.err" sh -c '"$@"; echo "$?" > "$0"' "$E/gate.rc" \
-    env TMPDIR="$E/tmp" SNAP="$E/snap" SNAP_DATA="$E/data" SNAP_COMMON="$E/common" "$PY" -I "$rg" --source exec --exec "$E/snap/bin/ezviz-source cam1 {output} audio" \
+    env TMPDIR="$E/tmp" SNAP="$E/snap" SNAP_DATA="$E/data" SNAP_COMMON="$E/common" "$PY" -I "$rg" --source exec --exec "$E/snap/bin/ezviz-source cam1 {output}$arg" \
     --starts-ledger "$led" --input generic --record full --keyint-s 2 --run-s 150 --keep > /dev/null
   wait_gone "$(cat "$E/pg.gate")" 400
   rc=$(cat "$E/gate.rc" 2>/dev/null)
@@ -623,11 +624,16 @@ scen_S3d() {
   printf '%s\n' "$out" | sed "s/^/evidence - $id: /"
   echo "evidence - $id: published lines in go2rtc's log: $(cat "$E"/tmp/w25-gate-*/go2rtc.log 2>/dev/null | grep -o 'published audio=[a-z]*' | sed 's/published audio=//' | tr '\n' ' ')"
   echo "evidence - $id: ledger: $(t evs "$(ledger "$E")")"
+  pred=$(( $(printf '%s\n' "$out" | grep -Ec '^restart-gate: PASS source=exec .* restarts=[3-9]$') \
+         + $(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P0 >= 3 restarts, on -> silent -> on ') \
+         + $(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P4 ') ))
   case "$mode" in
     gate)
-      pred=$(printf '%s\n' "$out" | grep -Ec '^restart-gate: PASS source=exec .* restarts=[3-9]$')
-      check "S3(d) GATE (D14): restart_gate --source exec on the real helper, on -> silent -> on -> on -> on -> restart-gate: PASS ... restarts=[3-9], exit 0 [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
-        "1 0" "$pred $rc" ;;
+      check "S3(d) GATE (D14): restart_gate --source exec on the real helper: PASS ... restarts=[3-9], P0 names on -> silent -> on, P4 ok (rev 5, m3), exit 0 [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
+        "3 0" "$pred $rc" ;;
+    noaudioarg)
+      check "S3dm5 (rev 5, review m3): the exec line without ' audio' -> restart_gate may PASS by D22, but S3(d)'s own check does not [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
+        0 "$([ "$pred" = 3 ] && echo 1 || echo 0)" ;;
     nowallclock)
       check "S3dm1: without -use_wallclock_as_timestamps 1 in INPUTS[\"generic\"] -> restart-gate: FAIL, exit 1 [rc=$rc; $(printf '%s\n' "$out" | grep -E 'FAIL' | cut -c1-140 | tr '\n' '|')]" \
         "1 1" "$(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL source=exec') $rc" ;;
@@ -678,7 +684,8 @@ scen_S3d S3dm1 nowallclock > "$T/out.S3dm1" 2>&1 & p1=$!
 scen_S3d S3dm2 nosilent > "$T/out.S3dm2" 2>&1 & p2=$!
 scen_S3d S3dm3 emptyledger > "$T/out.S3dm3" 2>&1 & p3=$!
 scen_S3d S3dm4 slowrestart > "$T/out.S3dm4" 2>&1 & p4=$!
-wait "$p1" "$p2" "$p3" "$p4"; cat "$T/out.S3dm1" "$T/out.S3dm2" "$T/out.S3dm3" "$T/out.S3dm4"
+scen_S3d S3dm5 noaudioarg > "$T/out.S3dm5" 2>&1 & p5=$!
+wait "$p1" "$p2" "$p3" "$p4" "$p5"; cat "$T/out.S3dm1" "$T/out.S3dm2" "$T/out.S3dm3" "$T/out.S3dm4" "$T/out.S3dm5"
 
 # --- nothing of ours is left: no process names the test's temp dir ---------------------------------------------------
 while read -r pg; do kill -KILL -- "-$pg" 2>/dev/null; done < "$T/pgs"; sleep 0.5
@@ -686,8 +693,8 @@ check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -
 # Every check must have run. Before this one: setup 3; K1 self-check 1; S1 3 (2 + teardown); S1m 4 (package, 2, teardown); S2 2;
 # S2m 3; S3a 2; S3c 2; S3e 5 (generator, argv, teardown, PMT, teardown); S3(a) medias 1; S3b 3 (2 + teardown);
 # S3bm 3 (package, verdict, teardown); S3bm2 3 (same); S3d 3 (package, gate, teardown); S3dm1 4 (package, restart_gate diff,
-# verdict, teardown); S3dm2 3; S3dm3 3; S3dm4 3 (package, verdict, teardown); cleanup 1.
-EXPECTED=$((3 + 1 + 3 + 4 + 2 + 3 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 3 + 4 + 3 + 3 + 3 + 1))
+# verdict, teardown); S3dm2 3; S3dm3 3; S3dm4 3 (package, verdict, teardown); S3dm5 3 (same); cleanup 1.
+EXPECTED=$((3 + 1 + 3 + 4 + 2 + 3 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 3 + 4 + 3 + 3 + 3 + 3 + 1))
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")

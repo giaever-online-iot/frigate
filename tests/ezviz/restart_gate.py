@@ -16,7 +16,8 @@ Sources (--source):
 
 Pass (spec S3(d)), over a run of --sessions sessions (plan fix log A3: I1, m12, m14):
   P0 at least MIN_RESTARTS (3) restarts of the source, and the sessions played include on -> silent -> on in that
-     order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log), when audio is on.
+     order (synth: from --sessions; exec: the helper's `published audio=` lines in go2rtc's log, which must agree
+     with the `audio` of the ledger's `published` records, else INVALID: spec D21, review m3), when audio is on.
      With the switch off (every published line `audio=off`) the run wants no audio: P0 asks for restarts only, P4 is
      not assessed (spec D22);
   P1 the consumer's stderr has no muxer error (`Error muxing`, `pts/dts pair unsupported`, `non monotonically`);
@@ -200,6 +201,32 @@ def published_states(go2rtc_log: str) -> list:
     return PUBLISHED.findall(go2rtc_log)
 
 
+def ledger_played(path) -> list:
+    """exec mode (spec D21): the `audio` of each `published` record in the helper's ledger, in order. Only
+    newline-terminated lines are records; a record without the field (an older helper) is skipped."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return []
+    out = []
+    for line in data.split(b"\n")[:-1]:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("ev") == "published" and r.get("audio") in ("on", "silent", "off"):
+            out.append(r["audio"])
+    return out
+
+
+def played_states(log_states: list, ledger_states: list):
+    """exec mode (spec D21, D22; review m3): the sessions' audio states from go2rtc's log and from the ledger. Either
+    alone when the other is empty; None when both have states and they differ (the run is INVALID)."""
+    if log_states and ledger_states and log_states != ledger_states:
+        return None
+    return log_states or ledger_states
+
+
 def wants_audio(record: str, source: str, kinds, played) -> bool:
     """Whether the run is judged on P0's on -> silent -> on order and P4 (spec D22): never with --record video; in
     exec mode unless every published line (at least one) says off; in synth mode when a session has audio."""
@@ -326,7 +353,11 @@ def main(argv=None) -> int:
         if a.source == "synth":
             played = [STATE_OF[kinds[min(i, len(kinds) - 1)]] for i in range(len(starts))]
         else:
-            played = published_states((work / "go2rtc.log").read_text(errors="replace"))
+            played = played_states(published_states((work / "go2rtc.log").read_text(errors="replace")),
+                                   ledger_played(Path(a.starts_ledger)))
+            if played is None:
+                print("restart-gate: INVALID source=exec: the ledger's published audio and go2rtc's log disagree")
+                return 2
         want_audio = wants_audio(a.record, a.source, kinds, played)
         if not valid(starts, w):
             print("restart-gate: INVALID source=%s: the source never started or the consumer got no frame "

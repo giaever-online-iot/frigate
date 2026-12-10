@@ -154,6 +154,26 @@ class WantAudio(unittest.TestCase):                                         # re
         self.assertNotIn("P4", v)
 
 
+class Played(unittest.TestCase):                                            # rev 5, review m3; spec D21, D22
+    def test_ledger_played_reads_the_audio_field(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "cam1.ledger").write_text(
+            '{"t": 1, "ev": "attempt", "dur": null}\n'
+            '{"t": 2, "ev": "published", "dur": null, "audio": "on"}\n'
+            '{"t": 3, "ev": "published", "dur": null}\n'                       # an older helper: skipped
+            '{"t": 4, "ev": "published", "dur": null, "audio": "silent"}\n'
+            '{"t": 5, "ev": "published", "dur": null, "audio": "off"')        # a torn last line is not a record
+        self.assertEqual(rg.ledger_played(d / "cam1.ledger"), ["on", "silent"])
+        self.assertEqual(rg.ledger_played(d / "none.ledger"), [])
+
+    def test_played_states_must_agree(self):
+        self.assertEqual(rg.played_states(["on", "silent"], ["on", "silent"]), ["on", "silent"])
+        self.assertEqual(rg.played_states([], ["off", "off"]), ["off", "off"])      # no debug log: the ledger
+        self.assertEqual(rg.played_states(["on"], []), ["on"])
+        self.assertIsNone(rg.played_states(["off", "off"], ["on", "on"]))           # they disagree: INVALID
+
+
 class Commands(unittest.TestCase):
     def test_frigate_command_shape(self):                                     # Frigate 0.18.2 _get_ffmpeg_cmd order
         c = rg.frigate_cmd("ff", "rtsp://127.0.0.1:1/cam1", "generic", rg.Path("/s"))
