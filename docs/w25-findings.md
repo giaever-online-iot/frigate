@@ -425,18 +425,18 @@ the test's own (`t offset`; the TS one at 10-ms blocks).
 | none | 3 | 5760 | 64.0 | 0 | 60 | 30 | 1 |
 | + 5760 | 1 | 7890 | 87.7 | 24 | 84 | 71 | 0 |
 | + 5760 | 2 | 7893 | 87.7 | 24 | 84 | 65 | 0 |
-| + 5760 | 3 | 7893 (offset 87.4) | 87.4 | 23 | 83 | 70 | 0 |
+| + 5760 | 3 | 7869 | 87.4 | 23 | 83 | 70 | 0 |
 | + 11520 | 1 | 13652 | 151.7 | 88 | 148 | 148 | 0 |
-| + 11520 | 2 | 13650 (offset 151.5) | 151.5 | 88 | 147 | 146 | 0 |
-| + 11520 | 3 | 13651 (offset 151.6) | 151.6 | 88 | 148 | 149 | 0 |
+| + 11520 | 2 | 13637 | 151.5 | 88 | 147 | 146 | 0 |
+| + 11520 | 3 | 13640 | 151.6 | 88 | 148 | 149 | 0 |
 
 *Which cause.* Not variance: the spread is 0.0-0.3 ms at the helper's PTS and at most 1 ms at the fresh consumer (the
 Frigate-shaped consumer scatters 24-30 ms with no mutant). It is a **real loss in the helper**. Every run writes one
 silent frame first (`silent=1`, PTS 0), so the first real frame may not sit below PTS 5760 (`on_audio`'s
-never-backwards floor, `pts < last_pts + frame` -> `shift`). The arrival anchor itself comes out at about 2130 ticks
-(23.7 ms), under that floor, so the unmutated session is snapped up to 5760 (`rebases=1`, which counts the snap).
-Adding 5760 or 11520 to the anchor moves the natural 2130 to 7890 or 13650, above the floor (no snap, `rebases=0`),
-so the mutant gained only 2130 (+ 5760: +24 ms) and 7890 ticks (+ 11520: +88 ms) over the unmutated 5760: nominal
+never-backwards floor, `pts < last_pts + frame` -> `shift`). The arrival anchor itself comes out at about 2110-2130 ticks
+(23.5-23.7 ms), under that floor, so the unmutated session is snapped up to 5760 (`rebases=1`, which counts the snap).
+Adding 5760 or 11520 to the anchor moves the natural 2110-2130 to 7870-7893 or 13637-13652, above the floor (no snap, `rebases=0`),
+so the mutant gained only about 2130 ticks (+ 5760: +24 ms) and 7890 ticks (+ 11520: +88 ms) over the unmutated 5760: nominal
 minus the 3630 ticks (40 ms) the floor had already added. The step between the two mutants is the full 5760 ticks.
 go2rtc and the consumers re-align nothing: the fresh consumer reads the helper's decoded offset plus a constant 60 ms.
 
