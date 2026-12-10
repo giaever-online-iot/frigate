@@ -406,35 +406,50 @@ real helper's, the consumer got frames, 3 restarts.
 **Mutants (all in the same run):** S1m, S3bm, S3bm2 (MUXDELAY = [], 629 K1 lines after the window), S3dm1, S3dm2,
 S3dm3 (INVALID, exit 2), S3dm4: verdict FAIL as wanted. **S2m with `+ 5760` passed S2's check (red); with `+ 11520` it is caught, below.**
 
-**S2m (the arrival anchor).** The `+ 5760` mutant (64 ms nominal) **passed S2's check** in the full run and in a rerun
-alone, so its check was red (fresh 84 ms and Frigate-shaped 73 and 69 ms, against S2's 60 and 27-32 ms).
-The first draft of this paragraph assumed a full 64-ms shift; the numbers say the shift was smaller, so it was measured
-at the helper's own output (controller ruling, fix round 1). A scratch `tee` shim in front of the snap's ffmpeg
-captured the helper's MPEG-TS (the bytes it writes to its child's stdin); the first white frame and the first click
-were measured in that file with the test's own signalstats/astats filters and `t offset`, in the same `W25_ONLY` runs
-as the two consumers (the TS file was deleted afterwards; only the numbers are recorded):
+**S2m (the audio anchor).** The first S2m was `base = ... + 5760` in `AudioClock.anchor` (64 ms nominal). It **passed
+S2's check** in the full run and in a rerun alone (fresh 84 ms, Frigate-shaped 73 and 69 ms, against S2's 60 and 27-32
+ms), so its check was red. A first fix round measured the helper's own output and found the shift partial; this round
+found where it goes.
 
-| Anchor | Helper TS (ms) | Fresh consumer (ms) | Frigate-shaped (ms) |
-|---|---|---|---|
-| none (S2) | 0 | 60 | 27 |
-| + 5760 (64 ms nominal) | 24 | 84 | 65 (earlier runs 73, 69) |
-| + 11520 (128 ms nominal) | 88 | 148 | 146 (another run 152) |
+*Method.* A scratch `tee` shim in front of the snap's ffmpeg captured the helper's MPEG-TS (the bytes it writes to its
+child's stdin); three `W25_ONLY` S2 runs per case under the lock. The helper's PTS were read with ffprobe (the TS files
+were deleted afterwards; only numbers are recorded). The PTS-level offset is the first real audio frame's PTS minus the
+first video PTS (the fake's audio frame 0 and clip frame 0 start together), which puts the click (4 s, audio frame 62.5)
+on the white frame (video packet 100, PTS 360000) at 5760 x 62.5 + first real PTS - 360000. The decoded offsets are
+the test's own (`t offset`; the TS one at 10-ms blocks).
 
-- go2rtc and the fresh consumer do not re-align anything: the fresh consumer reads the helper's offset plus a constant
-  60 ms in all three cases (probably the AAC decoder's 1024-sample priming, 64 ms at 16 kHz, in the measurement). The
-  Frigate-shaped consumer follows the same offsets with its own jitter (27 to 65 to 146).
-- **The helper itself shows less than nominal**: +24 ms for + 5760 and +88 ms for + 11520, that is nominal minus a
-  constant 40 ms (one video frame at 25 fps) both times. The step from + 5760 to + 11520 is the nominal 64 ms. Cause of
-  the missing 40 ms: **not established**. The helper's end lines differ between the runs (`rebases=0` and `skew_ms=104`
-  with no mutant; `rebases=1` and `skew_ms=16` with + 11520; `silent=1` in both), which points at the anchor/silence-fill
-  interplay in `audio.py` (`needs_anchor` is set again after each silence fill), but no run isolates it.
-- Consequence for S2: the 100-ms bound is measured at the consumers, which add a constant 60 ms in the fresh case, so a
-  mutant must move the helper by more than about 40 ms to be caught there; the `+ 5760` mutant moved it by 24 ms.
-- **The test's S2m is now the anchor off by 2 audio frames, `+ 11520` (128 ms nominal; 88 ms at the helper).**
-  `W25_ONLY='scen_S2 S2m anchor'`: `ok - S2m: S2's own verdict is FAIL with the arrival anchor + 11520 (2 audio frames)`
-  (fresh 148 ms, Frigate-shaped 152 ms; two earlier runs 148 and 146 ms), against S2 itself (fresh 60 ms, Frigate-shaped
-  27 ms). The mutant's effective shift is still below its nominal one, for the reason above.
+| Anchor | Run | Helper PTS (first real audio, ticks) | Helper PTS offset (ms) | Helper TS decoded (ms) | Fresh (ms) | Frigate-shaped (ms) | `rebases` |
+|---|---|---|---|---|---|---|---|
+| none | 1 | 5760 | 64.0 | 0 | 60 | 24 | 1 |
+| none | 2 | 5760 | 64.0 | 0 | 60 | 25 | 1 |
+| none | 3 | 5760 | 64.0 | 0 | 60 | 30 | 1 |
+| + 5760 | 1 | 7890 | 87.7 | 24 | 84 | 71 | 0 |
+| + 5760 | 2 | 7893 | 87.7 | 24 | 84 | 65 | 0 |
+| + 5760 | 3 | 7893 (offset 87.4) | 87.4 | 23 | 83 | 70 | 0 |
+| + 11520 | 1 | 13652 | 151.7 | 88 | 148 | 148 | 0 |
+| + 11520 | 2 | 13650 (offset 151.5) | 151.5 | 88 | 147 | 146 | 0 |
+| + 11520 | 3 | 13651 (offset 151.6) | 151.6 | 88 | 148 | 149 | 0 |
 
+*Which cause.* Not variance: the spread is 0.0-0.3 ms at the helper's PTS and at most 1 ms at the fresh consumer (the
+Frigate-shaped consumer scatters 24-30 ms with no mutant). It is a **real loss in the helper**. Every run writes one
+silent frame first (`silent=1`, PTS 0), so the first real frame may not sit below PTS 5760 (`on_audio`'s
+never-backwards floor, `pts < last_pts + frame` -> `shift`). The arrival anchor itself comes out at about 2130 ticks
+(23.7 ms), under that floor, so the unmutated session is snapped up to 5760 (`rebases=1`, which counts the snap).
+Adding 5760 or 11520 to the anchor moves the natural 2130 to 7890 or 13650, above the floor (no snap, `rebases=0`),
+so the mutant gained only 2130 (+ 5760: +24 ms) and 7890 ticks (+ 11520: +88 ms) over the unmutated 5760: nominal
+minus the 3630 ticks (40 ms) the floor had already added. The step between the two mutants is the full 5760 ticks.
+go2rtc and the consumers re-align nothing: the fresh consumer reads the helper's decoded offset plus a constant 60 ms.
+
+*The mutant, changed.* S2m now adds 11520 ticks **after** the floor, in `on_audio`, when the clock was just anchored
+(`if anchored: self._clock.shift(11520); pts += 11520`, one added line before `self._real, self._in_gap = ...`): the
+whole session's audio, and every re-anchor, moves by exactly 2 frames from where the unmutated helper puts it.
+`audio.py`, the bound and the S2 check are unchanged.
+- `W25_ONLY='scen_S2 S2m anchor'`: `ok - S2m: S2's own verdict is FAIL with the audio anchor + 11520 after the floor (2
+  audio frames)`; fresh 188 ms (60 + 128, the full 2 frames), Frigate-shaped 228 ms (one run; its baseline scatters).
+  The diff check lists the one added line; the `unequal diff` info line is expected for an added line.
+- `W25_ONLY='scen_S2 S2 none'`: `ok` (fresh 60 ms, Frigate-shaped 24 ms).
+- Consequence for S2: it measures the helper's offset at the consumers with a constant 60 ms (fresh) added, so the
+  100-ms bound leaves 40 ms of helper error at the fresh consumer.
 
 ## What these runs do not show
 

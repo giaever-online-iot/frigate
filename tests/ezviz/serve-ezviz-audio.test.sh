@@ -18,7 +18,7 @@
 # whose constants.py differs in exactly three lines (CAP_ATTEMPTS 100, SPACING_S 1, LADDER_S (1, 1, 1)), so N >= 3
 # helper restarts fit the login budget; the test asserts that diff.
 # Mutants (plan Task 11 Step 3), each on a PRIVATE copy made with sed, each asserting the real check's verdict is FAIL:
-#   S1m -max_interleave_delta 0.5s (output.py); S2m the arrival anchor + 11520 (2 audio frames, audio.py); S3bm on_video returns []
+#   S1m -max_interleave_delta 0.5s (output.py); S2m the audio anchor + 11520 after the never-backwards floor (2 audio frames, audio.py); S3bm on_video returns []
 #   (no silence, audio.py); S3dm1 the wall-clock option cut from restart_gate.INPUTS["generic"]; S3dm2 the fake with
 #   --desc43-sessions 1,1,1,1,1 (no silent session); S3dm3 --starts-ledger an empty file (exit 2, INVALID);
 #   S3bm2 a private copy with MUXDELAY = [] (K1's window still catches it); S3dm4 every helper RESTART 12 s slower
@@ -349,8 +349,11 @@ mkenv() {
             want="> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|" ;;
     interleave) sed -i 's/"-max_interleave_delta", "500000"/"-max_interleave_delta", "0.5s"/' "$P/output.py"
             want=$(grep -- '"-max_interleave_delta", "500000"' spike/ezviz/ezviz_source/output.py | sed 's/"500000"/"0.5s"/; s/^/> /; s/$/|/') ;;
-    anchor) sed -i 's/^\( *base = video_pts + round((now - video_t) \* TICKS)\)$/\1 + 11520/' "$P/audio.py"
-            want="> $(grep -- '^ *base = video_pts + round((now - video_t) \* TICKS)$' spike/ezviz/ezviz_source/audio.py) + 11520|" ;;
+    # anchor (S2m): the audio anchor + 11520 ticks (2 audio frames) AFTER the never-backwards floor, so the whole session's
+    # audio moves by exactly 2 frames. An addition to the anchor itself (`base = ... + 11520`) was absorbed in part: with
+    # one silent frame written first, the unmutated anchor is snapped up to that frame's PTS + 1 frame (findings R9).
+    anchor) sed -i 's/^\(        self\._real, self\._in_gap = True, False\)$/        if anchored: self._clock.shift(11520); pts += 11520   # S2m\n\1/' "$P/audio.py"
+            want="> $(printf '%s' '        if anchored: self._clock.shift(11520); pts += 11520   # S2m')|" ;;
     nosilence) sed -i 's/^        if not self._started:$/        if True:                               # S3bm: on_video returns []/' "$P/audio.py"
             want="> $(grep -- '^        if not self._started:$' spike/ezviz/ezviz_source/audio.py | sed 's/if not self._started:/if True:                               # S3bm: on_video returns []/')|" ;;
   esac
@@ -474,7 +477,7 @@ scen_S2() {
   if [ "$mut" = none ]; then
     check "S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [$info]" 1 "$pred"
   else
-    check "S2m: S2's own verdict is FAIL with the arrival anchor + 11520 (2 audio frames) [$info]" 0 "$pred"
+    check "S2m: S2's own verdict is FAIL with the audio anchor + 11520 after the floor (2 audio frames) [$info]" 0 "$pred"
   fi
   teardown "$E" "$id"
 }
