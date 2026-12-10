@@ -24,22 +24,28 @@ class OutputStalled(FfmpegExited):
     """ffmpeg is alive but has taken no byte for OUTPUT_STALL_S (W-27 D2)."""
 
 
+# K2 (spec D16): ffmpeg probes 0.5 s of the TS, not 5 s, before it publishes. Dropping K2 is this line as [].
+ANALYZE = ["-analyzeduration", "500000"]
+# spec D17: one AAC frame per RTP packet (the default packs up to 0.7 s); both switch states (D18).
+MUXDELAY = ["-muxdelay", "0"]
+
+
 def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
-    if audio:                                              # W-25 §5.4, D7, D13': the switch-on argv, rtp mode only
-        if mode != "rtp":
-            raise ValueError("audio needs the rtp timestamp mode, not %s" % mode)
-        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v",
-                "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE), "-ar", str(AUDIO_RATE),
-                "-ac", str(AUDIO_CHANNELS), "-max_interleave_delta", "500000",    # integer µs: ffmpeg refuses "0.5s" (Invalid chars 's', exit 234: no header, no video; findings R5, spec 5.4)
-                "-f", "rtsp", "-rtsp_transport", "tcp", url]
-    if mode == "rtp":
-        src = ["-f", "mpegts", "-i", "pipe:0"]
-    elif mode == "wallclock":
-        src = ["-use_wallclock_as_timestamps", "1", "-f", "hevc", "-i", "pipe:0"]
-    else:
+    if audio and mode != "rtp":                            # W-25 §5.4: the switch-on argv is rtp mode only
+        raise ValueError("audio needs the rtp timestamp mode, not %s" % mode)
+    if mode == "wallclock":                                # not in use (gate GA chose rtp); unchanged
+        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-use_wallclock_as_timestamps", "1", "-f", "hevc",
+                "-i", "pipe:0", "-c", "copy", "-an", "-f", "rtsp", "-rtsp_transport", "tcp", url]
+    if mode != "rtp":
         raise ValueError("unsupported timestamp mode: %s" % mode)
-    return [ffmpeg, "-hide_banner", "-loglevel", "error", *src, "-c", "copy", "-an", "-f", "rtsp",
-            "-rtsp_transport", "tcp", url]
+    if audio:                                              # W-25 §5.4, D7, D13'
+        codecs = ["-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE),
+                  "-ar", str(AUDIO_RATE), "-ac", str(AUDIO_CHANNELS),
+                  "-max_interleave_delta", "500000"]       # integer µs: ffmpeg refuses "0.5s" (Invalid chars 's', exit 234: no header, no video; findings R5, spec 5.4)
+    else:
+        codecs = ["-c", "copy", "-an"]
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", *ANALYZE, "-f", "mpegts", "-i", "pipe:0", *codecs,
+            *MUXDELAY, "-f", "rtsp", "-rtsp_transport", "tcp", url]
 
 
 def child_env() -> dict:

@@ -16,8 +16,8 @@ run() {  # run NAME -- args; PRE seeds $T/$n/st/common/ezviz/state
 rc() { cat "$T/$1.rc"; }; O() { cat "$T/$1.out"; }; S='$T/$n/st/common/ezviz/state'
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; L 3000 stop; L 3010 attempt; L 3012 login_ok; L 3020 published; } > $S/cam1.ledger; { L 0 attempt; L 1 net_fail; L 100 attempt; L 102 login_ok; L 110 published; } > $S/cam2.ledger" run a -- --since $((E + 3005))
 check "two healthy ledgers: exit 0" 0 "$(rc a)"
-check "cam1 line" "ledger cam1: attempts=2 login_ok=2 published=2 ends=stop:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=1 login_ok_since=1 last=published@2026-11-06T22:10:20Z" "$(O a | head -n 1)"
-check "cam2 line" "ledger cam2: attempts=2 login_ok=1 published=1 ends=net_fail:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=0 login_ok_since=0 last=published@2026-11-06T21:21:50Z" "$(O a | tail -n 1)"
+check "cam1 line" "ledger cam1: attempts=2 login_ok=2 published=2 ends=stop:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=1 login_ok_since=1 last=published@2026-11-06T22:10:20Z audio_last=- audio_since=none:1" "$(O a | head -n 1)"
+check "cam2 line" "ledger cam2: attempts=2 login_ok=1 published=1 ends=net_fail:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=0 login_ok_since=0 last=published@2026-11-06T21:21:50Z audio_last=- audio_since=-" "$(O a | tail -n 1)"
 PRE="{ L 0 attempt; L 1 net_fail; L 61 attempt; L 62 net_fail; L 400 attempt; L 401 net_fail; L 3599 attempt; } > $S/cam1.ledger" run b --
 check "4 attempts inside one rolling hour: exit 1" 1 "$(rc b)"; check "says 4" 1 "$(O b | grep -c 'max_attempts_any_60min=4')"
 PRE="{ L 0 attempt; L 1 auth_fail; L 1 latch; } > $S/cam1.ledger; : > $S/cam1.latch" run c --
@@ -39,8 +39,8 @@ recs() { O "$1" | awk -v c="$2:" '$1 == "ledger" && $2 == c { n = 0; last = ""
   print n, last }'; }
 PRE="{ L 0 attempt; L 2 login_ok; printf '{\"t\":'; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run t --
 check "C5: torn cam1 and healthy cam2: exit 0" 0 "$(rc t)"
-check "C5: cam1 parsed with the torn line dropped" 1 "$(O t | grep -c '^ledger cam1: attempts=1 login_ok=1 published=0 .*last=login_ok@2026-11-06T21:20:02Z$')"
-check "C5: cam2 present and correct" "ledger cam2: attempts=1 login_ok=1 published=1 ends=- open=P3 latched=0 max_attempts_any_60min=1 attempts_since=1 login_ok_since=1 last=published@2026-11-06T21:20:09Z" "$(O t | grep '^ledger cam2:')"
+check "C5: cam1 parsed with the torn line dropped" 1 "$(O t | grep -c '^ledger cam1: attempts=1 login_ok=1 published=0 .*last=login_ok@2026-11-06T21:20:02Z audio_last=- audio_since=-$')"
+check "C5: cam2 present and correct" "ledger cam2: attempts=1 login_ok=1 published=1 ends=- open=P3 latched=0 max_attempts_any_60min=1 attempts_since=1 login_ok_since=1 last=published@2026-11-06T21:20:09Z audio_last=- audio_since=none:1" "$(O t | grep '^ledger cam2:')"
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; L 70 stop; L 200 attempt; L 201 net_fail; } > $S/cam1.ledger" run lc --
 loc=$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from ezviz_source.ledger import parse
 r = parse(open(sys.argv[2], "rb").read()); print(len(r), r[-1]["ev"])' spike/ezviz "$T/lc/st/common/ezviz/state/cam1.ledger")
@@ -67,5 +67,11 @@ PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 output_end '\"stall\"';
 check "a stall is counted as output_end+stall" 1 "$(O w1 | grep -c 'ends=output_end+stall:1 ')"
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 session_end 7; } > $S/cam1.ledger" run w2 --
 check "a non-string why counts as the plain class, no crash (Review Focus 5)" "0 1" "$(rc w2) $(O w2 | grep -c 'ends=session_end:1 ')"
+# W-25 rev 4 (spec D21): the published record's audio field
+LA() { printf '{"t":%s,"ev":"published","dur":null,"audio":"%s"}\n' "$(( E + $1 ))" "$2"; }   # LA <offset s> <audio>
+PRE="{ L 0 attempt; L 2 login_ok; LA 9 off; L 3000 stop; L 3010 attempt; L 3012 login_ok; LA 3020 on; L 4000 stop; L 4100 attempt; L 4102 login_ok; LA 4110 silent; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run au -- --since $((E + 3005))
+check "audio: exit 0" 0 "$(rc au)"
+check "audio: the last published says silent; since: on 1, silent 1 (the off one is older)" 1 "$(O au | grep -c '^ledger cam1: .* audio_last=silent audio_since=on:1,silent:1$')"
+check "audio: a record without the field (an older helper) reads as -" 1 "$(O au | grep -c '^ledger cam2: .* audio_last=- audio_since=-$')"
 [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
 exit "$fail"

@@ -1,6 +1,8 @@
 """The per-camera ledger (spec §4.3, D18, D21; plan P8, SF12). Stdlib only.
 
-One JSON object per line: {"t": epoch, "ev": str, "dur": float|None} plus "syn": true on synthetic records.
+One JSON object per line: {"t": epoch, "ev": str, "dur": float|None} plus "syn": true on synthetic records,
+"why" on an end a watchdog chose (W-27 D5) and "audio" on "published" (W-25 D21). Every reader ignores a key it
+does not know.
 A torn LAST line is skipped; any other bad line raises LedgerDamaged (P8). The ledger lock is flock on the
 ledger file itself (D18); because trim() replaces the file, a locker re-checks after flock that it holds the
 inode the path names now, and retries if not (SF12). trim() must be the last operation under a lock.

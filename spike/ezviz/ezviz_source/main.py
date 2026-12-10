@@ -32,9 +32,9 @@ class Helper:
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
 
     # --- records -----------------------------------------------------------------------------------------
-    def _append(self, ev: str, *, dur=None) -> None:
+    def _append(self, ev: str, *, dur=None, **extra) -> None:
         with ledger.Ledger(self.lp) as L:
-            L.append({"t": time.time(), "ev": ev, "dur": dur})
+            L.append({"t": time.time(), "ev": ev, "dur": dur, **extra})
 
     def on_attempt(self, t: float, lp) -> None:          # called by gate.admit inside its critical section
         self.phase, self.attempt_t, self.lp = "P1", t, lp
@@ -51,8 +51,9 @@ class Helper:
             raise output.FfmpegExited()                   # ruling: a spawn failure is output_end, not session_end
 
     def _published(self) -> None:
+        st = self.out.audio_status_at_idr                 # spec D21: the same value as the published line
         with signals.critical():
-            self._append("published")
+            self._append("published", audio=st)
             self.phase = "P3"                             # SF2
         gate.say(self.name, self._published_text())
 

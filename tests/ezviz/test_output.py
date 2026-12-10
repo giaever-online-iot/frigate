@@ -108,10 +108,11 @@ class OutputTest(unittest.TestCase):
                           "-f", "hevc", "-i", "pipe:0", "-c", "copy", "-an", "-f", "rtsp",
                           "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/x"])
 
-    def test_argv_rtp(self):                                           # W-23 T21: TIMESTAMP_MODE "rtp"
+    def test_argv_rtp(self):                                           # W-23 T21; rev 4: spec D16-D18, switch off
         self.assertEqual(output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "rtp"),
-                         ["/f", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-c", "copy", "-an",
-                          "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/x"])
+                         ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts",
+                          "-i", "pipe:0", "-c", "copy", "-an", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport",
+                          "tcp", "rtsp://127.0.0.1:8554/x"])
         with self.assertRaises(ValueError):
             output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "pts")
 
@@ -247,9 +248,9 @@ class OutputTest(unittest.TestCase):
 
 IDR, TRAIL = b"\x00\x00\x00\x01\x26\x01\x80abc", b"\x00\x00\x00\x01\x02\x01\x80de"
 URL = "rtsp://127.0.0.1:8554/x"
-SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v", "-map",
-             "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac", "1",
-             "-max_interleave_delta", "500000", "-f", "rtsp", "-rtsp_transport", "tcp", URL]
+SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0",
+             "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac",
+             "1", "-max_interleave_delta", "500000", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport", "tcp", URL]
 
 
 def track():
@@ -261,6 +262,17 @@ class AudioOutput(unittest.TestCase):
 
     def test_argv_rtp_audio(self):                                          # spec 5.4, D7, D13'
         self.assertEqual(output.child_argv("/f", URL, "rtp", audio=True), SWITCH_ON)
+
+    def test_k2_is_one_line(self):                                          # spec D16: dropping K2 is ANALYZE = []
+        self.assertEqual(output.ANALYZE, ["-analyzeduration", "500000"])
+        for on in (False, True):
+            argv = output.child_argv("/f", URL, "rtp", audio=on)
+            i = argv.index("mpegts") - 1                                     # the "-f" of the input
+            self.assertEqual(argv[i - len(output.ANALYZE):i], output.ANALYZE)   # rev 5, review I5: holds for []
+
+    def test_muxdelay_zero_right_before_the_rtsp_output(self):             # spec D17, D18: both switch states
+        for on in (False, True):
+            self.assertEqual(output.child_argv("/f", URL, "rtp", audio=on)[-7:-5], ["-muxdelay", "0"])
 
     def test_argv_never_spells_interleave_in_seconds(self):                 # spec I1, findings R5
         self.assertNotIn("0.5s", output.child_argv("/f", URL, "rtp", audio=True))

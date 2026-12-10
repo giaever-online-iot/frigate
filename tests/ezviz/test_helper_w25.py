@@ -4,10 +4,12 @@ import json
 import re
 import subprocess
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import fixtures
 from fixtures import Helper, HelperCase, desc43, rfc3640, rtp_body, tlvs
-from ezviz_source import audio, main, output
+from ezviz_source import audio, ledger, main, output
 from test_mpegts import packets, pmt_entries
 
 
@@ -35,6 +37,8 @@ class HelperW25(HelperCase):
         self.assertIn("ezviz-source cam1: published audio=off\n", h.stderr)
         self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100)])
         self.assertNotIn(" audio frames=", h.stderr)                       # the end line is today's
+        pub = [r for r in h.new() if r["ev"] == "published"]
+        self.assertEqual([(sorted(r), r["audio"]) for r in pub], [(["audio", "dur", "ev", "t"], "off")])   # spec D21
 
     def test_switch_on_silent_with_the_old_fake_shape(self):               # D5': no valid 0x43 -> silent, same track
         h, argv, ts = self.run_cam(["--real-shape"], ["audio"])
@@ -42,6 +46,7 @@ class HelperW25(HelperCase):
         self.assertIn("ezviz-source cam1: published audio=silent aac/16000/1\n", h.stderr)
         self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100), (0x0F, 0x0101)])
         self.assertGreater(sum(1 for p in packets(ts) if p["pid"] == 0x0101 and p["pusi"]), 50)   # ~5 s of silence
+        self.assertEqual([r["audio"] for r in h.new() if r["ev"] == "published"], ["silent"])
         self.assertRegex(h.stderr, r"ezviz-source cam1: stop audio frames=0 silent=[1-9][0-9]* gaps=0 "
                                    r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+ late_meta=0 errors=0\n")
 
@@ -55,6 +60,7 @@ class HelperW25(HelperCase):
         end = h.wait_ev("session_end", 40)
         h.wait_exit(10)
         self.assertEqual((h.rc, end.get("why")), (75, "no_video"), h.new())
+        self.assertEqual([r["audio"] for r in h.new() if r["ev"] == "published"], ["on"])
         gap = end["t"] - h.stats()["no_video_at"]
         self.assertGreaterEqual(gap, 19.0, f"gap {gap:.2f} s")
         self.assertLessEqual(gap, 24.0, f"gap {gap:.2f} s")
@@ -93,6 +99,14 @@ class AudioStep(unittest.TestCase):
         self.assertEqual(self.h.out.audio_status, "on")
         self.assertEqual(self.h._published_text(), "published audio=silent aac/16000/1")   # as at the first IDR
         self.assertRegex(self.h._audio_end(), r" skew_ms=-?[0-9]+ late_meta=1 errors=0$")
+
+    def test_published_record_is_the_status_at_the_first_idr(self):       # spec D21: the published line's own value
+        self.h.lp = Path(fixtures.tmpdir(self)) / "cam1.ledger"
+        self.h.out.write_au(IDR, True, 0)
+        self.h._audio_step(VALID, {})                                    # 0x43 after the IDR: on now, silent at the IDR
+        self.h._published()
+        self.assertEqual(ledger.read_path(self.h.lp)[-1],
+                         {"t": mock.ANY, "ev": "published", "dur": None, "audio": "silent"})
 
     def test_0x43_known_at_the_first_idr_publishes_on(self):
         self.h._audio_step(VALID, {})                                    # before any IDR: stored
