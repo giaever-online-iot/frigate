@@ -4,7 +4,7 @@ import stat
 import sys
 import time
 
-from . import camfile, ledger, paths, policy
+from . import camfile, ledger, limits, paths, policy
 from . import constants as C
 
 
@@ -31,7 +31,7 @@ def check(name: str) -> str:
     except OSError:
         return "statedir"                      # an unreadable ledger means the state dir is unusable
     latch = (state / f"{name}.latch").exists()
-    if policy.decide(recs, time.time(), latch_file=latch).cls == "latched":
+    if policy.decide(recs, time.time(), latch_file=latch, limits=limits.load()).cls == "latched":
         return "latched"
     return "ok"
 

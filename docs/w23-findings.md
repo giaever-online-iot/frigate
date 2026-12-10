@@ -103,12 +103,15 @@ they (re)connect to a preloaded camera stream. Expect those lines at S5 and in t
 These come from the plan; nothing here was run on the hub.
 
 **A clock behind at boot: a known open risk (plan, "What this plan cannot verify offline", N9).** The hub has no RTC
-battery, so after a cold boot its wall clock can be behind until NTP syncs. The helper's budget (the 3-per-3600 s cap
-and the 60 s spacing) counts `attempt` records by their own `t` stamps. The plan says: "A wall clock that is
+battery, so after a cold boot its wall clock can be behind until NTP syncs. The helper's budget (the hourly cap: 3 per
+3600 s under W-23, the ceiling in effect since W-33; and the 60 s spacing) counts `attempt` records by their own `t`
+stamps. The plan says: "A wall clock that is
 **behind** at boot (no RTC battery after a power loss, before NTP syncs): attempts are stamped in the past and leave
 the window early once NTP corrects the clock. No test covers it. The cap would then allow up to 3 more logins inside
-the real hour once. Follow-up for the maintainer *(N9)*." A clock that is **ahead** is covered: a future-dated record
-counts inside the window and the spacing (Task 4 `test_future_dated_attempt_counts_in_window_and_spacing`).
+the real hour once. Follow-up for the maintainer *(N9)*." Since W-33
+the 3 in that quotation is the ceiling in effect (`ezviz.logins-per-hour`, 60 unless set). A clock that is **ahead**
+is covered: a future-dated record counts inside the window and the spacing (Task 4
+`test_future_dated_attempt_counts_in_window_and_spacing`).
 - **What to look for at S11** (the cold boot): a jump in the ledger `t` values at boot. That is, records written
   after the boot that are dated earlier than the last record before the reboot, or a forward jump between two
   consecutive records soon after the boot (the moment NTP set the clock). Read the records themselves, for example
@@ -122,7 +125,22 @@ decision starts empty, and the latch file still applies). `ezviz-check` prints `
 prints `ledger <name>: damaged`, so the state is visible.
 - **The operator rule:** move a damaged ledger only when its newest record is 3600 s or more old. Check first with
   `X exec 'tail -n 2 /var/snap/frigate/common/ezviz/state/<name>.ledger; date +%s'`. Otherwise the move forgets the
-  last hour's attempts (up to 3 more logins that hour) and the latch row.
+  last hour's attempts (as many more logins that hour as the ceiling in effect allows) and the ladder.
+
+**The hourly login ceiling (W-33).** `sudo snap set frigate ezviz.logins-per-hour=<1-60>`; unset means 60. Each
+camera may log in at most that many times in any rolling hour, video and (W-26) talk together. The configure hook
+refuses any other value and writes the value in effect to `$SNAP_COMMON/ezviz/limits.json`. The helper reads it at
+its next decision: no restart and no login. `tests/hub/ezviz-ledger.sh` prints the ceiling in effect as its
+`limits` line. A wrong password still latches a camera at once. Logins that bring no video never latch: they wait
+60 s, 5 min and 15 min, then 15 min again. Any session that published resets the ladder to 60 s.
+- **Rollback 1** (fastest): `sudo snap set frigate ezviz.logins-per-hour=3`. This restores W-23's hourly number (3),
+  not W-23's behaviour: the 15-min pacing stays, and no latch row comes back.
+- **Rollback 2:** rollback 1 first, so that a later refresh back to W-33 starts at 3. Then `sudo snap revert
+  frigate`, which restarts go2rtc (one login per camera). A revert goes back to the whole previous revision: when
+  W-33's install was also W-16's first on the hub, it takes W-16 back too. The reverted helper applies its own cap of 3
+  and its latch row of 3 to the ledger W-33 wrote, so a row of 3 or more P2 ends latches at its next decision. After a
+  revert, read the ledgers with the reverted revision's own `tests/hub/ezviz-ledger.sh` and `spike/ezviz`
+  (`git show <old commit>:tests/hub/ezviz-ledger.sh`): W-33's copy has no latch row.
 
 ## CI (Task 22)
 

@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import camfile, ledger, paths, policy, signals
+from . import camfile, ledger, limits, paths, policy, signals
 from . import constants as C
 
 
@@ -22,6 +22,7 @@ class Admitted:
     session_fd: int
     attempt_t: float
     attempts_in_window: int
+    ceiling: int
 
 
 class Refused(Exception):
@@ -30,10 +31,10 @@ class Refused(Exception):
         self.cls, self.code, self.next_in = cls, code, next_in
 
 
-def say(name: str, cls: str, *, attempt=None, next_in=None) -> None:
+def say(name: str, cls: str, *, attempt=None, ceiling=None, next_in=None) -> None:
     line = f"ezviz-source {name}: {cls}"
     if attempt is not None:
-        line += f" attempt {attempt}/{C.CAP_ATTEMPTS} in window"
+        line += f" attempt {attempt}/{ceiling} in window"
     if next_in is not None:
         line += f" next allowed +{int(next_in)}s"
     sys.stderr.write(line + "\n")
@@ -50,11 +51,6 @@ def write_latch(state: Path, name: str) -> None:
         ledger._fsync_dir(state)
     except OSError as e:
         raise ledger.LedgerIOError(type(e).__name__) from None
-
-
-def _row_start(recs: list) -> float:
-    """t of the last published or unlatch record (where the current latch row starts), else -inf."""
-    return max((r["t"] for r in recs if r["ev"] in ("published", "unlatch")), default=float("-inf"))
 
 
 def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
@@ -74,13 +70,16 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
         cam = camfile.load(name, paths.camera_dir())
     except camfile.CameraFileError:
         raise Refused("config", C.EXIT_CONFIG) from None
+    lim = limits.load()
+    if lim.source == "invalid":
+        say(name, "limits_invalid")
     signals.hook("pause_gate")
     lp = state / f"{name}.ledger"
     try:
         with ledger.Ledger(lp) as L:
             recs = L.records()
             t = now()
-            d = policy.decide(recs, t, latch_file=(state / f"{name}.latch").exists())
+            d = policy.decide(recs, t, latch_file=(state / f"{name}.latch").exists(), limits=lim)
             with signals.critical():
                 if d.synthetic is not None:
                     L.append(d.synthetic)
@@ -93,8 +92,10 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
                 if on_attempt is not None:
                     on_attempt(t, lp)                  # the caller's phase becomes P1 inside the section
             recs = L.records()
-            if recs and recs[0]["t"] < t - C.TRIM_KEEP_S - 3600:
-                L.trim(t, min(t - C.WINDOW_S, _row_start(recs)))   # last operation under the lock
+            lu = ledger.last_unlatch_index(recs)
+            first = next((r for i, r in enumerate(recs) if i != lu), None)   # D15: the kept unlatch never triggers
+            if first is not None and first["t"] < t - C.TRIM_KEEP_S - 3600:
+                L.trim(t)                                  # last operation under the lock
                 # B1: no contact unless the file the path names now still ends in this attempt. A trim that raised
                 # left the old file (attempt included) and is refused below; this catches one that lost it silently.
                 # Read the PATH: trim() replaced the file, and L's fd still names the old inode.
@@ -105,4 +106,4 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
         raise Refused("ledger_damaged", C.EXIT_TEMP) from None
     except ledger.LedgerIOError:
         raise Refused("ledger_io", C.EXIT_TEMP) from None
-    return Admitted(cam, lp, sfd, t, d.attempts_in_window + 1)
+    return Admitted(cam, lp, sfd, t, d.attempts_in_window + 1, lim.logins_per_hour)

@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 import fixtures
-from ezviz_source import policy
+from ezviz_source import limits, policy
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
@@ -139,6 +139,29 @@ class Probe(ProbeCase):
         self.assertEqual(json.loads(self.stats.read_text())["connects"], 0)
         self.assertEqual((self.tmp / "common/ezviz/state/cam1.ledger").read_text(), before)   # a refusal writes nothing
 
+    def test_probe_writes_ceiling_3_and_its_gate_honours_it(self):     # D12, S3
+        ff = real_ffmpeg()
+        self.start_fake(ff)
+        for _ in range(3):
+            self.assertEqual(self.probe(ff, "0.2").returncode, 0)
+            fixtures.shift_ledger(self.tmp, 120)                         # past the 60 s spacing, still in the hour
+        lf = self.tmp / "common/ezviz/limits.json"
+        self.assertEqual((lf.read_text(), lf.stat().st_mode & 0o777), ('{"logins_per_hour": 3}\n', 0o600))
+        p = self.probe(ff, "0.2")                                        # the 4th inside the hour
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn("budget_wait", p.stdout + p.stderr)
+
+    def test_probe_limits_write_failed_is_rc_75_and_leaves_nothing(self):   # M2: D12's refusal branch
+        ez = self.tmp / "common" / "ezviz"
+        ez.parent.mkdir(parents=True)
+        ez.write_text("not a directory")                  # the limits write's mkdir fails
+        p = self.probe(real_ffmpeg())
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(p.stderr.splitlines(), ["probe cam1: limits_write_failed"])
+        self.assertTrue(ez.is_file())                     # no state dir, so no ledger
+        self.assertEqual(list((self.tmp / "tmp").iterdir()), [])   # the work dir is gone
+
     def test_rtp_ts_stats(self):
         ff = real_ffmpeg()
         self.start_fake(ff)                                 # fakecam's TS_STEP is a constant 3600 per picture
@@ -172,8 +195,8 @@ class Probe(ProbeCase):
             fixtures.shift_ledger(self.tmp, 120)                           # past the 60 s spacing
         recs = self.ledger()
         self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"] * 3)
-        d = policy.decide(recs, time.time(), latch_file=False)
-        self.assertNotEqual(d.cls, "latched")                              # three P2 ends would latch (row 3)
+        d = policy.decide(recs, time.time(), latch_file=False, limits=limits.DEFAULT)
+        self.assertNotEqual(d.cls, "latched")                              # published makes a clean stop a P3 end (no rung); P2 ends no longer latch either (W-33 D2)
         self.assertFalse(d.latch_now)
 
     def test_pre_admit_checks_cost_no_attempt(self):                     # M1

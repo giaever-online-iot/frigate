@@ -9,7 +9,9 @@ import sys
 import time
 import unittest
 
-from ezviz_source import ledger as ledger_mod, policy
+from unittest import mock
+
+from ezviz_source import gate, ledger as ledger_mod, limits, policy
 from fixtures import CANARIES, GOOD, Tree, gate_proc, run_gate
 
 NOW = time.time()
@@ -88,8 +90,35 @@ class TestGate(unittest.TestCase):
         rc, out, _, _ = run_gate(t)
         self.assertEqual((rc, out.strip(), self.evs(t)), (0, "ADMITTED", ["attempt"]))
 
+    def test_say_names_the_ceiling(self):
+        with mock.patch("sys.stderr.write") as w:
+            gate.say("cam1", "attempt", attempt=2, ceiling=60)
+        self.assertEqual(w.call_args_list[0].args[0], "ezviz-source cam1: attempt attempt 2/60 in window\n")
+
+    def limits_file(self, t, text):
+        (t.common / "ezviz").mkdir(parents=True, exist_ok=True, mode=0o700)
+        (t.common / "ezviz" / "limits.json").write_text(text)
+
+    def test_invalid_limits_file_prints_one_line_and_means_3(self):    # D8, S2
+        t = Tree()
+        t.seed([rec(dt, e) for d in (-1200, -800, -400) for dt, e in ((d, "attempt"), (d + 2, "login_ok"),
+                (d + 9, "published"), (d + 20, "stop"))])               # 3 attempts in the hour; spacing and ladder free
+        self.limits_file(t, "true")
+        rc, out, err, _ = run_gate(t)
+        self.assertEqual((rc, err.splitlines()[0]), (75, "ezviz-source cam1: limits_invalid"))
+        self.assertIn("ezviz-source cam1: budget_wait", err)            # the ceiling is 3
+        self.limits_file(t, '{"logins_per_hour": 60}\n')
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))            # control: a valid 60 admits the same ledger
+
+    def test_limits_dir_is_invalid_not_internal(self):                 # Review Focus 1
+        t = Tree()
+        (t.common / "ezviz" / "limits.json").mkdir(parents=True)
+        rc, out, err, _ = run_gate(t)
+        self.assertEqual((rc, out, err.strip()), (0, "ADMITTED\n", "ezviz-source cam1: limits_invalid"))
+
     def test_budget_wait_refusal_under_150_ms_and_no_pyezvizapi(self):     # N5
         t = Tree()
+        self.limits_file(t, '{"logins_per_hour": 60}\n')               # the measured path includes the limits read
         t.seed([rec(-300, "attempt"), rec(-299, "net_fail"), rec(-200, "attempt"), rec(-199, "net_fail"),
                 rec(-100, "attempt"), rec(-99, "net_fail")])
         secs = []
@@ -123,23 +152,28 @@ class TestGate(unittest.TestCase):
         rc, _, err, _ = run_gate(t)
         self.assertEqual((rc, err.strip()), (75, "ezviz-source cam1: latched"))
 
-    def test_row_full_writes_latch_file_and_record_once(self):              # P9
+    def test_auth_fail_writes_latch_file_and_record_once(self):             # P9, D1
         t = Tree()
-        lines = []
-        for dt in (-30000, -20000, -10000):
-            lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "start_timeout")]
-        t.seed(lines)
+        t.seed([rec(-30000, "attempt"), rec(-29999, "auth_fail")])
         for _ in range(2):
             self.assertEqual(run_gate(t)[0], 75)
         self.assertTrue((t.state / "cam1.latch").exists())
         self.assertEqual(self.evs(t).count("latch"), 1)
 
-    def test_latch_write_failure_is_ledger_io(self):                        # review fix 1
+    def test_three_p2_ends_are_admitted_without_latch(self):                # D2
         t = Tree()
         lines = []
         for dt in (-30000, -20000, -10000):
             lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "start_timeout")]
         t.seed(lines)
+        rc, out, _, _ = run_gate(t)
+        self.assertEqual((rc, out.strip()), (0, "ADMITTED"))
+        self.assertFalse((t.state / "cam1.latch").exists())
+        self.assertNotIn("latch", self.evs(t))
+
+    def test_latch_write_failure_is_ledger_io(self):                        # review fix 1
+        t = Tree()
+        t.seed([rec(-30000, "attempt"), rec(-29999, "auth_fail")])
         os.symlink("nowhere", t.state / "cam1.latch")
         rc, out, err, _ = run_gate(t)
         self.assertEqual((rc, out, err.strip()), (75, "", "ezviz-source cam1: ledger_io"))
@@ -198,6 +232,21 @@ class TestGate(unittest.TestCase):
         self.assertEqual(events, ["attempt"])
         self.assertEqual((p.returncode, out), (0, ""))
 
+    def test_trim_trigger_skips_the_last_unlatch(self):          # rev 5 R1: no rewrite at every login
+        t = Tree()
+        old = -(7 * 86400 + 1800)
+        t.seed([rec(-30 * 86400, "unlatch")] + [rec(old + i, e) for i, e in enumerate(("attempt", "login_ok", "published", "stop"))])
+        ino = t.ledger().stat().st_ino
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))
+        self.assertEqual(self.evs(t), ["unlatch", "attempt", "login_ok", "published", "stop", "attempt"])
+        self.assertEqual(t.ledger().stat().st_ino, ino)          # not rewritten
+
+    def test_trim_keeps_the_last_unlatch(self):
+        t = Tree()
+        t.seed([rec(-30 * 86400, "unlatch"), rec(-9 * 86400, "attempt"), rec(-9 * 86400 + 1, "net_fail")])
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))
+        self.assertEqual(self.evs(t), ["unlatch", "attempt"])
+
     # --- fix wave 1, B1: a trim that fails after the attempt refuses; the attempt stays on disk and counts ---
     def trim_fault(self, mode):
         t = Tree()
@@ -216,7 +265,7 @@ class TestGate(unittest.TestCase):
         added = ledger_mod.parse(after[len(before):])
         self.assertEqual([r["ev"] for r in added], ["attempt"], after)  # ...apart from the attempt
         self.assertTrue(after.endswith(b"\n"))
-        d = policy.decide(ledger_mod.parse(after), time.time() + 1, latch_file=False)
+        d = policy.decide(ledger_mod.parse(after), time.time() + 1, latch_file=False, limits=limits.DEFAULT)
         self.assertEqual((d.allow, d.cls, d.attempts_in_window), (False, "budget_wait", 1))   # counted next time
 
     def test_short_write_in_trim_refuses_and_keeps_the_attempt(self):
