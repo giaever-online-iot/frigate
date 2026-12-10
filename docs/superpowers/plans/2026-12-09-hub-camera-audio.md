@@ -16,8 +16,26 @@ record args and retention are configuration.
 differential tests against the pinned wheel), the snap's ffmpeg n8.1.1 and go2rtc 1.9.14 (laptop tests), bash
 (hook, go2rtc-run, make-config, e2e tests), unittest.
 
-**Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, revision 4 (f113a58), approved by him on
-2026-12-09. Read it with this plan; every D-number and S-number below is the spec's.
+**Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, *(rev 4)* revision 5 (3164ddf, this
+commit's parent), for re-approval by a fresh reviewer; revision 4 (f113a58) was approved by him on 2026-12-09. Read it
+with this plan; every D-number and S-number below is the spec's. "Findings R*n*" is `docs/w25-findings.md`'s own
+numbering; "Risk R8" is the spec's §10.
+
+**Revision 4 (2026-12-10):** spec revision 5's deltas, after gate S3(d) failed on the built helper (findings R7)
+and the controller ruled on findings R8's A-D. Each change is marked *(rev 4)*; the list, ruling by ruling, is the
+fix log's last entry.
+- **New Task 12a** (before Task 13) carries the helper code the rulings change: the argv (`-analyzeduration 500000`
+  as the one line `ANALYZE`, `-muxdelay 0`; spec D16-D18), the ledger's `audio` field (D21) and its reader
+  `ezviz-ledger.sh`. **New Task 12b** builds the K2 check's tool for Task 4 (spec §7.1). *Why a new task, not Task
+  13:* Task 13 is make-config (bash, the hub's Frigate config). The argv and the ledger are helper code with Python
+  tests in `test_output.py` and `test_helper_w25.py`, the K2 tool is laptop test tooling; one subagent and one review
+  per task keeps each review on one kind of change. The restart_gate switch-off fix (D22) goes into **Task 13 as its
+  Part B**, as the controller placed it.
+- **Task 11** gets the new bounds (D15) and K1 (D19); it is partly built, and the steps that remain are new Steps
+  6-11. **Task 4** gets the K2 check; **Task 14** the 13.0-s first-segment step; **H1, H2, H3, H5** the ledger
+  evidence, the hub P2 bound and the soak's K2 repeat.
+- **Order from here:** Task 12a, then Task 11's remaining steps (the gate must run on the argv that ships), Task 12b,
+  Task 13 (both parts), then Task 14. Task 4 (his go) needs Tasks 12a and 12b; Task 15 follows Task 4 as before.
 
 **Revision 3 (2026-12-09):** A4's n1 and n2 (the plan re-check of rev 2), marked *(rev 3, n1/n2)*; see the fix log's
 last paragraph.
@@ -35,13 +53,24 @@ m1-m14, each change marked `(A3 In)` / `(A3 mn)` in place; the list is the **Fix
 - Every laptop run of the snap's ffmpeg or go2rtc, and every e2e test, runs under
   `flock -w 3600 /tmp/claude-1000/chim-suites.lock`.
 - `-max_interleave_delta 500000` (an integer in µs). Never `0.5s` (spec I1, `docs/w25-findings.md` R5).
-- Switch off: the exec line, the ffmpeg argv and the PMT are byte for byte today's (spec §5.4, S3(e)).
+- ~~Switch off: the exec line, the ffmpeg argv and the PMT are byte for byte today's (spec §5.4, S3(e)).~~
+  *(rev 4, spec D18)* Switch off: the exec line and the PMT are byte for byte today's; the ffmpeg argv is today's plus
+  `-analyzeduration 500000` before `-f mpegts` and `-muxdelay 0` before `-f rtsp`, nothing else (spec §5.4, S3(e)).
+- *(rev 4, spec D16, D17)* Both argvs (`"rtp"` mode): the input option comes from the one line
+  `ANALYZE = ["-analyzeduration", "500000"]` in `output.py`, so dropping K2 is a one-line change; `-muxdelay 0` sits
+  right before `-f rtsp`.
+- *(rev 4, spec D15)* Gate S3(d): P2 a segment at least every `SEGMENT_S + keyint + RESTART_OUTAGE_S` s (10 + 2 + 8 =
+  20 s at the fake's keyframe interval), P3b no detect stall over 10 s. These bounds do not change if K2 is dropped.
+- *(rev 4)* No task changes `CAP_ATTEMPTS` or any other login limit (another wish does). The K2 check runs inside the
+  budget as built.
 - Switch on: every session announces the audio PID in the one pinned format `AUDIO_RATE`/`AUDIO_CHANNELS`
   (expected 16000/1); `audio=on` or `audio=silent`; `audio=absent` does not exist (D5′).
 - The encode is pinned: `-c:a aac -b:a <AUDIO_BITRATE> -ar <AUDIO_RATE> -ac <AUDIO_CHANNELS>` (D13′).
 - `NO_VIDEO_S` and every W-27 watchdog count video only (§5.5).
 - No audio payload byte is ever written to a file, a log or a ledger, in the helper or in GB (D11).
-- The ledger's records do not change (§5.6).
+- ~~The ledger's records do not change (§5.6).~~ *(rev 4, spec D21)* The ledger gets no new record; the `published`
+  record gains `audio` (`on`/`silent`/`off`, the status at the first IDR); no other record or field changes (§5.6).
+  No debug logging on the hub.
 - Gate S3(d) (D14) passes before any hub step. If no mitigation passes it, the work stops and the spec goes back to
   review. The mitigation is D14's 2b (Task 1): a switch-on camera's Frigate input is `preset-rtsp-generic`
   (wall-clock timestamps); a switch-off camera keeps `preset-rtsp-restream`.
@@ -91,6 +120,9 @@ m1-m14, each change marked `(A3 In)` / `(A3 mn)` in place; the list is the **Fix
 | `spike/ezviz/ezviz_source/audiokeys.py`, `snap/hooks/configure`, `spike/bin/go2rtc-run`, `spike/bin/go2rtc-config-gen.py` | the switch (§5.7), S5 | 12 |
 | `tests/hub/make-config.sh`, `tests/hub/lib-cameras.sh` | record args and retention from the private env file (§5.8, Q5 option 1, A3 m8) | 13 |
 | `docs/w25-findings.md` | the gate runs, GB's lines | 1, 14, 15 |
+| *(rev 4)* `spike/ezviz/ezviz_source/output.py`, `main.py`, `ledger.py` (docstring); `tests/hub/ezviz-ledger.sh` | `ANALYZE` and `-muxdelay 0` in both argvs; the `published` record's `audio`; `audio_last=`/`audio_since=` | 12a |
+| *(rev 4)* `tests/ezviz/k2_check.py`, `tests/ezviz/k2-check.sh` (+ `test_k2_check.py`, `k2-check.test.sh`) | the K2 check on one real camera (spec §7.1) | 12b, 4 |
+| *(rev 4)* `tests/ezviz/restart_gate.py` | D15's bounds (Task 11), D22's switch-off rule (Task 13 Part B) | 11, 13 |
 
 The test files follow the existing names: `tests/ezviz/test_aac.py`, `test_audio.py`, `test_mpegts.py`,
 `test_output.py`, `test_helper_w25.py`, `test_fakecam.py`, `test_probe.py`, `test_audiokeys.py`,
@@ -170,6 +202,9 @@ not needed; it is not proposed to him.
 - **P3** detect at 0.9 to 1.5 × its fps over each stretch between restarts, with `RESTART_GUARD_S` (4 s) cut off on
   each side of a restart. **The guard leaves 8 s of each 20-s synthetic session unjudged by P3**; P3b covers it.
 - **P3b** no detect stall over `STALL_MAX_S` (5 s) anywhere after the first 6 s, guard windows included.
+- *(rev 4, spec D15)* Task 11 Step 6 changes P2 to `SEGMENT_S + --keyint-s + RESTART_OUTAGE_S` (8 s) and P3b's
+  `STALL_MAX_S` to 10 s, and its tests with them; Task 13 Part B makes exec mode want no audio when every `published`
+  line says `off` (D22). The numbers in this task are revision 3's, as built and run.
 - **P4** with audio on, the last complete segment has an audio stream.
 - **INVALID** (exit 2) when the source never started or the consumer never got a frame: a setup failure, reported as
   neither PASS nor FAIL (A3's run 4: `restarts at ()`).
@@ -662,7 +697,17 @@ check "audio: both is refused (one camera per run, m1)" 2 "$(rc a2)"; check "aud
 ### Task 4: Gate GB on the real cameras **«his go»** (spec §7, S4)
 
 **Not before:** his go on the item, after the stability run (10 Dec 03:37 CET). n1: GB may run before S3(d).
-One attempt per camera per go; at the first `auth_fail` stop; a retry needs a new go (m1).
+One attempt per camera per go; at the first `auth_fail` stop; a retry needs a new go (m1). *(rev 4)* The K2 check
+(spec §7.1, D16) runs in the same go2rtc stop, after GB's probes, so this task waits for Tasks 12a (the argv that
+ships) and 12b (the tool).
+
+*(rev 4)* **The K2 check's cost.** 10 helper logins per camera from the laptop (5 switch on, 5 off), on top of GB's
+probe login, paced by the budget as built: the tool runs this checkout's package with the laptop probe's state
+directory, so `CAP_ATTEMPTS`, the 60-s spacing, the ladder and the latch apply unchanged, and GB's probe login counts
+in the same hour. Read the cap the tool will use: `grep -E '^CAP_ATTEMPTS = [0-9]+$'
+spike/ezviz/ezviz_source/constants.py`. With 11 attempts per camera the last one comes about `⌊10 / CAP⌋` hours after
+the first: **about 3 h at CAP 3, about 1 h at CAP 10**, both cameras in parallel. go2rtc on the hub stays stopped for
+all of it.
 
 **One go2rtc stop for both cameras (A3 I2).** The 32c879e draft stopped and started go2rtc once per camera. Each start
 logs in both helpers (preload), so that cost each camera 3 logins at the camera. Spec §7 does it with one stop: cam1,
@@ -676,6 +721,16 @@ if that helper login has to be retried.
   per camera at the camera** (the laptop probe's, and the helper's when go2rtc starts again; 3 if that one has to be
   retried), inside the helper's hourly cap (today 3) *(rev 3, n1)*. The laptop probe's login also counts toward the
   camera's own lockout. 1) Go now (recommended) 2) Later."
+  *(rev 4)* The question becomes: "Gate GB and the K2 check, from the laptop. GB: a 3-minute counters-only capture of
+  each camera's sound (no sound is kept). The K2 check: 10 short helper sessions per camera with the new ffmpeg
+  start-up option (5 with sound on, 5 off), to prove its 0.5-s probe reads the real cameras right; if any session
+  fails, the option is dropped and nothing else changes. go2rtc is stopped on the hub once for both, so **live view,
+  detection and recording stop on both cameras for about <T>** (<T> = about 3 h 15 min at the build's cap of <CAP>
+  logins an hour; about 1 h 15 min at 10). It costs **12 logins per camera at the camera**: GB's 1 and the K2
+  check's 10 from the laptop, paced by the helper's own budget, and the hub helper's 1 when go2rtc starts again (13
+  if that one has to be retried). Every laptop login also counts toward the camera's own lockout. 1) Go now
+  (recommended) 2) GB only now; the K2 check later, with its own stop (one more hub login per camera) 3) Later."
+  With answer 2, Steps 5b-5c run later under their own go, with their own stop and start (Steps 3 and 6).
 - [ ] **Step 2: Read the cap and the ledger first (A3 I2; rev 3, n1).** On the laptop, over the existing ssh master,
   read the deployed helper's cap, `CAP` (W-33 may raise it from today's 3 to 10, so it is read, never assumed):
   `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ssh-exec.sh exec "grep -E '^CAP_ATTEMPTS = [0-9]+$'
@@ -692,12 +747,41 @@ if that helper login has to be retried.
   probe cam2; go to Step 6.
 - [ ] **Step 5: cam2, only if cam1 passed:** `PROBE_AUDIO=1 bash tests/ezviz/probe-run.sh cam2 3 extend`, the same
   pass list.
-- [ ] **Step 6: One start:** `sudo snap start frigate.go2rtc`, in every case, also after a miss in Step 4 or 5. Then
+- [ ] **Step 5b (rev 4, spec §7.1): the K2 check, only if GB passed on both cameras.** go2rtc on the hub is still
+  stopped. Both cameras in parallel, each switch-on first. The tool takes the suite lock
+  (`/tmp/claude-1000/chim-suites.lock`, `flock -w 3600`) **per session**, around the part that runs the snap's go2rtc
+  and ffmpeg, and never while it waits for the budget, so a 3-hour check does not hold the lock for 3 hours:
+
+```bash
+SIL1=<cam1's GB line's desc43_before_idr, 0 or 1>      # 0: audio=silent is allowed for that camera (spec §7.1)
+SIL2=<cam2's GB line's desc43_before_idr, 0 or 1>
+k2() { bash tests/ezviz/k2-check.sh "$1" on 5 "$2" && bash tests/ezviz/k2-check.sh "$1" off 5 "$2"; }
+k2 cam1 "$([ "$SIL1" = 0 ] && echo silent-ok || echo strict)" > /tmp/claude-1000/k2.cam1.out 2>&1 &
+k2 cam2 "$([ "$SIL2" = 0 ] && echo silent-ok || echo strict)" > /tmp/claude-1000/k2.cam2.out 2>&1 &
+wait
+```
+  Each run prints one `k2-check <cam> s<k>/5 switch=<on|off> … ok|FAIL …` line per session and a last
+  `k2-check <cam>: PASS|FAIL switch=<on|off> sessions=5 ok=<k>` line; exit 0 only on PASS, 77 on an `auth_fail` (stop
+  at once, as m1), 3 when the camera is latched (no login is tried). The tool waits for the budget itself
+  (`policy.decide`), so no attempt is ever refused at the camera's door. A `FAIL` in the switch-on run skips that
+  camera's switch-off run (`&&`): the verdict is already K2's drop.
+- [ ] **Step 5c (rev 4): the K2 verdict.** PASS on all four runs (2 cameras × on/off, 20 sessions): K2 stays.
+  Anything else: **drop K2** after Step 6: in `spike/ezviz/ezviz_source/output.py`, `ANALYZE = []`; in
+  `tests/ezviz/test_output.py`, the two `"-analyzeduration", "500000"` pairs out of `test_argv_rtp` and `SWITCH_ON`,
+  and `test_k2_is_one_line` asserts `output.ANALYZE == []`; run `test_output.py` and `test_helper_w25.py`, then Task
+  11's whole script under the lock (D15's bounds unchanged: findings R7's switch-on runs without K2 measured 16.0 s
+  and 7.5 s, inside them); commit `fix(ezviz): drop K2, the real cameras failed its check (W-25 spec D16)`. Write
+  the session lines (they hold no address, serial, login or payload: canary grep) into `docs/w25-findings.md` under
+  "GB: the K2 check" in either case.
+- [ ] **Step 6: One start:** `sudo snap start frigate.go2rtc`, in every case, also after a miss in Step 4 or 5
+  *(rev 4: and after Step 5b, whatever its verdict; if Step 5b must be cut short, stop the tool with SIGTERM by its
+  PID, which ends the open session with `stop`, then start go2rtc)*. Then
   read the ledger again as in Step 2 and see one new `attempt` and `login_ok` per camera. Any miss in Step 4 or 5:
   STOP, write it in `docs/w25-findings.md`, report it on the item; the spec comes back to review.
 - [ ] **Step 7: Record** both output lines (they hold no address or id; check with the canary grep) in
   `docs/w25-findings.md` under "GB", with the `chosen:` values and the `idr` interval (A3 m14); commit
-  `docs: W-25 gate GB on both cameras (counters only)`.
+  `docs: W-25 gate GB on both cameras (counters only)`. *(rev 4)* The K2 check's session lines and its verdict go
+  under "GB: the K2 check" in the same commit (the K2 drop, if any, is Step 5c's own commit).
 
 Tasks 5-13 do not wait for GB: they build on the expected 16000/1 and `"arrival"`; Task 15 sets the constants from
 GB and re-runs what depends on them.
@@ -1249,6 +1333,10 @@ class AudioOutput(OutputTest):
   fails; `-ar`/`-ac` removed → `test_argv_rtp_audio` fails (m5).
 - [ ] **Step 6: Commit** — `feat(ezviz): switch-on ffmpeg argv and write_audio (W-25 spec 5.4, D7, D13')`.
 
+*(rev 4)* Built as above. Task 12a changes this task's pinned lists: `test_argv_rtp` (the switch-off list) and
+`SWITCH_ON` gain `-analyzeduration 500000` and `-muxdelay 0` (spec D16-D18), and two tests are added there. The
+mutants of Step 5 still hold against the new lists; `test_switch_on_argv_runs_on_real_ffmpeg` then runs the new argv.
+
 ---
 
 ### Task 9: `main.py`: the argument, the route, the lines (§5.6, §5.7)
@@ -1334,6 +1422,11 @@ class HelperW25(HelperCase):
   fails; `argv[2].lower() == "audio"` → `test_bad_third_argument_is_usage` fails (`AUDIO`). The `NO_VIDEO_S` mutant
   moves with its test to Task 10 (A3 I3).
 - [ ] **Step 6: Commit** — `feat(ezviz): helper audio argument, route and lines (W-25 spec 5.6, 5.7)`.
+
+*(rev 4)* Built as above. Task 12a adds the `published` record's `audio` field (spec D21): it adds asserts to
+`test_switch_off_argv_and_line_are_todays`, `test_switch_on_silent_with_the_old_fake_shape` and
+`test_audio_only_still_ends_no_video`, and one in-process test to `AudioStep`. The argv asserts here compare with
+`child_argv(...)` itself, so they need no change for the new argv.
 
 ---
 
@@ -1462,6 +1555,14 @@ class FakeCamAudio(unittest.TestCase):
 
 ### Task 11: End to end on the laptop: S1, S2, S3 (a)-(e), and the gate S3(d) on the real helper
 
+*(rev 4)* **Where this task stands.** Steps 1-4 ran once, and Step 4's STOP fired: S3(d) failed on P2 and P3b in 2 of
+2 runs (findings R7), S3(b)'s A3 m5 check and S2's Frigate-shaped half failed on the audio bursts. Built so far:
+87b8373 (Task 10's review carries), adca871 (`restart_gate.py --source exec`, `fakecam.py --desc43-sessions`, the
+click fixture without its priming frame), b34498f (`tests/ezviz/serve-ezviz-audio.test.sh`, committed with an
+**EXPECTED TO FAIL** header), 641b73d (findings R7), 9ed1357 (findings R8). The controller's rulings are spec
+revision 5. **What remains is Steps 6-11 below**, and they start **after Task 12a** (the argv with `-muxdelay 0` and
+K2 is what the gate must pass with). Steps 1-5 stay as the record of what was built.
+
 **Files:**
 - Create: `tests/ezviz/serve-ezviz-audio.test.sh` (modelled on `serve-ezviz.test.sh`: the snap's go2rtc 1.9.14 and
   ffmpeg n8.1.1 unsquashed from the local amd64 file, the real `ezviz-source` wrapper on the W-23 venv, the fake
@@ -1474,7 +1575,8 @@ class FakeCamAudio(unittest.TestCase):
 
 **The clip's keyframe interval (A3 m14):** the fake camera serves `fixtures.make_es`, as `serve-ezviz.test.sh` does:
 libx265 `keyint=50` at 25 fps, an IDR every **2 s**. So every gate run here passes `--keyint-s 2` (P2 bound 12 s), the
-same as the synthetic source in Task 1.
+same as the synthetic source in Task 1. *(rev 4, spec D15: from Step 6 on, the bound is 10 + 2 + 8 = **20 s**, and
+P3b's 10 s.)*
 
 **Interfaces:** Consumes Tasks 1-10. The private package copy for (d) changes exactly three constants by `sed`
 (`CAP_ATTEMPTS = 100`, `SPACING_S = 1`, `LADDER_S = (1, 1, 1)`), so N ≥ 3 helper restarts fit the login budget; the
@@ -1499,6 +1601,7 @@ serve-ezviz asserts its private copies).
     `non monotonically|Non-monotonic|backward|timestamp|Queue input` (overlapping AAC frames after a fill would show
     here: the helper's own ffmpeg child writes to DEVNULL):
     `check "S3(b): no timestamp warning at either consumer (A3 m5)" 0 "$(grep -Eic 'non monotonically|non-monotonic|backward|timestamp|queue input' "$E/s3b.fresh.err" "$E/s3b.frigate.err" | awk -F: '{s+=$NF} END {print s+0}')"`.
+    *(rev 4, spec D19: Step 7 replaces this count by K1's, which leaves out each consumer's 2-s start-up window.)*
   - **S3(c)**: `--bad-aac-every 10 --desc43-change-at 20` → the end line's `drops=shape:N` with N > 0 and
     `mutation:1`; video fps as S1.
   - **S3(d) — the GATE (D14), again, on the real helper**: `restart_gate.py --source exec --exec "<snap>/bin/ezviz-source
@@ -1510,7 +1613,8 @@ serve-ezviz asserts its private copies).
     failure of the check, never a pass.
   - **S3(e)**: the switch off → `/proc/<ffmpeg pid>/cmdline` equals `child_argv(ff, url, "rtp")`, the generator's
     line for the camera equals `origin/main`'s, and the first PMT on the wire (a `-f mpegts` tap with
-    `tests/ezviz/fakeffmpeg.py`'s stdin capture) equals `mpegts.PMT`.
+    `tests/ezviz/fakeffmpeg.py`'s stdin capture) equals `mpegts.PMT`. *(rev 4, spec D18: `child_argv(ff, url,
+    "rtp")` is now the pinned switch-off list, today's plus K2 and `-muxdelay 0`; `test_argv_rtp` pins its bytes.)*
 - [ ] **Step 2: Run it** (this task starts after Task 10):
   `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/serve-ezviz-audio.test.sh`. Expected: every
   check `ok`, the count line `ok`.
@@ -1524,6 +1628,182 @@ serve-ezviz asserts its private copies).
   does not retry it here. Also record one data run, not asserted: the same gate with the switch **off** and
   `--input restream` (today's cameras, R6's 0 of 3 on the synthetic source), for the follow-up on today's setup.
 - [ ] **Step 5: Commit** — `test(ezviz): W-25 end to end S1-S3 and gate S3(d) on the real helper`.
+
+  *(rev 4)* Done as b34498f with the EXPECTED TO FAIL header, after Step 4's STOP.
+
+- [ ] **Step 6 (rev 4, spec D15): the gate's bounds, test first.** In `tests/ezviz/test_restart_gate.py`, replace
+  `test_p2_bound_follows_the_keyframe_interval` and `test_long_stall_inside_the_guard_fails_p3b`, and add two tests
+  (`run`, `steady`, `SEGS`, `STARTS` are the file's own; `STARTS` restarts at 19.8, 39.6, 59.4 and 79.2 s, the run ends
+  at 95 s):
+
+```python
+    def test_p2_bound_follows_the_keyframe_interval(self):                 # A3 m14; rev 4: + one restart's outage (D15)
+        segs = {"cam1@%02d.mp4" % k: 2.0 + 10 * k + (11.0 if k >= 5 else 0.0) for k in range(9)}   # one 21-s gap
+        self.assertFalse(run(segs=segs, keyint=2.0)["P2"])                    # bound 10 + 2 + 8 = 20 s
+        self.assertTrue(run(segs=segs, keyint=4.0)["P2"])                     # bound 10 + 4 + 8 = 22 s
+
+    def test_p2_allows_one_restart_outage(self):                           # rev 4, D15: findings R8 A's 16.5-s gap
+        segs = {"cam1@%02d.mp4" % k: 2.0 + 10 * k + (6.5 if k >= 5 else 0.0) for k in range(9)}
+        self.assertTrue(run(segs=segs, keyint=2.0)["P2"])
+
+    def test_long_stall_inside_the_guard_fails_p3b(self):                  # A3 m12; rev 4: over 10 s (D15)
+        v = run(frames=steady(gaps=[(36.0, 11.0)]))                             # 11 s dark around the 39.6-s restart
+        self.assertTrue(v["P3"])
+        self.assertFalse(v["P3b"])
+
+    def test_p3b_allows_the_measured_restart_stall(self):                  # rev 4, D15: findings R8 A's 6.0-7.5 s
+        self.assertTrue(run(frames=steady(gaps=[(38.0, 7.5)]))["P3b"])
+        self.assertTrue(run(frames=steady(gaps=[(36.0, 9.5)]))["P3b"])
+```
+
+  Run `"$PY" -m unittest discover -s tests/ezviz -p 'test_restart_gate.py' -v`: expected FAIL in three tests:
+  `test_p2_bound_follows_the_keyframe_interval` (at keyint 4 the old bound is 14 s, so the 21-s gap fails where it
+  must pass), `test_p2_allows_one_restart_outage` (16.5 > 12) and `test_p3b_allows_the_measured_restart_stall`
+  (7.5 > 5). `test_long_stall_inside_the_guard_fails_p3b` passes before and after; its mutant below is what shows the
+  new bound still catches an 11-s stall. Then in `tests/ezviz/restart_gate.py`:
+
+```python
+STALL_MAX_S = 10.0                 # spec D15: the video-only helper's restart stalls were 6.0-7.5 s (findings R8 A)
+RESTART_OUTAGE_S = 8.0             # spec D15: one helper restart's outage, 5.77-7.59 s measured (findings R8 A)
+```
+
+  and in `judge()`, `gap_max = SEGMENT_S + keyint_s + RESTART_OUTAGE_S`. In the module docstring, P2 reads "a new
+  segment at least every SEGMENT_S + --keyint-s + RESTART_OUTAGE_S seconds (10 + 2 + 8 = 20 s at a 2-s keyframe
+  interval: a segment starts only at a keyframe, and one helper restart costs up to 8 s; spec D15)" and P3b "no
+  detect stall over STALL_MAX_S (10 s)". Run again: `OK`, and the whole file. Mutants (each must turn the named test
+  red; restore with `git checkout tests/ezviz/restart_gate.py`):
+
+| Mutant | Test that fails |
+|---|---|
+| `STALL_MAX_S = 5.0` (revision 3's bound) | `test_p3b_allows_the_measured_restart_stall` |
+| `STALL_MAX_S = 20.0` | `test_long_stall_inside_the_guard_fails_p3b` |
+| `gap_max = SEGMENT_S + keyint_s` (the outage term dropped) | `test_p2_allows_one_restart_outage` |
+| `RESTART_OUTAGE_S = 12.0` | `test_p2_bound_follows_the_keyframe_interval` (21 s passes at 24) |
+| `gap_max = SEGMENT_S + KEYINT_S + RESTART_OUTAGE_S` (`--keyint-s` ignored) | `test_p2_bound_follows_the_keyframe_interval` (keyint 4) |
+
+  Then `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/restart-gate.test.sh` (Task 1's synthetic
+  wrapper, unchanged): `ok - restart-gate.test` (its runs measured 11.0 s and no stall over 5 s, inside the new bounds).
+
+- [ ] **Step 7 (rev 4, spec D19): K1 in S3(b)'s A3 m5 count.** In `serve-ezviz-audio.test.sh`'s `t.py` (the
+  helper script the test writes to `$T/t.py`), a new subcommand `k1 <ffprobe> <stderr file> <time-base source>`,
+  wired as its other subcommands are:
+
+```python
+# K1 (spec D19): the A3 m5 count without each consumer's 2-s start-up window
+K1_WARN = re.compile(r"non monotonically|non-monotonic|backward|timestamp|queue input", re.I)
+K1_NM = re.compile(r"\[[av]ost#0:(\d+)/[^\]]*\] Non-monotonic DTS; previous: (-?\d+),")   # output file #0 only
+K1_UNSET = "Timestamps are unset in a packet"
+
+
+def time_bases(fp, src):
+    """{output stream index: time base}: from an .mp4 segment by ffprobe, else from a framecrc file's `#tb` lines."""
+    if not os.path.exists(src):
+        return {}
+    if src.endswith(".mp4"):
+        out = subprocess.run([fp, "-v", "error", "-show_entries", "stream=index,time_base", "-of", "csv=p=0", src],
+                             capture_output=True, text=True, timeout=60).stdout
+        return {int(i): Fraction(tb) for i, tb in (ln.split(",") for ln in out.split())}
+    tbs = {}
+    for ln in open(src, errors="replace"):
+        m = re.match(r"#tb (\d+): (\d+)/(\d+)", ln)
+        if m:
+            tbs[int(m.group(1))] = Fraction(int(m.group(2)), int(m.group(3)))
+    return tbs
+
+
+def k1(fp, err, src):
+    """A3 m5's lines in <err>, less K1's window: a Non-monotonic DTS line whose `previous:` DTS is under 2 s of its
+    stream, and the first `Timestamps are unset` line. Only output file #0 is excused (both consumers record there:
+    the fresh consumer's framecrc, the Frigate-shaped one's segments; its detect output is #1, whose time bases the
+    segment does not give). A stream whose time base is unknown is excused nothing."""
+    tbs, n, unset_seen = time_bases(fp, src), 0, False
+    for ln in open(err, errors="replace"):
+        if not K1_WARN.search(ln):
+            continue
+        m = K1_NM.search(ln)
+        if m and int(m.group(1)) in tbs and int(m.group(2)) * tbs[int(m.group(1))] < 2:
+            continue
+        if K1_UNSET in ln and not unset_seen:
+            unset_seen = True
+            continue
+        n += 1
+    return n
+```
+
+  (`from fractions import Fraction`, `os`, `re`, `subprocess` at the top of `t.py`.) A self-check, written before
+  the scenario waves and counted in `EXPECTED` (+1):
+
+```bash
+printf '%s\n' '[aost#0:1/copy] Non-monotonic DTS; previous: 1026, current: 1000; changing to 1027.' \
+  '[aost#0:1/copy] Non-monotonic DTS; previous: 40000, current: 39000; changing to 40001.' \
+  '[segment @ 0x1] Timestamps are unset in a packet for stream 0.' \
+  '[segment @ 0x1] Timestamps are unset in a packet for stream 0.' > "$T/k1.err"
+printf '#tb 0: 1/90000\n#tb 1: 1/16000\n' > "$T/k1.fc"
+check "K1 self-check (spec D19): 4 warning lines; DTS 1026/16000 s and the first unset line are excused, 2 count" \
+  2 "$(t k1 "$FP" "$T/k1.err" "$T/k1.fc")"
+```
+
+  In `scen_S3b`, the count becomes K1's, the raw count stays as evidence, and a mutant's check names its own id:
+
+```bash
+  wr=$(grep -Eic 'non monotonically|non-monotonic|backward|timestamp|queue input' "$E/s3b.fresh.err" "$E/s3b.frigate.err" | awk -F: '{s+=$NF} END {print s+0}')
+  wn=$(( $(t k1 "$FP" "$E/s3b.fresh.err" "$E/s3b.fresh.fc") + $(t k1 "$FP" "$E/s3b.frigate.err" "$(find "$E/segs" -name '*.mp4' | sort | head -n 1)") ))
+  # ... info gains "; timestamp warnings $wn after K1's window ($wr raw)"
+    check "S3(b): no timestamp warning at either consumer after K1's 2-s start-up window (A3 m5, spec D19) [$wr raw]" 0 "$wn"
+  # else branch:
+    check "$id: S3(b)'s own verdict (with K1's A3 m5 count) is FAIL with the $mut mutant [$info]" 0 "$([ "$pred" = 1 ] && [ "$wn" = 0 ] && echo 1 || echo 0)"
+```
+
+  The K1 mutant that shows the window still catches a break: **S3bm2**, a private copy without `-muxdelay 0`.
+  `mkenv` gains the case
+  `nomuxdelay) sed -i 's/^MUXDELAY = \["-muxdelay", "0"\]$/MUXDELAY = []/' "$P/output.py"; want='> MUXDELAY = []|' ;;`,
+  run as `scen_S3b S3bm2 nomuxdelay` in the S3(b) wave. Expected FAIL: without `-muxdelay 0` the Frigate-shaped consumer logged 649 lines across the whole run, DTS up
+  to 1243037 (findings R8 B), far past the window. `EXPECTED` +3 (package, verdict, teardown).
+
+- [ ] **Step 8 (rev 4, spec D15): the bounds end to end.** `scen_S3d`'s gate check stays (`restart-gate: PASS
+  source=exec … restarts=[3-9]`, exit 0); the bounds come from Step 6. The mutant that shows they still catch a slow
+  restart: **S3dm4**, a 12-s input probe in place of K2. `mkenv` gains a case:
+
+```bash
+    budget+slowstart) sed -i -e 's/^CAP_ATTEMPTS = 3$/CAP_ATTEMPTS = 100/' -e 's/^SPACING_S = 60$/SPACING_S = 1/' \
+              -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+            sed -i 's/^ANALYZE = \["-analyzeduration", "500000"\]$/ANALYZE = ["-analyzeduration", "12000000", "-probesize", "100000000"]/' "$P/output.py"
+            want='> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> ANALYZE = ["-analyzeduration", "12000000", "-probesize", "100000000"]|' ;;
+```
+
+  `scen_S3d` takes `mode=slowstart` with `mkenv "$id" budget+slowstart` (every other mode keeps `budget`), and checks:
+
+```bash
+    slowstart)
+      check "S3dm4 (spec D15): a 12-s input probe in place of K2 -> restart-gate: FAIL on P2 and P3b, exit 1 [rc=$rc; $(printf '%s\n' "$out" | grep -E 'P2|P3b' | cut -c1-140 | tr '\n' '|')]" \
+        "1 1 1 1" "$(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL P2 ') $(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL P3b ') $(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL source=exec') $rc" ;;
+```
+
+  run as `scen_S3d S3dm4 slowstart` in the S3(d) mutant wave; `EXPECTED` +3. Expected (not dry-run): each restart
+  is about 12.6 s without a stream, so a stall over 10 s (P3b) and a segment of about 10 + 12.6 s (P2, over 20 s). If
+  this mutant passes, or the run is INVALID, STOP and report: either the bounds do not catch a slow restart, or the
+  mutant does not make one.
+
+- [ ] **Step 9: Un-mark the header.** Once Step 10's run is all `ok`, replace the EXPECTED TO FAIL block of
+  `serve-ezviz-audio.test.sh` with: "S3(d)'s bounds are spec D15's (a segment at least every 20 s, no detect stall
+  over 10 s: one helper restart, measured on the video-only helper, findings R8 A); S3(b)'s timestamp count leaves
+  out each consumer's 2-s start-up window (K1, spec D19); the push packs one AAC frame per RTP packet (`-muxdelay 0`,
+  spec D17)." Add `S3bm2` (`MUXDELAY = []`) and `S3dm4` (a 12-s probe) to the header's mutant list. Update the
+  check-count comment and `EXPECTED` (+1 K1 self-check, +3 S3bm2, +3 S3dm4 = +7). shellcheck 0.11, default and CI
+  flags: no output.
+
+- [ ] **Step 10: Run it** (after Task 12a): `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash
+  tests/ezviz/serve-ezviz-audio.test.sh`. Expected: every check `ok`, the count line `ok`: S1, S2 at both consumers
+  within 100 ms (findings R8 B: 60 ms fresh, 25-32 ms Frigate-shaped), S3(a)-(c), S3(b)'s K1 count 0, the gate
+  S3(d) `PASS`, S3(e), and every mutant's verdict FAIL: S1m, S2m (now a discriminating mutant, since S2 itself
+  passes), S3bm, S3bm2, S3dm1-S3dm4. **If S3(d) fails with D15's bounds: STOP**, record the runs in
+  `docs/w25-findings.md`, report on the item; the spec goes back to review. Record the verdict lines in
+  `docs/w25-findings.md` as a new section "R9. Gate S3(d) with spec revision 5" (the run's `evidence -` lines and
+  the gate's lines, as R7 did).
+
+- [ ] **Step 11: Commit** — `git add tests/ezviz/restart_gate.py tests/ezviz/test_restart_gate.py
+  tests/ezviz/serve-ezviz-audio.test.sh docs/w25-findings.md` and `git commit -m "test(ezviz): W-25 end to end passes
+  with spec rev 5: S3(d) bounds from the video-only baseline, K1 (D15, D19)"`.
 
 
 ---
@@ -1674,6 +1954,619 @@ class TestEzvizAudio(unittest.TestCase):                                   # W-2
 
 ---
 
+### Task 12a (rev 4): the argv (K2, `-muxdelay 0`) and the ledger's `audio` field (spec D16-D18, D21)
+
+**Files:**
+- Modify: `spike/ezviz/ezviz_source/output.py` (`ANALYZE`, `MUXDELAY`, `child_argv`), `spike/ezviz/ezviz_source/main.py`
+  (`_append`, `_published`), `spike/ezviz/ezviz_source/ledger.py` (the docstring only), `tests/hub/ezviz-ledger.sh`
+- Test: `tests/ezviz/test_output.py`, `tests/ezviz/test_helper_w25.py`, `tests/hub/ezviz-ledger.test.sh`
+
+**Interfaces:**
+- `output.ANALYZE = ["-analyzeduration", "500000"]` and `output.MUXDELAY = ["-muxdelay", "0"]`, each **alone on its
+  line**, its comment on the line above (so that dropping K2 is exactly `ANALYZE = []`, and the private-copy mutants
+  of Task 11 match the whole line).
+- `child_argv(ffmpeg, url, mode, audio=False)`: in mode `"rtp"`, `[ffmpeg, "-hide_banner", "-loglevel", "error",
+  *ANALYZE, "-f", "mpegts", "-i", "pipe:0", <codecs>, *MUXDELAY, "-f", "rtsp", "-rtsp_transport", "tcp", url]` with
+  `<codecs>` = `"-c", "copy", "-an"` (switch off) or the switch-on list of Task 8 up to `"-max_interleave_delta",
+  "500000"`. Mode `"wallclock"` is byte for byte as before (not in use; spec §5.4). `audio=True` with a mode other
+  than `"rtp"` still raises `ValueError("audio needs the rtp timestamp mode, not …")` first.
+- The `published` record: `{"t": …, "ev": "published", "dur": null, "audio": "on"|"silent"|"off"}`, the value of
+  `self.out.audio_status_at_idr`, the same one `_published_text` prints.
+- `ezviz-ledger.sh`'s line ends with ` audio_last=<on|silent|off|other|-> audio_since=<v:N,…|->`: the `audio` of the
+  camera's last `published` record (`-` when there is none or it has no field), and the count of each value among
+  `published` records since `--since` (`none` for a record without the field, `other` for a value that is not one of
+  the three). Everything before it is unchanged.
+
+- [ ] **Step 1: Failing tests.** In `tests/ezviz/test_output.py`, `test_argv_rtp` and `SWITCH_ON` change, and two
+  tests are new (in `AudioOutput`):
+
+```python
+    def test_argv_rtp(self):                                           # W-23 T21; rev 4: spec D16-D18, switch off
+        self.assertEqual(output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "rtp"),
+                         ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts",
+                          "-i", "pipe:0", "-c", "copy", "-an", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport",
+                          "tcp", "rtsp://127.0.0.1:8554/x"])
+        with self.assertRaises(ValueError):
+            output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "pts")
+
+SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0",
+             "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac",
+             "1", "-max_interleave_delta", "500000", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport", "tcp", URL]
+
+    def test_k2_is_one_line(self):                                          # spec D16: dropping K2 is ANALYZE = []
+        self.assertEqual(output.ANALYZE, ["-analyzeduration", "500000"])
+        for on in (False, True):
+            argv = output.child_argv("/f", URL, "rtp", audio=on)
+            i = argv.index("mpegts") - 1                                     # the "-f" of the input
+            self.assertEqual(argv[i - 2:i], output.ANALYZE)
+
+    def test_muxdelay_zero_right_before_the_rtsp_output(self):             # spec D17, D18: both switch states
+        for on in (False, True):
+            self.assertEqual(output.child_argv("/f", URL, "rtp", audio=on)[-7:-5], ["-muxdelay", "0"])
+```
+
+  `test_argv_wallclock` stays as it is (the wallclock argv does not change). In `tests/ezviz/test_helper_w25.py`
+  (`from unittest import mock`, `from pathlib import Path`, `from ezviz_source import ledger` added):
+
+```python
+    # in test_switch_off_argv_and_line_are_todays, after the existing asserts:
+        pub = [r for r in h.new() if r["ev"] == "published"]
+        self.assertEqual([(sorted(r), r["audio"]) for r in pub], [(["audio", "dur", "ev", "t"], "off")])   # spec D21
+    # in test_switch_on_silent_with_the_old_fake_shape:
+        self.assertEqual([r["audio"] for r in h.new() if r["ev"] == "published"], ["silent"])
+    # in test_audio_only_still_ends_no_video:
+        self.assertEqual([r["audio"] for r in h.new() if r["ev"] == "published"], ["on"])
+
+    # AudioStep, new:
+    def test_published_record_is_the_status_at_the_first_idr(self):       # spec D21: the published line's own value
+        self.h.lp = Path(fixtures.tmpdir(self)) / "cam1.ledger"
+        self.h.out.write_au(IDR, True, 0)
+        self.h._audio_step(VALID, {})                                    # 0x43 after the IDR: on now, silent at the IDR
+        self.h._published()
+        self.assertEqual(ledger.read_path(self.h.lp)[-1],
+                         {"t": mock.ANY, "ev": "published", "dur": None, "audio": "silent"})
+```
+
+  In `tests/hub/ezviz-ledger.test.sh`, every exact-line check gets the two new fields at its end: "cam1 line" ends
+  `last=published@2026-11-06T22:10:20Z audio_last=- audio_since=none:1`, "cam2 line" `… audio_last=- audio_since=-`,
+  "C5: cam2 present and correct" `… audio_last=- audio_since=none:1`, and the "C5: cam1" pattern ends
+  `last=login_ok@2026-11-06T21:20:02Z audio_last=- audio_since=-$`. A new case before the summary line:
+
+```bash
+# W-25 rev 4 (spec D21): the published record's audio field
+LA() { printf '{"t":%s,"ev":"published","dur":null,"audio":"%s"}\n' "$(( E + $1 ))" "$2"; }   # LA <offset s> <audio>
+PRE="{ L 0 attempt; L 2 login_ok; LA 9 off; L 3000 stop; L 3010 attempt; L 3012 login_ok; LA 3020 on; L 4000 stop; L 4100 attempt; L 4102 login_ok; LA 4110 silent; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run au -- --since $((E + 3005))
+check "audio: exit 0" 0 "$(rc au)"
+check "audio: the last published says silent; since: on 1, silent 1 (the off one is older)" 1 "$(O au | grep -c '^ledger cam1: .* audio_last=silent audio_since=on:1,silent:1$')"
+check "audio: a record without the field (an older helper) reads as -" 1 "$(O au | grep -c '^ledger cam2: .* audio_last=- audio_since=-$')"
+```
+
+- [ ] **Step 2: Run them, see them fail:** `"$PY" -m unittest discover -s tests/ezviz -p 'test_output.py' -v`
+  (`test_argv_rtp`, `test_argv_rtp_audio`, `test_k2_is_one_line` with `AttributeError: … 'ANALYZE'`,
+  `test_muxdelay_zero_right_before_the_rtsp_output`), `-p 'test_helper_w25.py'` (`KeyError: 'audio'` in four tests),
+  `bash tests/hub/ezviz-ledger.test.sh` (the changed lines and the new case).
+
+- [ ] **Step 3: Implement.** `output.py`:
+
+```python
+# K2 (spec D16): ffmpeg probes 0.5 s of the TS, not 5 s, before it publishes. Dropping K2 is this line as [].
+ANALYZE = ["-analyzeduration", "500000"]
+# spec D17: one AAC frame per RTP packet (the default packs up to 0.7 s); both switch states (D18).
+MUXDELAY = ["-muxdelay", "0"]
+
+
+def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
+    if audio and mode != "rtp":                            # W-25 §5.4: the switch-on argv is rtp mode only
+        raise ValueError("audio needs the rtp timestamp mode, not %s" % mode)
+    if mode == "wallclock":                                # not in use (gate GA chose rtp); unchanged
+        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-use_wallclock_as_timestamps", "1", "-f", "hevc",
+                "-i", "pipe:0", "-c", "copy", "-an", "-f", "rtsp", "-rtsp_transport", "tcp", url]
+    if mode != "rtp":
+        raise ValueError("unsupported timestamp mode: %s" % mode)
+    if audio:                                              # W-25 §5.4, D7, D13'
+        codecs = ["-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE),
+                  "-ar", str(AUDIO_RATE), "-ac", str(AUDIO_CHANNELS),
+                  "-max_interleave_delta", "500000"]       # integer µs: ffmpeg refuses "0.5s" (findings R5, spec 5.4)
+    else:
+        codecs = ["-c", "copy", "-an"]
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", *ANALYZE, "-f", "mpegts", "-i", "pipe:0", *codecs,
+            *MUXDELAY, "-f", "rtsp", "-rtsp_transport", "tcp", url]
+```
+
+  `main.py`:
+
+```python
+    def _append(self, ev: str, *, dur=None, **extra) -> None:
+        with ledger.Ledger(self.lp) as L:
+            L.append({"t": time.time(), "ev": ev, "dur": dur, **extra})
+
+    def _published(self) -> None:
+        st = self.out.audio_status_at_idr                 # spec D21: the same value as the published line
+        with signals.critical():
+            self._append("published", audio=st)
+            self.phase = "P3"                             # SF2
+        gate.say(self.name, self._published_text())
+```
+
+  `ledger.py`'s docstring, first paragraph: `One JSON object per line: {"t": epoch, "ev": str, "dur": float|None}
+  plus "syn": true on synthetic records, "why" on an end a watchdog chose (W-27 D5) and "audio" on "published"
+  (W-25 D21). Every reader ignores a key it does not know.` In `tests/hub/ezviz-ledger.sh`, inside the per-camera
+  loop:
+
+```python
+    pubs = [r for r in recs if r["ev"] == "published"]
+    aval = lambda r: (r.get("audio") if r.get("audio") in ("on", "silent", "off")
+                      else "none" if "audio" not in r else "other")
+    alast = aval(pubs[-1]) if pubs and "audio" in pubs[-1] else "-"
+    asince = collections.Counter(aval(r) for r in pubs if r["t"] >= since)
+```
+
+  and the `print` gains, after `last={last}`:
+  `f" audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'}"`.
+
+- [ ] **Step 4: Run them, see them pass**; then the WHOLE helper suite (`"$PY" -m unittest discover -s tests/ezviz
+  -p 'test_*.py'`, under the lock, since `test_switch_on_argv_runs_on_real_ffmpeg` now runs the new argv on the real
+  ffmpeg), `bash tests/hub/ezviz-ledger.test.sh`, `bash tests/ezviz/probe-run.test.sh` (its `--status` reads the
+  ledger), and shellcheck 0.11 on `tests/hub/ezviz-ledger.sh` and its test. Any other exact-match assertion on a
+  `published` record or on `ezviz-ledger.sh`'s line that the runs find is fixed and listed in the commit body.
+
+- [ ] **Step 5: Mutants** (each must turn the named test red, then restore):
+
+| Mutant | Test that fails |
+|---|---|
+| `ANALYZE = []` | `test_argv_rtp`, `test_argv_rtp_audio`, `test_k2_is_one_line` |
+| `*MUXDELAY` only in the switch-on branch | `test_argv_rtp`, `test_muxdelay_zero_right_before_the_rtsp_output` |
+| `*MUXDELAY` after `"-f", "rtsp"` | `test_muxdelay_zero_right_before_the_rtsp_output`, `test_argv_rtp_audio` |
+| `self._append("published")` (no field) | the three `HelperW25` asserts, `test_published_record_is_the_status_at_the_first_idr` |
+| `st = self.out.audio_status` (the current status, not the one at the first IDR) | `test_published_record_is_the_status_at_the_first_idr` |
+| `alast` from `pubs[0]` | "audio: the last published says silent" |
+
+- [ ] **Step 6: Commit** — `feat(ezviz): K2 and -muxdelay 0 in the push argv, the published record's audio field
+  (W-25 spec D16-D18, D21)`.
+
+---
+
+### Task 12b (rev 4): the K2 check's tool (spec §7.1, D16)
+
+**Files:**
+- Create: `tests/ezviz/k2_check.py`, `tests/ezviz/k2-check.sh`
+- Test: `tests/ezviz/test_k2_check.py` (pure, CI-safe), `tests/ezviz/k2-check.test.sh` (stubs only)
+
+**Interfaces:**
+- `k2-check.sh <cam1|cam2> <on|off> <sessions> <strict|silent-ok>`: as `probe-run.sh`, it reads the cameras with
+  `read_cameras` (`tests/hub/lib-cameras.sh`, the private `M7C_ENV_DIR`), writes the camera files into a `mktemp -d`
+  directory (0700, files 0600, an EXIT trap removes it), and runs `"$PY" -I -B tests/ezviz/k2_check.py <state>
+  <camdir> <cam> <on|off> <sessions> <strict|silent-ok>` with `<state>` = `$M7C_ENV_DIR/w23-probe-state` (the laptop
+  probe's: GB's login and every K2 login share one budget) and `PY` from `venv.sh` (or `K2_PYTHON`). A TERM, INT or
+  HUP is passed on to the tool (which ends its open session with `stop`). Usage errors exit 2 before any camera file
+  is written.
+- `k2_check.py` (its docstring is spec §7.1): `input_streams(log) -> {"video": (w, h, fps)|None, "audio": (rate,
+  "mono"|"stereo")|None, "nocodec": 0|1}`, `frames_in_10s(framecrc) -> int`, `judge(s, switch, ref, published_ok) ->
+  list[str]` (the reasons, in the order video, audio, nocodec, medias, published, frames10; empty = ok),
+  `reference(ffprobe, url)`, `medias(api, name)`, `wait_budget(ledger_path, latch_path)`, `main(argv)`. Exit 0 PASS, 1
+  FAIL, 2 wrong checkout or usage, 3 latched (no login tried), 77 `auth_fail` or a tool missing.
+
+- [ ] **Step 1: Failing tests** — `tests/ezviz/test_k2_check.py`:
+
+```python
+"""W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
+import _path  # noqa: F401
+import unittest
+
+import k2_check as k
+
+ON_LOG = """k2-argv -hide_banner -loglevel info -analyzeduration 500000 -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy
+Input #0, mpegts, from 'pipe:0':
+  Duration: N/A, start: 1.400000, bitrate: N/A
+  Program 1
+  Stream #0:0[0x100]: Video: hevc (Main) ([36][0][0][0] / 0x0024), yuv420p(tv), 1920x1080, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:1 -> #0:1 (aac (native) -> aac (native))
+Output #0, rtsp, to 'rtsp://127.0.0.1:1/cam1':
+  Stream #0:0: Video: hevc (Main), yuv420p(tv), 1920x1080, q=2-31, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1: Audio: aac (LC), 16000 Hz, mono, fltp, 32 kb/s
+"""
+OFF_LOG = ON_LOG.replace(
+    "  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s\n", "")
+MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
+REF = (1920, 1080, 25.0)
+
+
+def sess(log=ON_LOG, medias=MEDIAS_ON, published="on", frames10=250):
+    return {**k.input_streams(log), "medias": medias, "published": published, "frames10": frames10}
+
+
+class InputStreams(unittest.TestCase):
+    def test_switch_on_input(self):
+        self.assertEqual(k.input_streams(ON_LOG), {"video": (1920, 1080, 25.0), "audio": (16000, "mono"), "nocodec": 0})
+
+    def test_the_output_section_is_not_read(self):                        # OFF_LOG's output still lists audio
+        self.assertIsNone(k.input_streams(OFF_LOG)["audio"])
+
+    def test_codec_parameter_line(self):
+        log = ON_LOG + "[mpegts @ 0x1] Could not find codec parameters for stream 1 (Audio: aac)\n"
+        self.assertEqual(k.input_streams(log)["nocodec"], 1)
+
+
+class Judge(unittest.TestCase):
+    def test_a_good_session_on_and_off(self):
+        self.assertEqual(k.judge(sess(), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), [])
+
+    def test_each_failure_is_named(self):
+        self.assertEqual(k.judge(sess(OFF_LOG), "on", REF, ("on",)), ["audio"])             # the probe missed it
+        self.assertEqual(k.judge(sess(), "off", REF, ("off",)), ["audio", "medias", "published"])
+        self.assertEqual(k.judge(sess(), "on", (1280, 720, 25.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(), "on", (1920, 1080, 15.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(ON_LOG + "Could not find codec parameters\n"), "on", REF, ("on",)), ["nocodec"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on",)), ["published"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on", "silent")), [])
+        self.assertEqual(k.judge(sess(frames10=224), "on", REF, ("on",)), ["frames10"])      # < 0.9 x 25 x 10
+        self.assertEqual(k.judge(sess(), "on", None, ("on",)), ["no reference"])
+
+
+class Frames(unittest.TestCase):
+    def test_frames_in_the_10_s_after_the_first(self):
+        fc = "#tb 0: 1/25\n" + "".join("0, %d, %d, 1, 3110400, 0x0\n" % (i, i) for i in range(30, 430))
+        self.assertEqual(k.frames_in_10s(fc), 250)
+        self.assertEqual(k.frames_in_10s(""), 0)
+```
+
+  `tests/ezviz/k2-check.test.sh`: the setup of `probe-run.test.sh` (its synthetic env dir with TEST-NET addresses
+  and canary codes, the tree copy, the `venv.sh` stub), with `k2-check.sh` in place of `probe-run.sh` and a stub
+  `k2_check.py` that records its argv, the camera directory's mode and each file's mode and content into
+  `$STUB_OUT`, then prints one line. Cases:
+
+```bash
+run u1 -- both on 5 strict;   check "usage: both is refused (one camera per run)" "2 0" "$(rc u1) $(nargv u1)"
+run u2 -- cam1 maybe 5 strict; check "usage: the switch is on or off" "2 0" "$(rc u2) $(nargv u2)"
+run u3 -- cam1 on 0 strict;   check "usage: 1-99 sessions" "2 0" "$(rc u3) $(nargv u3)"
+run u4 -- cam1 on 5 loose;    check "usage: strict or silent-ok" "2 0" "$(rc u4) $(nargv u4)"
+run k1 -- cam1 on 5 silent-ok
+check "k1: the tool gets state, camdir, cam, switch, sessions, mode" \
+  "$T/k1/envd/w23-probe-state|cam1|on|5|silent-ok" "$(sed -n '1p;3,6p' "$T/k1/out/argv" | tr '\n' '|' | sed 's/|$//')"
+check "k1: camera dir 0700, files 0600" "dir 700 file cam1.conf 600 file cam2.conf 600" "$(grep -E '^(dir|file)' "$T/k1/out/files" | tr '\n' ' ' | sed 's/ $//')"
+check "k1: the camera dir is gone after the run" 0 "$(find "$(cat "$T/k1/out/camdir")" 2>/dev/null | wc -l)"
+check "k1: no canary in the script's own output" 0 "$(grep -cF -e "$CA" -e "$CB" -e "$IP1" -e "$ID1" "$T/k1.out")"
+```
+
+  (`run`, `rc`, `CA`, `CB`, `IP1`, `ID1` as in `probe-run.test.sh`; `nargv` counts the stub's argv files: 0 means the
+  tool never started.)
+
+- [ ] **Step 2: Run them, see them fail** — `No module named 'k2_check'`; `k2-check.test.sh`: no such script.
+
+- [ ] **Step 3: Implement.** `tests/ezviz/k2-check.sh`, after `probe-run.sh`'s pattern:
+
+```bash
+#!/usr/bin/env bash
+set +x +o xtrace   # first: no trace of any value, even under `bash -x` or an inherited SHELLOPTS
+# W-25 K2 check (spec 7.1, D16; plan Task 4 Step 5b) from the maintainer's laptop. TEST TOOLING: never in the snap.
+#   k2-check.sh <cam1|cam2> <on|off> <sessions> <strict|silent-ok>     <sessions> REAL camera logins
+# Inputs are make-config's (M7C_ENV_DIR), read by read_cameras; the camera files live in a mktemp -d directory (0700,
+# files 0600) removed by an EXIT trap. State: $M7C_ENV_DIR/w23-probe-state, the laptop probe's, so the helper's own
+# budget counts GB's probe login and every K2 login. Knob for tests: K2_PYTHON.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+say() { :; }
+die() { echo "k2-check: error E$1: $2" >&2; exit "$1"; }
+[ $# -eq 4 ] || die 2 "usage: k2-check.sh <cam1|cam2> <on|off> <sessions> <strict|silent-ok>"
+case "$1" in cam1|cam2) ;; *) die 2 "one camera per run: cam1 or cam2" ;; esac
+case "$2" in on|off) ;; *) die 2 "the switch is on or off" ;; esac
+[[ "$3" =~ ^[1-9][0-9]?$ ]] || die 2 "sessions: 1-99"
+case "$4" in strict|silent-ok) ;; *) die 2 "the last argument is strict or silent-ok" ;; esac
+ENVD="${M7C_ENV_DIR:-$HOME/.local/state/m7c-hub}"; STATE="$ENVD/w23-probe-state"
+IDS=(); IPS=(); PW=()
+# shellcheck source=tests/hub/lib-cameras.sh
+. "$HERE/../hub/lib-cameras.sh"
+read_cameras
+umask 077
+TMPD=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}") || die 2 "no temp directory"
+trap 'rm -rf "$TMPD"' EXIT
+CAMD="$TMPD/cams"; mkdir "$CAMD"; chmod 700 "$CAMD"
+for i in 0 1; do
+  printf 'host=%s\nport=8000\nserial=%s\nlogin=%s\n' "${IPS[$i]}" "${IDS[$i]}" "${PW[$i]}" > "$CAMD/cam$((i + 1)).conf"
+  chmod 600 "$CAMD/cam$((i + 1)).conf"
+done
+mkdir -p "$STATE"; chmod 700 "$STATE"
+export W23_VENV="${W23_VENV:-$HOME/.cache/frigate-w23/venv-probe}"
+if [ -n "${K2_PYTHON:-}" ]; then PY=$K2_PYTHON; else PY=$(bash "$HERE/venv.sh") || die 2 "the venv could not be built"; fi
+"$PY" -I -B "$HERE/k2_check.py" "$STATE" "$CAMD" "$1" "$2" "$3" "$4" & pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT HUP
+wait "$pid"
+```
+
+  `tests/ezviz/k2_check.py` (the docstring is spec §7.1's "How" and "Pass", and the line format below):
+
+```python
+"""W-25 K2 check (spec 7.1, D16; plan Task 12b, run by Task 4 Step 5b). TEST TOOLING: never in the snap.
+
+    k2_check.py <state-dir> <camdir> <name> <on|off> <sessions> <strict|silent-ok>
+
+<sessions> helper sessions on ONE camera, each a real login, with the argv that ships: this checkout's ezviz_source,
+unchanged, run by spike/bin/ezviz-source from a private $SNAP under the snap's go2rtc 1.9.14 on 127.0.0.1, with the
+generator's line `exec:<snap>/bin/ezviz-source <name> {output}[ audio]#killsignal=15#killtimeout=5`, no preload.
+$SNAP/usr/lib/ffmpeg/8.0/bin/ffmpeg is a wrapper (findings R8 A's "diagnostic copy"): it turns the helper's
+`-loglevel error` into `-loglevel info`, appends ffmpeg's stderr to <work>/ff.<helper pid>.log, and runs the snap's
+ffmpeg n8.1.1 with every other argument unchanged. SNAP_COMMON = <state-dir> (the helper's own gate, ledger, budget
+and latch, as built); SNAP_DATA = <work>/data, whose ezviz/cameras links to <camdir>.
+Per session: outside the suite lock, wait until policy.decide allows an attempt; then, holding
+/tmp/claude-1000/chim-suites.lock: go2rtc starts; a decoding consumer starts the producer; once the session's
+`published` record is in the ledger, go2rtc's producer medias and an ffprobe through go2rtc (the default 5-s probe:
+the reference size and fps) are read; the consumer ends, go2rtc stops the helper (`stop`), go2rtc stops.
+One line per session, then a verdict line; no host, serial, login, path or payload byte (D11):
+  k2-check <name> s<k>/<n> switch=<on|off> video=<WxH@fps|-> audio=<rate/layout|-> ref=<WxH@fps|-> nocodec=<0|1>
+    medias=<m|m> published=<on|silent|off|-> frames10=<N> ok|FAIL <reasons>
+  k2-check <name>: PASS|FAIL switch=<on|off> sessions=<n> ok=<k>
+Exit 0 PASS, 1 FAIL, 2 usage or wrong checkout, 3 latched (no login tried), 77 auth_fail or a tool missing.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "spike" / "ezviz"))
+sys.path.insert(0, str(HERE))                    # -I leaves the script's own directory off sys.path
+from ezviz_source import constants as C, ledger, policy  # noqa: E402
+import restart_gate                                       # noqa: E402  tools(), free_port()
+
+LOCK, LOCK_WAIT_S = "/tmp/claude-1000/chim-suites.lock", 3600
+LAYOUT = {1: "mono", 2: "stereo"}
+VIDEO = re.compile(r"Stream #0:\d+\S*: Video: hevc\b.*?, (\d+)x(\d+)\b.*?, ([\d.]+) fps")
+AUDIO = re.compile(r"Stream #0:\d+\S*: Audio: aac \(LC\).*?, (\d+) Hz, (mono|stereo)")
+NOCODEC = re.compile(r"could not find codec parameters|unspecified size|unspecified sample", re.I)
+WRAPPER = '''#!/usr/bin/python3 -I
+import os, sys
+a = sys.argv[1:]
+a[a.index("-loglevel") + 1] = "info"                  # the helper's -loglevel error; nothing else changes
+fd = os.open("%(work)s/ff.%%d.log" %% os.getppid(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+os.write(fd, ("k2-argv " + " ".join(a) + "\\n").encode())
+os.dup2(fd, 2)
+os.execv("%(ff)s", ["%(ff)s"] + a)
+'''
+
+
+def input_streams(log: str) -> dict:
+    """The helper ffmpeg's `Input #0` streams (until `Output #0` or `Stream mapping`), and any codec-parameter line."""
+    sect, on = [], False
+    for ln in log.splitlines():
+        if ln.startswith("Input #0"):
+            on = True
+        elif ln.startswith(("Output #0", "Stream mapping")):
+            on = False
+        elif on:
+            sect.append(ln)
+    v = next((m for m in map(VIDEO.search, sect) if m), None)
+    a = next((m for m in map(AUDIO.search, sect) if m), None)
+    return {"video": (int(v[1]), int(v[2]), float(v[3])) if v else None,
+            "audio": (int(a[1]), a[2]) if a else None,
+            "nocodec": int(bool(NOCODEC.search(log)))}
+
+
+def frames_in_10s(framecrc: str) -> int:
+    """Decoded frames in the 10 s after the consumer's first one (framecrc: `#tb 0: a/b`, then `0, dts, pts, …`)."""
+    tb, pts = None, []
+    for ln in framecrc.splitlines():
+        m = re.match(r"#tb 0: (\d+)/(\d+)", ln)
+        if m:
+            tb = int(m[1]) / int(m[2])
+        elif tb and ln.startswith("0,"):
+            pts.append(int(ln.split(",")[2]) * tb)
+    return sum(1 for p in pts if pts[0] <= p < pts[0] + 10.0) if pts else 0
+
+
+def judge(s: dict, switch: str, ref, published_ok: tuple) -> list:
+    """Spec 7.1's pass list for one session: the reasons it fails, in a fixed order (empty: ok)."""
+    why = []
+    if ref is None:
+        why.append("no reference")
+    elif s["video"] is None or s["video"][:2] != ref[:2] or abs(s["video"][2] - ref[2]) > 0.01 * ref[2]:
+        why.append("video")
+    if s["audio"] != ((C.AUDIO_RATE, LAYOUT[C.AUDIO_CHANNELS]) if switch == "on" else None):
+        why.append("audio")
+    if s["nocodec"]:
+        why.append("nocodec")
+    want = ["video, recvonly, H265"] + (["audio, recvonly, MPEG4-GENERIC/%d" % C.AUDIO_RATE] if switch == "on" else [])
+    if sorted(s["medias"]) != sorted(want):
+        why.append("medias")
+    if s["published"] not in published_ok:
+        why.append("published")
+    if ref is not None and s["frames10"] < 0.9 * ref[2] * 10:
+        why.append("frames10")
+    return why
+
+
+def reference(fp: str, url: str):
+    """(w, h, fps) of the video through go2rtc with ffprobe's default probe, or None."""
+    out = subprocess.run([fp, "-v", "error", "-rtsp_transport", "tcp", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height,r_frame_rate", "-of", "csv=p=0", url],
+                         capture_output=True, text=True, timeout=60).stdout.strip()
+    m = re.fullmatch(r"(\d+),(\d+),(\d+)/(\d+)", out)
+    return (int(m[1]), int(m[2]), int(m[3]) / int(m[4])) if m else None
+
+
+def medias(api: int, name: str) -> list:
+    """go2rtc's producer medias for <name> (as serve-ezviz-audio.test.sh's `t medias` reads them)."""
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with op.open("http://127.0.0.1:%d/api/streams?src=%s" % (api, name), timeout=5) as r:
+        j = json.load(r)
+    return sorted(m for p in (j.get("producers") or []) for m in (p.get("medias") or []))
+
+
+def records(lp: Path) -> list:
+    return ledger.read_path(lp) if lp.exists() else []
+
+
+def wait_budget(lp: Path, latch: Path) -> None:
+    """Sleep until the helper's own policy allows an attempt, so no login is refused at the camera's door."""
+    while True:
+        d = policy.decide(records(lp), time.time(), latch_file=latch.exists())
+        if d.cls == "latched":
+            print("k2-check: the camera is latched; no login tried", flush=True)
+            sys.exit(3)
+        if d.allow:
+            return
+        time.sleep(max(1.0, min(60.0, d.next_allowed - time.time() + 1.0)))
+
+
+def locked(fn):
+    """Run fn() holding the suite lock (flock, at most LOCK_WAIT_S of waiting)."""
+    with open(LOCK, "a") as lk:
+        end = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    print("k2-check: the suite lock stayed busy for %d s" % LOCK_WAIT_S, flush=True)
+                    sys.exit(1)
+                time.sleep(2.0)
+        return fn()
+
+
+def session(t: dict, work: Path, name: str, lp: Path, env: dict) -> tuple:
+    api, rtsp = restart_gate.free_port(), restart_gate.free_port()
+    cfg = (work / "g.yaml").read_text().replace("API_PORT", str(api)).replace("RTSP_PORT", str(rtsp))
+    (work / "g.run.yaml").write_text(cfg)
+    url = "rtsp://127.0.0.1:%d/%s" % (rtsp, name)
+    before = len(records(lp))
+    g = subprocess.Popen([t["g"], "-config", str(work / "g.run.yaml")], env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        time.sleep(1.0)
+        cons = subprocess.Popen([t["ff"], "-v", "error", "-rtsp_transport", "tcp", "-i", url, "-map", "0:v:0", "-t",
+                                 "20", "-f", "framecrc", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        pub, end = None, time.monotonic() + 60
+        while pub is None and time.monotonic() < end and cons.poll() is None:
+            pub = next((r for r in records(lp)[before:] if r["ev"] == "published"), None)
+            time.sleep(0.5)
+        md = medias(api, name) if pub else []
+        ref = reference(t["fp"], url) if pub else None
+        try:
+            out = cons.communicate(timeout=60)[0].decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            os.killpg(cons.pid, signal.SIGKILL)
+            out = cons.communicate()[0].decode(errors="replace")
+        end = time.monotonic() + 30                        # no consumer left: go2rtc stops the helper (stop)
+        while time.monotonic() < end and not any(r["ev"] in C.END_EVENTS for r in records(lp)[before:]):
+            time.sleep(0.5)
+    finally:
+        os.killpg(g.pid, signal.SIGTERM)
+        g.wait(15)
+    evs = [r["ev"] for r in records(lp)[before:]]
+    logs = sorted(work.glob("ff.*.log"), key=lambda p: p.stat().st_mtime)
+    log = logs[-1].read_text(errors="replace") if logs else ""
+    for p in logs:
+        p.unlink()
+    s = {**input_streams(log), "medias": md, "published": (pub or {}).get("audio", "-"),
+         "frames10": frames_in_10s(out)}
+    return s, ref, evs
+
+
+def fmt(name, k, n, switch, s, ref, why) -> str:
+    v = "%dx%d@%g" % s["video"] if s["video"] else "-"
+    au = "%d/%s" % s["audio"] if s["audio"] else "-"
+    r = "%dx%d@%g" % ref if ref else "-"
+    return ("k2-check %s s%d/%d switch=%s video=%s audio=%s ref=%s nocodec=%d medias=%s published=%s frames10=%d %s"
+            % (name, k, n, switch, v, au, r, s["nocodec"], "|".join(s["medias"]) or "-", s["published"],
+               s["frames10"], "ok" if not why else "FAIL " + ",".join(why)))
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("state")
+    ap.add_argument("camdir")
+    ap.add_argument("name", choices=("cam1", "cam2"))
+    ap.add_argument("switch", choices=("on", "off"))
+    ap.add_argument("sessions", type=int, choices=range(1, 100))
+    ap.add_argument("mode", choices=("strict", "silent-ok"))
+    a = ap.parse_args(argv)
+    own = HERE.parents[1] / "spike" / "ezviz" / "ezviz_source"     # the helper must be THIS checkout's (probe.py S3)
+    got = subprocess.run([sys.executable, "-I", "-B", "-c", "import ezviz_source; print(ezviz_source.__file__)"],
+                         capture_output=True, text=True, timeout=60).stdout.strip()
+    if not got or Path(got).resolve().parent != own:
+        print("k2-check: wrong_checkout", flush=True)
+        return 2
+    ok_pub = ("off",) if a.switch == "off" else (("on", "silent") if a.mode == "silent-ok" else ("on",))
+    work = Path(tempfile.mkdtemp(prefix="k2-"))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))          # finally: go2rtc's group, the work dir
+    try:
+        t = restart_gate.tools(work)                                  # 77 without the snap file or unsquashfs
+        snap = work / "snap"
+        (snap / "bin").mkdir(parents=True)
+        shutil.copy(HERE.parents[1] / "spike" / "bin" / "ezviz-source", snap / "bin")
+        (snap / "opt").mkdir()
+        (snap / "opt" / "ezviz-py").symlink_to(Path(sys.executable).parents[1])   # the venv checked above
+        ffd = snap / "usr" / "lib" / "ffmpeg" / "8.0" / "bin"
+        ffd.mkdir(parents=True)
+        (ffd / "ffmpeg").write_text(WRAPPER % {"work": work, "ff": t["ff"]})
+        (ffd / "ffmpeg").chmod(0o755)
+        (work / "data" / "ezviz").mkdir(parents=True)
+        (work / "data" / "ezviz" / "cameras").symlink_to(Path(a.camdir).resolve())
+        line = "exec:%s/bin/ezviz-source %s {output}%s#killsignal=15#killtimeout=5" % (
+            snap, a.name, " audio" if a.switch == "on" else "")
+        (work / "g.yaml").write_text('log: {exec: debug}\napi: {listen: "127.0.0.1:API_PORT"}\n'
+                                     'rtsp: {listen: "127.0.0.1:RTSP_PORT"}\nwebrtc: {listen: ""}\nsrtp: {listen: ""}\n'
+                                     'streams:\n  %s: "%s"\n' % (a.name, line))
+        lp = Path(a.state) / "ezviz" / "state" / ("%s.ledger" % a.name)
+        env = dict(os.environ, SNAP=str(snap), SNAP_DATA=str(work / "data"), SNAP_COMMON=str(Path(a.state).resolve()))
+        fps, oks = set(), 0
+        for k in range(1, a.sessions + 1):
+            wait_budget(lp, lp.with_suffix(".latch"))
+            s, ref, evs = locked(lambda: session(t, work, a.name, lp, env))
+            if "auth_fail" in evs:
+                print("k2-check %s s%d/%d: auth_fail; stopped (one attempt per go)" % (a.name, k, a.sessions), flush=True)
+                return 77
+            why = judge(s, a.switch, ref, ok_pub)
+            if s["video"]:
+                fps.add(s["video"][2])
+            oks += not why
+            print(fmt(a.name, k, a.sessions, a.switch, s, ref, why), flush=True)
+        ok = oks == a.sessions and len(fps) == 1                    # one frame rate in every session (spec 7.1)
+        print("k2-check %s: %s switch=%s sessions=%d ok=%d%s" % (a.name, "PASS" if ok else "FAIL", a.switch,
+              a.sessions, oks, "" if len(fps) <= 1 else " fps differs between sessions"), flush=True)
+        return 0 if ok else 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+- [ ] **Step 4: Run them, see them pass:** `test_k2_check.py` (6 tests in 3 classes), `bash
+  tests/ezviz/k2-check.test.sh`, shellcheck 0.11 on both shell files. Then **a dry run against the fake camera** (no
+  real camera; under nothing but the tool's own per-session lock): a fresh temp state dir, a camera dir with one
+  `cam1.conf` for `fakecam.py --code QZFAKECODEA --real-shape --es <clip> --audio <tone.adts>` on 127.0.0.1 (the
+  clip and tone as `serve-ezviz-audio.test.sh` makes them, the file as its `start_fake` writes it), then `"$PY" -I tests/ezviz/k2_check.py <state> <camdir> cam1
+  on 3 strict` and, in a second fresh state dir, `… off 3 strict`. Expected: three `ok` lines and `PASS` each (the
+  budget spaces the sessions 60 s apart: about 3 minutes per run), `video=1920x1080@25`, with the switch on
+  `audio=16000/mono`, `published=on`; and no `QZFAKECODEA`, `TESTCAM` or port number in the output. Record the lines
+  in the commit body.
+
+- [ ] **Step 5: Mutants:** the `Output #0` stop removed from `input_streams` → `test_the_output_section_is_not_read`;
+  the audio check removed from `judge` → `test_each_failure_is_named`; `0.9` → `0.5` → `test_each_failure_is_named`
+  (frames10); `published_ok` ignored → `test_each_failure_is_named`. End to end, once: a private copy of
+  `k2_check.py` whose exec line never gets ` audio`, run with `on 1 strict` against the fake → its line `FAIL
+  audio,medias,published` and the verdict `FAIL`, exit 1.
+
+- [ ] **Step 6: Commit** — `test(ezviz): the K2 check, ffmpeg's input probe on a real camera (W-25 spec 7.1, D16)`.
+
+---
+
 ### Task 13: make-config: record args and retention (§5.8, D10, Q5 option 1)
 
 **Files:** Modify `tests/hub/make-config.sh` (ezviz mode, the self-check at `make-config.sh:175-177`),
@@ -1731,9 +2624,92 @@ check "w25 unknown camera: exit 2" 2 "$(rc w5)"; hasnt "w25 unknown camera: noth
   are not read" fails; the self-check's `CD` replaced by `RD` → w2 exits 5 (the built config failed its own check).
 - [ ] **Step 6: Commit** — `test(hub): make-config record audio, generic input and Q5 retention (W-25 spec 5.8, D14)`.
 
+#### Task 13 Part B (rev 4, spec D22): the gate's exec mode with the switch off
+
+**Files:** Modify `tests/ezviz/restart_gate.py` (`main`'s `want_audio`, moved into a pure function); Test
+`tests/ezviz/test_restart_gate.py`. One subagent with Part A or after it; its own commit and review.
+
+**Why (findings R8 A).** The video-only baseline runs `--source exec` with the switch off. `main()` sets `want_audio`
+for every exec run (`a.source == "exec"`), so such a run is judged on P0's `on -> silent -> on` order and on P4 (one
+AAC stream in the last segment), and FAILS on both for a source that, by design, has no audio. R8 A's baseline read
+P2 and P3b by hand for this reason. Rule (D22): in exec mode, a run whose published lines **all** say `off` (at least
+one) wants no audio; a run with **no** published line, or with any `on` or `silent`, still wants audio (so a run
+whose log was lost cannot pass for a video-only one).
+
+- [ ] **Step 1: Failing test**, in `test_restart_gate.py`:
+
+```python
+class WantAudio(unittest.TestCase):                                         # rev 4, spec D22
+    def test_exec_with_the_switch_off_wants_no_audio(self):
+        self.assertFalse(rg.wants_audio("full", "exec", (), ["off", "off", "off", "off"]))
+
+    def test_exec_without_a_published_line_still_wants_audio(self):        # a lost log is not a video-only run
+        self.assertTrue(rg.wants_audio("full", "exec", (), []))
+
+    def test_exec_with_any_audio_session_wants_audio(self):
+        self.assertTrue(rg.wants_audio("full", "exec", (), ["off", "on", "off"]))
+        self.assertTrue(rg.wants_audio("full", "exec", (), ["silent"]))
+
+    def test_synth_and_record_video_as_before(self):
+        self.assertTrue(rg.wants_audio("full", "synth", ("v", "av"), []))
+        self.assertFalse(rg.wants_audio("full", "synth", ("v",), []))
+        self.assertFalse(rg.wants_audio("video", "exec", (), ["on"]))
+
+    def test_switch_off_run_passes_without_p0_order_and_p4(self):          # judge() as main() now calls it
+        v = run(audio=rg.wants_audio("full", "exec", (), ["off"] * 5), played=["off"] * 5, streams="video\n")
+        self.assertTrue(v["P0"])
+        self.assertNotIn("P4", v)
+```
+
+  (`run` returns the verdict by item; an item `judge()` does not assess is absent, as
+  `test_p4_only_when_audio_is_expected` reads it.) Run it: `AttributeError: … 'wants_audio'`.
+
+- [ ] **Step 2: Implement** in `restart_gate.py`:
+
+```python
+def wants_audio(record: str, source: str, kinds, played) -> bool:
+    """Whether the run is judged on P0's on -> silent -> on order and P4 (spec D22): never with --record video; in
+    exec mode unless every published line (at least one) says off; in synth mode when a session has audio."""
+    if record != "full":
+        return False
+    if source == "exec":
+        return not (played and all(s == "off" for s in played))
+    return any(k in ("av", "s") for k in kinds)
+```
+
+  and in `main()` the `want_audio = …` line moves below the `played = …` lines as
+  `want_audio = wants_audio(a.record, a.source, kinds, played)`. The module docstring's exec-mode paragraph gains:
+  "With the switch off (every published line `audio=off`) the run wants no audio: P0 asks for restarts only, P4 is not
+  assessed (spec D22)."
+
+- [ ] **Step 3: Pass**, then the whole `test_restart_gate.py` and `restart-gate.test.sh` under the lock.
+- [ ] **Step 4: Mutants:** `return True` for exec (today's rule) → `test_exec_with_the_switch_off_wants_no_audio` and
+  `test_switch_off_run_passes_without_p0_order_and_p4`; `return not all(s == "off" for s in played)` (an empty list
+  wants no audio) → `test_exec_without_a_published_line_still_wants_audio`; `any(s == "off" …)` →
+  `test_exec_with_any_audio_session_wants_audio`.
+- [ ] **Step 5: Commit** — `fix(ezviz): the restart gate judges a switch-off exec run without audio (W-25 spec D22)`.
+
 ---
 
 ### Task 14: Branch close-out
+
+- [ ] **Step 0 (rev 4, spec D16): the 13.0-s first segment, explained before the final review.** Findings R8 A: with
+  K2 and the switch on, the gate's first segment came 13.0 s after the consumer started; the bound (D15) is about
+  segments **after** that, but the cause is to be known. Run the same measurement three ways, each 6 times, on the
+  laptop under the lock, with the fake camera and the S3(d) command shape (`restart_gate.py --source exec
+  --starts-ledger … --keyint-s 2 --keep`; `segs.txt` in the kept work dir; the first segment's time minus the
+  consumer's start, which `segs.txt` gives as the first line's time):
+  1. **video-only, no K2** — switch off, a private package copy with `ANALYZE = []` (the `mkenv` mechanism of Task 11);
+  2. **video-only, K2** — switch off, the branch package;
+  3. **audio, K2** — switch on, the branch package (Task 11's runs, if 6 were kept; else 6 new ones).
+
+  Rule, written down before the runs: (a) if run set 1 shows a first segment over 12.0 s in at least 1 of 6, the
+  late first segment is a Frigate-shaped consumer's start-up effect (its probe, the first keyframe, the first
+  10-s segment): record it in `docs/w25-findings.md`, nothing changes. (b) If set 1 never does but set 2 does, it is
+  K2's; (c) if only set 3 does, it is audio's with K2. In (b) or (c), report to the controller **before** the final
+  review with the 18 numbers; K2 stays (the 20-s bound holds) unless he rules otherwise. This step changes no bound
+  and no argv. Record the three rows (min, median, max of each set) in `docs/w25-findings.md` under "R10. The first
+  segment"; commit `docs(w25): the first segment with and without K2 (W-25 spec D16)`.
 
 - [ ] **Step 1:** the whole helper suite, every `tests/*.test.sh` and `tests/*/*.test.sh` touched, shellcheck 0.11
   as CI runs it (`.github/workflows/lint-test.yml` targets), and `restart-gate.test.sh` under the lock. All green.
@@ -1757,6 +2733,7 @@ shared/independent epoch), `tests/ezviz/test_audio.py` (`test_constants_match_fi
 - [ ] **Step 3:** set the constants; regenerate the silent frame for a new pair (Task 6 Step 1); the fake camera's
   0x43 length from GB's `desc43.len`. Write each camera's IDR interval (GB's `idr.med_s`/`idr.max_s`) into
   `docs/w25-findings.md` with the hub reading of P2's bound, `10 + idr.max_s` s (A3 m14): H3 checks against it.
+  *(rev 4, spec D15: the hub reading is `10 + idr.max_s + 8` s, one helper restart's outage included.)*
 - [ ] **Step 4:** re-run Tasks 6, 8, 10, 11 (S1, S2, S3 including the gate S3(d)).
 - [ ] **Step 5: Commit** — `feat(ezviz): audio constants from gate GB (W-25 S4)`.
 
@@ -1767,7 +2744,9 @@ shared/independent epoch), `tests/ezviz/test_audio.py` (`test_constants_match_fi
 Each step is its own go. None runs before S3(d) passed (Task 11) and GB passed (Task 4).
 
 - **H1 (S6, before the switch).** After his deploy of the merged snap: both cameras `published audio=off`, fps as
-  before, 1 `login_ok` each. Then the encode bound: `/snap/frigate/current/usr/lib/ffmpeg/8.0/bin/ffmpeg -f lavfi -i
+  before, 1 `login_ok` each. *(rev 4, spec D21: the evidence is the ledger, not a debug log:
+  `M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> bash tests/hub/ezviz-ledger.sh --since <the deploy's epoch>` ends
+  each camera's line with `audio_last=off audio_since=off:1`; no go2rtc debug logging is turned on on the hub.)* Then the encode bound: `/snap/frigate/current/usr/lib/ffmpeg/8.0/bin/ffmpeg -f lavfi -i
   sine=r=16000:d=60 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `/usr/bin/time -f '%U %S'`; report (user + sys) / 60 s
   as the per-camera fraction of one core (m4, n2).
 - **H2 (S6, D10 order).** One Frigate restart, after a backup of `config.yml`, applies all of these together:
@@ -1784,15 +2763,41 @@ Each step is its own go. None runs before S3(d) passed (Task 11) and GB passed (
   exit 0, no `latched`, and, per camera, `CAP − attempts in the last hour ≥ 1` (H1's deploy logged in too; the
   restart adds 1). Otherwise wait until the oldest attempt leaves the hour. Then one go2rtc
   restart: `published audio=on aac/<rate>/<ch>`, exactly 1 `login_ok` per camera, fps unchanged, detect running.
+  *(rev 4, spec D21: read from `ezviz-ledger.sh --since <the restart's epoch>`: `audio_last=on audio_since=on:1` and
+  `login_ok_since=1` per camera. `silent` there means the camera's 0x43 came after the first IDR: report it, it is
+  not a pass.)*
 - **H3 (S7).** S3(d)'s "a segment at least every 12 s" reads, on the hub, `10 + <the camera's IDR interval>` s
-  (A3 m14; GB's `idr.max_s`, written by Task 15). A new segment of each camera: ffprobe stream counts only (one AAC); a 10-minute window with no motion
+  (A3 m14; GB's `idr.max_s`, written by Task 15). *(rev 4, spec D15: `10 + idr.max_s + 8` s; the 8 s apply only to a
+  gap that holds a helper restart, but H3 reads the one bound for every gap, as the gate does.)* A new segment of each camera: ffprobe stream counts only (one AAC); a 10-minute window with no motion
   and no review item leaves no segment in storage.
 - **H4 (S8, S9 «his ears»).** He listens in Frigate's live view and in HA. Before S9 the agent records HA's `go2rtc:`
   configuration, the integration's WebRTC option and the path (a), (b) or (c).
 - **H5 (S10).** The 24-hour soak with sound on: W-23 S8's bounds (except 24/7 coverage), `skew_ms` within ±200 ms,
   the CPU table against the W-23 soak.
+  - *(rev 4, spec D16, S10): the K2 check repeated on the hub.* Each helper session in the soak runs the K2 argv with
+    the switch on. Per camera, at least 10 sessions must be judged; the soak's own sessions (each go2rtc restart or
+    camera-side end starts one) count, and only if fewer than 10 happen, top-up go2rtc restarts are added, each
+    inside the deployed cap read as in H2 (`CAP − attempts in the hour ≥ 1`), named with their count in the go for
+    H5. Per session, read on the hub through `tests/hub/ssh-exec.sh` (no ffmpeg log is read there; the helper's
+    ffmpeg logs at `error`):
+    - the ledger: a new `published` record with `audio=on` (`ezviz-ledger.sh --since <session start>`);
+    - go2rtc's producer medias: `curl -s 'http://127.0.0.1:1984/api/streams?src=<cam>'` → exactly `H265` and
+      `MPEG4-GENERIC/<AUDIO_RATE>`;
+    - ffprobe through go2rtc: `/snap/frigate/current/usr/lib/ffmpeg/8.0/bin/ffprobe -v error -rtsp_transport tcp
+      -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate,channels -of csv=p=0
+      rtsp://127.0.0.1:8554/<cam>` → hevc at the size and fps GB recorded for the camera, and aac at
+      `<AUDIO_RATE>`/`<AUDIO_CHANNELS>`;
+    - Frigate's `camera_fps` for the camera (`http://127.0.0.1:5001/api/stats`, the internal port with the
+      `Remote-User`/`Remote-Role` headers, as `tests/hub/ha-check.sh` reads it) at least 0.9 × the camera's **detect**
+      fps (5) within 30 s of `published`. Spec S10 says "0.9 × its fps"; Frigate's `camera_fps` counts the frames of
+      the detect ffmpeg, whose output runs at `detect.fps`, so the camera's own fps (GB's) could never be reached. The
+      plan reads it as the detect fps; the reviewer may rule otherwise.
+    One failed session ends the K2 check: K2 is dropped (Task 4 Step 5c's change, a new build, his deploy), the bounds
+    stay. Switch-off sessions on the hub are S6's (H1), not part of this count. The per-session rows go into the soak
+    report.
 - **Rollback** is spec §15, in its order; undoing H2 also puts each camera's `input_args` back to
-  `preset-rtsp-restream`.
+  `preset-rtsp-restream`. *(rev 4: spec §15 step 5, "K2 off", is a code change (`ANALYZE = []`) and a new build, not a
+  hub setting.)*
 
 ---
 
@@ -1833,3 +2838,20 @@ the helper's hourly cap (today 3)" (W-33 may raise the cap to 10). n2 — Task 1
 fake loops its AU list (`aus[k % len(aus)]`), so `test_audio_only_still_ends_no_video`'s 10-s tone feeds its ~21-s
 session. Each marked *(rev 3, n1/n2)*; nothing else changed.
 
+**Rev 4 (spec revision 5, the controller's rulings after gate S3(d) failed on the built helper, findings R7/R8).**
+Every change is marked *(rev 4)* in place. Where each ruling landed:
+
+| Ruling | Change | Where |
+|---|---|---|
+| 1. S3(d) bounds from the video-only baseline (spec D15) | P2 a segment at least every `SEGMENT_S + keyint + RESTART_OUTAGE_S` (20 s), P3b no stall over 10 s, with or without K2; tests, mutants, and a slow-start mutant (S3dm4) that must still fail | Global Constraints; Task 1 note; Task 11 Steps 6, 8, 10; Task 15 Step 3 and H3 (hub: `10 + idr.max_s + 8`) |
+| 2. K2 ships behind a real-camera check (D16) | `ANALYZE = ["-analyzeduration", "500000"]`, one line; the K2 check's tool; GB's K2 sessions (≥ 10 per camera, 5 on then 5 off), the verdict and the drop rule; the hub repeat; the 13.0-s first segment explained with a baseline without K2 | Task 12a; Task 12b; Task 4 Steps 1, 5b, 5c, 6, 7; H5; Task 14 Step 0; Rollback note |
+| 3. `-muxdelay 0` before `-f rtsp` (D17), and the switch-off question (D18) | `MUXDELAY = ["-muxdelay", "0"]` in both switch states; `test_argv_rtp` pins the new switch-off bytes; S3(e) checks the argv against that list; S3bm2 (no `-muxdelay`) must fail S3(b) | Global Constraints; Task 12a; Task 11 Step 1 (S3(e) note) and Step 7 |
+| 4. K1 (D19) | S3(b)'s A3 m5 count leaves out each consumer's 2-s window (DTS under 2 s, the first `Timestamps are unset` line); a self-check; the raw count stays as evidence | Task 11 Step 7 |
+| 5. D: no change (D20) | nothing changes: the interleave cap and the video path stay | — |
+| 6. Ledger `audio` field (D21) | the `published` record gains `audio` (status at the first IDR); `ezviz-ledger.sh` prints `audio_last=` and `audio_since=`; S6/S10 read it; no hub debug logging | Global Constraints; Files; Task 12a; H1, H2, H5 |
+| 7. restart_gate exec mode with the switch off (D22) | `wants_audio()`: every published line `off` (at least one) → no P0 order, no P4; no published line still wants audio | Task 13 Part B |
+
+New tasks 12a and 12b instead of more steps in Task 13: their files and test kinds differ from make-config's, and
+the build's rule is one subagent and one review per task. Order: 12a → Task 11 Steps 6-11 → 12b → 13 (A, B) → 14;
+Task 4 needs 12a and 12b; Task 15 after Task 4. `CAP_ATTEMPTS` and the login limits are not touched (another wish
+changes them); Task 4 and H5 read the cap where it is.
