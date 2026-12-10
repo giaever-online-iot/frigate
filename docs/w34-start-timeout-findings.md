@@ -29,23 +29,23 @@ cannot say which start-up step stalls, because nothing records step timings.
   `cam2: exec:/snap/frigate/x3/bin/ezviz-source cam2 {output}#killsignal=15#killtimeout=5`.
 - The helper, from exec start to that RTSP request:
   1. `gate.admit` writes `attempt` (`main.py:179`).
-  2. pyEzvizApi is imported, and a 1024-bit RSA key is generated (`camera.py:314`; library `session.py:1498-1501`;
+  2. pyEzvizApi is imported, and a 1024-bit RSA key is generated (`camera.py:104`; library `session.py:1498-1501`;
      `HCNETSDK_COMMAND_PORT_RSA_BITS = 1024`).
   3. One TCP connect to the camera's command port and the login exchange (`session.py:1536-1553`).
   4. The library renders the whole plan, including 4320 keepalive frames (`session.py:1555-1560`).
   5. The plan's first socket connect calls our factory, which writes `login_ok` and spawns ffmpeg
-     (`camera.py:304-310`, `main.py:39-47`). So **`attempt` → `login_ok` covers steps 2-4**.
+     (`camera.py:94-100`, `main.py:39-47`). So **`attempt` → `login_ok` covers steps 2-4**.
   6. Then come 10 sequential steps, each on a **new TCP connection**. Each is connect, send and read one
      response: `control-0` … `control-5`, `control-111050`, `play-login`, `media` (no read; it becomes the media
      socket), and `keyframe` (an I-frame request, read 1 response). See library `session.py:397-503` and
      `start()` `session.py:1254-1337`. Each read has the helper's 10 s socket timeout
      (`constants.py:16`, `SOCKET_TIMEOUT_S = 10.0`).
   7. The library reads the first media frame. Our loop drops every access unit until the first IDR
-     (`output.py:108-110`).
+     (`output.py:78-80`).
   8. ffmpeg (`-f mpegts -i pipe:0`, default probing) probes about 5 s of input, then sends the RTSP request.
      W-25 findings R7/R9 measured about 5-6 s from session start to the push, and `-analyzeduration 500000
      -muxdelay 0` cut it by about 4.5 s (K2).
-  9. The helper writes `published` at first IDR + 5 s if ffmpeg is still alive (`output.py:133-139`). That is
+  9. The helper writes `published` at first IDR + 5 s if ffmpeg is still alive (`output.py:103-109`). That is
      close to, but not the same moment as, go2rtc accepting the push (W-23 spec D22's "narrow window").
 - When it works: `login_ok` → `published` takes 5.4-6.4 s. So steps 6 and 7 take about 1 s, and ffmpeg's probe
   takes about 5 s. The 30 s budget then has about 22 s to spare.
@@ -176,7 +176,7 @@ worked while our LAN start failed. That leaves H1's "camera busy" reading open, 
 - The helper's stderr on a timeout. go2rtc prints a helper's stderr only when it exits before publishing; on its
   own timeout it prints nothing (`exec.go` `handleRTSP`, read in a 1.9.13 source copy; the hub runs 1.9.14,
   whose matching lines W-23's spec verified). The library's logging is silenced (W-23 N8), and
-  ffmpeg's stderr goes to `/dev/null` (`output.py:93-95`). **No record says which start step stalled.** That is
+  ffmpeg's stderr goes to `/dev/null` (`output.py:63-65`). **No record says which start step stalled.** That is
   the main gap.
 - Clients that are not on the hub: his app, the camera's cloud and event uploads, and the camera's Wi-Fi
   events. These are UniFi or app data that only he can open.
@@ -185,7 +185,7 @@ worked while our LAN start failed. That leaves H1's "camera busy" reading open, 
 ## 5. Fix options
 
 1. **Instrument the start (recommended first). Cost: small, about half a day with tests. No behaviour change and
-   no camera contact to build it.** Our `socket_factory` is already called once per plan step (`camera.py:298`).
+   no camera contact to build it.** Our `socket_factory` is already called once per plan step (`camera.py:88`).
    Time each call, the first packet, the first IDR, and ffmpeg's first output byte or exit. Write it on the end
    record as a short `why`-style field, for example `start=steps:7/10,slow:control-3:8.1s,first_pkt:-,idr:-`.
    Also split the RSA time out of the login delay. The ledger schema already carries `why` (W-27 D5). It holds no
