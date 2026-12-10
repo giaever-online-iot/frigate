@@ -526,8 +526,10 @@ def main() -> int:
                     del streams[name]
                     log("WARNING operator go2rtc stream %s replaced by the snap-owned "
                         "ezviz camera" % name)
-                line = "exec:%s/bin/ezviz-source %s {output}%s#killsignal=15#killtimeout=5" % (
-                    snap, name, " audio" if name in audio_names else "")
+                line = "exec:%s/bin/ezviz-source %s {output}#killsignal=15#killtimeout=5" % (
+                    snap, name)
+                if name in audio_names:   # W-25: the helper's third argument sits between {output} and the options
+                    line = line.replace("{output}#", "{output} audio#", 1)
                 if STARTTIMEOUT_S != 30:
                     line += "#starttimeout=%d" % STARTTIMEOUT_S
                 streams[name] = line
