@@ -159,6 +159,99 @@ The wrapper's mutant (the generic preset without `-use_wallclock_as_timestamps 1
 unsupported`, P2 55 s, P3 a flood of 3510 fps), rc 1. **The gate holds in the build worktree: 3 of 3 PASS with
 `preset-rtsp-generic`; today's restream input, video only, fails again (now 4 of 4).**
 
+## R7. Gate S3(d) on the built helper: FAIL on P2 and P3b (plan Task 11, Step 4)
+
+(This section's number is this file's own; the spec's risk R7 is "the record output dies at a helper restart".)
+
+**Setup (2026-12-10, feat/w25-camera-audio at 87b8373 plus the uncommitted Task 11 harness, laptop, under the suite
+lock).** Snap ffmpeg n8.1.1 and go2rtc 1.9.14 unsquashed from the local amd64 snap file (sha256 6c908822…098e). The
+helper is a private copy of `spike/ezviz/ezviz_source` with exactly three constants changed (`CAP_ATTEMPTS = 100`,
+`SPACING_S = 1`, `LADDER_S = (1, 1, 1)`; the test diffs the copy and finds only those three lines), run through the
+snap's `bin/ezviz-source` wrapper with `SNAP`, `SNAP_DATA` and `SNAP_COMMON` in a temporary directory. The fake camera
+on 127.0.0.1 (`fakecam.py --real-shape --audio <10-s tone> --close-after-s 25 --desc43-sessions 1,0,1,1,1`) ends each
+media session after 25 s and sends no 0x43 in the second, so the helper plays `on`, `silent`, `on`, `on`, … The gate:
+
+```
+restart_gate.py --source exec --exec "<snap>/bin/ezviz-source cam1 {output} audio" --starts-ledger <ledger> \
+  --input generic --record full --keyint-s 2 --run-s 150
+```
+
+(go2rtc's exec line gets `#killsignal=15#killtimeout=5`; the gate's go2rtc runs with `log: {exec: debug}`, the only
+level at which go2rtc 1.9.14 logs an exec child's stderr, so P0 can read the helper's `published audio=` lines.)
+
+**Two runs, the same verdict (one after S3(b) in the same lock hold, one alone):**
+
+```
+restart-gate: ok   P0 >= 3 restarts, on -> silent -> on (5 restarts, sessions on,silent,on,on,on,on)
+restart-gate: ok   P1 no muxer error (0 lines)
+restart-gate: FAIL P2 a segment every <= 12 s (15 segments, max gap 16.0 s)
+restart-gate: ok   P3 detect 0.9-1.5 x 5 fps between restarts (6-23 s 4.82 fps; 31-50 s 6.55 fps; 58-77 s 6.44 fps; 85-102 s 6.45 fps; 110-128 s 6.17 fps; 136-150 s 6.69 fps)
+restart-gate: ok   P4 the last complete segment has audio (streams: video audio)
+restart-gate: FAIL P3b no detect stall over 5 s (80 s for 7.5 s, 53 s for 7.0 s, 26 s for 7.0 s, 1 s for 6.5 s, 107 s for 6.0 s, 133 s for 5.5 s)
+restart-gate: ok   info restarts at (0.2, 27.0, 53.8, 80.5, 106.5, 132.2)
+restart-gate: FAIL source=exec sessions=- input=generic record=full continuous=0 restarts=5      (exit 1)
+```
+
+The first run: the same lines, max segment gap 16.0 s, stalls 6.0-7.5 s, P3 4.91-6.57 fps, restarts at (0.1, 26.9,
+53.7, 80.7, 106.8, 132.5). Both ledgers: six `attempt login_ok published` sessions, five `session_end`, one `stop`.
+Segment start times in the second run (s): 6.5 17.5 33.5 38.5 48.5 60.0 67.0 77.0 87.0 98.0 112.6 117.6 127.6 138.1
+147.1; the two gaps over 12 s (16.0 and 14.6 s) each hold a restart.
+
+**What the failing checks measure here (measured):** every restart is an outage of about 6-7 s on the wire. In the
+second run's go2rtc log, `session_end` to the next `published`: 6.85, 6.76, 7.12, 5.79 and 5.64 s; the helper's
+`launch` (exec start to publish) is 5.79-6.13 s in all six sessions, and three of the five restarts first spend
+go2rtc's 1-s retry on a helper start that ends at once with `budget_wait next allowed +0s`. Detect stalls for that
+long (P3b), and the segment that holds the outage lasts 10 s plus the outage (P2). The first stall (1 s for 6.5 s) is
+the first launch.
+
+**What does not fail (measured):** no muxer error (P1), the detect rate between restarts (P3), audio in the last
+segment (P4), and a new segment after every restart: the record output survived all five restarts in both runs, with
+`on` -> `silent` -> `on` among them. The Frigate-shaped ffmpeg's stderr had 760 lines in the second run: 724
+`[aost#0:1/copy] Non-monotonic DTS; previous: N, current: N; changing to N` (the audio copy into the segments; P1's
+pattern does not match it) and 3 x 9 HEVC join lines (`Could not find ref with POC`, at session starts).
+
+*Reading, not isolated:* the restart outage is the helper's start-up (login, then about 5 s until its ffmpeg's push is
+up), and today's video-only helper has it too (the data run below stalls 7.0 and 6.0 s at its restarts). The bound of
+12 s per segment and 5 s per stall was set on the synthetic source (R6), which restarts at once. No D14 mitigation was
+tried: Task 11 stops here (plan Step 4).
+
+**Data run (Step 4): switch off, `--input restream`** (today's exec line `exec:<snap>/bin/ezviz-source cam1 {output}`,
+today's Frigate input preset), same budget copy, fake `--close-after-s 25`:
+
+```
+restart-gate: FAIL P0 >= 3 restarts, on -> silent -> on (2 restarts, sessions off,off,off)
+restart-gate: ok   P1 no muxer error (0 lines)
+restart-gate: FAIL P2 a segment every <= 12 s (4 segments, max gap 117.0 s)
+restart-gate: FAIL P3 detect 0.9-1.5 x 5 fps between restarts (31-50 s 1081.11 fps; 58-150 s 1146.55 fps)
+restart-gate: FAIL P4 the last complete segment has audio (streams: video)
+restart-gate: FAIL P3b no detect stall over 5 s (26 s for 7.0 s, 1 s for 6.0 s)
+restart-gate: ok   info restarts at (0.1, 27.0, 53.8)
+restart-gate: FAIL source=exec sessions=- input=restream record=full continuous=0 restarts=2      (exit 1)
+```
+
+Helper `published audio=off` three times, launch 5.96-6.08 s; segments stop at 33 s and detect floods from the first
+restart on (the restream failure of R6, now with the built helper). The third session (published at 60 s) never
+ended before the run's end at 150 s; not looked into.
+
+**Two more measurements from the same build runs (S2 and S3(b) of Task 11), recorded because they bear on the
+recordings with sound:**
+
+- *Measured:* in the Frigate-shaped consumer's recorded segment, the audio packets come in bursts of 11 every
+  0.70 s, each burst stamped within 0.5 ms (`ffprobe -show_entries packet=pts_time`: 0.135000-0.135563,
+  0.854938-0.855563, 1.535250-1.535875, …). With `-use_wallclock_as_timestamps 1` (preset-rtsp-generic) a burst gets
+  the arrival time of its RTP packet, so the audio in a recording is late by up to the burst's length. The lip-sync
+  check S2 at that consumer measured 81 ms in one run and 632 ms in another. The same bursts are the Non-monotonic
+  DTS lines above, and S3(b)'s A3 m5 check counted 659 of them at the Frigate-shaped consumer (0 at the fresh one).
+  *Hypothesis, not isolated:* ffmpeg's RTP muxer packs AAC frames into one RTP packet up to its default mux delay of
+  0.7 s (11 x 64 ms), in the helper's push.
+- *Measured:* at the fresh go2rtc consumer, S2's click came 120 ms after its white frame. 64 ms of it was the
+  fixture's (the ADTS file's first frame is the encoder's 1024-sample priming); with that frame stripped the click
+  decodes at 4.000 s in the file (4.060 s before, in 10-ms blocks). *Reading:* the rest, about 56 ms, is the helper's start: silence from the first IDR,
+  then the first real frame snapped on. A later run measured 380 ms because that consumer missed the first 0.32 s of
+  video (its first decoded frame was the clip's second IDR): 380 - 320 = 60 ms. *Hypothesis, not checked:* go2rtc
+  sends its consumers no RTCP sender report, so ffmpeg bases each stream on its own first packet and a consumer that
+  misses the start of one stream measures a shifted pair.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
