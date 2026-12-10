@@ -187,11 +187,11 @@ noleak t1
 run t3 M7C_ENV_DIR="$T/t1/envd" PROBE_STATUS_NOW=1700000160 PROBE_TEST= -- --status
 check "status: PROBE_STATUS_NOW is ignored without PROBE_TEST=1" 1 "$([ "$(sed -n 1p "$T/t3.out" | sed 's/.*age_s=\([0-9]*\).*/\1/')" -gt 1000000 ] && echo 1 || echo 0)"
 chmod 600 "$T/t1/envd/keys.yaml" "$T/t1/envd/env" "$T/t1/envd/cameras.pairs"
-# I2b: three P2 ends and no latch file are a latch for the gate, so the status says so
+# I2b: three P2 ends and no latch file are not a latch (W-33 D2)
 S4=$T/t4/envd/w23-probe-state/ezviz/state; mkdir -p "$S4"; mkenv "$T/t4/envd"
 for t in 1700000000 1700000100 1700000200; do printf '{"t":%s,"ev":"attempt","dur":null}\n{"t":%s,"ev":"login_ok","dur":null}\n{"t":%s,"ev":"start_timeout","dur":5}\n' "$t" "$((t + 1))" "$((t + 5))"; done > "$S4/cam1.ledger"
 run t4 PROBE_STATUS_NOW=1700000300 -- --status
-check "status: 3 P2 ends, no latch file: latched=1" "probe-state cam1: last_attempt=2023-11-14T22:16:40Z age_s=100 latched=1" "$(sed -n 1p "$T/t4.out")"
+check "status: 3 P2 ends, no latch file: latched=0" "probe-state cam1: last_attempt=2023-11-14T22:16:40Z age_s=100 latched=0" "$(sed -n 1p "$T/t4.out")"
 check "status: no latch file was created" 0 "$([ -e "$S4/cam1.latch" ] && echo 1 || echo 0)"
 run t2 -- --status
 check "status with no state: exit 0" 0 "$(rc t2)"
@@ -201,6 +201,11 @@ check "status creates nothing" 0 "$([ -e "$T/t2/envd/w23-probe-state" ] && echo 
 mkdir -p "$T/plant"; printf 'import sys\nsys.stderr.write("planted datetime ran\\n")\nraise SystemExit(9)\n' > "$T/plant/datetime.py"
 ( cd "$T/plant" && run t5 -- --status )
 check "status: a datetime.py in the cwd is never imported (rc, planted lines)" "0 0" "$(rc t5) $(grep -c planted "$T/t5.err")"
+# W-33 D8: --status passes the loaded limits, and an invalid limits.json (JSON true) does not break it
+printf 'true\n' > "$S/../limits.json"
+run t6 M7C_ENV_DIR="$T/t1/envd" PROBE_STATUS_NOW=1700000160 -- --status
+check "status with an invalid limits.json: exit 0" 0 "$(rc t6)"
+check "status with an invalid limits.json: exactly two lines" 2 "$(wc -l < "$T/t6.out")"
 
 # GA A1 diagnosis: PROBE_DIAG=1 puts --diag first in the probe's argv; anything else (or unset) leaves the argv as it was
 run d1 PROBE_DIAG=1 -- cam1 3 extend

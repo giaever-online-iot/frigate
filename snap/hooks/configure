@@ -1,5 +1,5 @@
 #!/bin/sh
-# M7 configure hook: validate snap-set keys, then restart the services that consume them live (nginx, certsync, and go2rtc when rtsp.access changed: W-16 D9).
+# M7 configure hook: validate snap-set keys, write the ezviz login ceiling file (W-33: limits.json), then restart the services that consume them live (nginx, certsync, and go2rtc when rtsp.access changed: W-16 D9).
 # NEVER touches config.yml (render-once: operator-owned after first boot; the `detector` key
 # applies at the NEXT config render only, not here). nginx re-renders listen.conf + reads
 # ports.https/tls.*; certsync re-reads ports.https/certsync.interval — both on restart below.
@@ -38,6 +38,11 @@ G=$(snapctl get disk-floor-gib) || G=""
 [ -z "$G" ] || { case "$G" in *[!0-9]*) fail "disk-floor-gib must be an integer 1-10000";; esac
                  [ "$G" -ge 1 ] && [ "$G" -le 10000 ] || fail "disk-floor-gib must be an integer 1-10000"; }
 
+# W-33 D7: the hourly login ceiling per camera, 1-60 (unset: 60). Digits only, no leading zero.
+H=$(snapctl get ezviz.logins-per-hour) || H=""
+[ -z "$H" ] || { case "$H" in *[!0-9]*|0*) fail "ezviz.logins-per-hour must be an integer 1-60";; esac
+                 [ "$H" -le 60 ] 2>/dev/null || fail "ezviz.logins-per-hour must be an integer 1-60"; }
+
 # W-16 D8: rtsp.access = auth|loopback|open; unset means the shipped default (lib-rtsp.sh, decision 1: auth).
 . "$SNAP/bin/lib-rtsp.sh"
 R=$(snapctl get rtsp.access) || R=""
@@ -50,6 +55,10 @@ R=$(snapctl get rtsp.access) || R=""
 # W-23 §4.2 / plan P6: clear a camera's latch on purpose: snap set frigate ezviz.<name>.unlatch=$(date +%s).
 # It acts once per new value (a seen-file), so a later, unrelated snap set never clears a new latch.
 "$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.unlatch || fail "ezviz unlatch failed"
+
+# W-33 D8: the ceiling in effect, for the helper. After the unlatch, as the last step that can fail: if the unlatch
+# fails, snapd rolls the snap set back, and the file must not keep the new value.
+"$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.limits write ${H:+"$H"} || fail "ezviz limits could not be written"
 
 # Apply live: nginx (listen.conf/port/tls) + certsync (port/interval). No-op/absent-safe at
 # install time (services not yet started) via 2>/dev/null || true; frigate is left running.

@@ -30,6 +30,14 @@ def _valid(rec) -> bool:
             and isinstance(rec.get("ev"), str))
 
 
+def last_unlatch_index(recs: list) -> int:
+    """The index of the last unlatch record, -1 if there is none."""
+    for i in range(len(recs) - 1, -1, -1):
+        if recs[i]["ev"] == "unlatch":
+            return i
+    return -1
+
+
 def parse(data: bytes) -> list:
     lines = data.split(b"\n")
     tail = lines.pop()                       # bytes after the last newline: a torn line if not empty
@@ -157,9 +165,11 @@ class Ledger:
         except OSError as e:
             raise LedgerIOError(type(e).__name__) from None
 
-    def trim(self, now: float, keep_from: float) -> None:
+    def trim(self, now: float) -> None:
+        """Keep the last 7 days and always the last unlatch (D15): a latch is cleared by the unlatch record."""
         recs = self.records()
-        keep = [r for r in recs if r["t"] >= now - C.TRIM_KEEP_S or r["t"] >= keep_from]
+        lu = last_unlatch_index(recs)
+        keep = [r for i, r in enumerate(recs) if r["t"] >= now - C.TRIM_KEEP_S or i == lu]
         if len(keep) == len(recs):
             return
         tmp = self.path.with_name(self.path.name + ".tmp")

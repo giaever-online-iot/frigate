@@ -13,13 +13,29 @@ run() {  # run NAME -- args; PRE seeds $T/$n/st/common/ezviz/state
   env STUB_ST="$T/$n/st" STUB_RESPONDER="$FX/ledger-responder.sh" M7C_SSH="$FX/stub/ssh" M7C_HUB_SOCK=/run/test/m7c.sock \
     M7C_HUB_TARGET=hub-test timeout 30 bash tests/hub/ezviz-ledger.sh "$@" > "$T/$n.out" 2>&1; echo $? > "$T/$n.rc"
 }
-rc() { cat "$T/$1.rc"; }; O() { cat "$T/$1.out"; }; S='$T/$n/st/common/ezviz/state'
+rc() { cat "$T/$1.rc"; }; O() { cat "$T/$1.out"; }; S='$T/$n/st/common/ezviz/state'; LJ='$T/$n/st/common/ezviz'
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; L 3000 stop; L 3010 attempt; L 3012 login_ok; L 3020 published; } > $S/cam1.ledger; { L 0 attempt; L 1 net_fail; L 100 attempt; L 102 login_ok; L 110 published; } > $S/cam2.ledger" run a -- --since $((E + 3005))
 check "two healthy ledgers: exit 0" 0 "$(rc a)"
 check "cam1 line" "ledger cam1: attempts=2 login_ok=2 published=2 ends=stop:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=1 login_ok_since=1 last=published@2026-11-06T22:10:20Z audio_last=- audio_since=none:1" "$(O a | head -n 1)"
-check "cam2 line" "ledger cam2: attempts=2 login_ok=1 published=1 ends=net_fail:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=0 login_ok_since=0 last=published@2026-11-06T21:21:50Z audio_last=- audio_since=-" "$(O a | tail -n 1)"
-PRE="{ L 0 attempt; L 1 net_fail; L 61 attempt; L 62 net_fail; L 400 attempt; L 401 net_fail; L 3599 attempt; } > $S/cam1.ledger" run b --
-check "4 attempts inside one rolling hour: exit 1" 1 "$(rc b)"; check "says 4" 1 "$(O b | grep -c 'max_attempts_any_60min=4')"
+check "cam2 line" "ledger cam2: attempts=2 login_ok=1 published=1 ends=net_fail:1 open=P3 latched=0 max_attempts_any_60min=2 attempts_since=0 login_ok_since=0 last=published@2026-11-06T21:21:50Z audio_last=- audio_since=-" "$(O a | grep '^ledger cam2:')"
+check "the last line is the limits line (no file: the default ceiling)" "limits logins_per_hour=60 source=default" "$(O a | tail -n 1)"
+check "one remote command, and it reads limits.json" "1 1" "$(grep -c 'ezviz/limits.json' "$T/a/st/cmds") $(wc -l < "$T/a/st/cmds")"
+F4="{ L 0 attempt; L 1 net_fail; L 61 attempt; L 62 net_fail; L 400 attempt; L 401 net_fail; L 3599 attempt; } > $S/cam1.ledger"
+PRE="$F4; mkdir -p $LJ; printf '{\"logins_per_hour\": 3}\n' > $LJ/limits.json" run b --
+check "4 attempts inside one rolling hour, hub ceiling 3: exit 1" 1 "$(rc b)"; check "says 4" 1 "$(O b | grep -c 'max_attempts_any_60min=4')"
+check "limits line: 3 from the file" 1 "$(O b | grep -c '^limits logins_per_hour=3 source=file$')"
+PRE="$F4; mkdir -p $LJ; printf '{\"logins_per_hour\": 4}\n' > $LJ/limits.json" run b4 --
+check "the same ledger, hub ceiling 4: exit 0" 0 "$(rc b4)"
+PRE="$F4" run b60 --
+check "the same ledger, no limits file: exit 0 (default 60)" 0 "$(rc b60)"
+PRE="$F4; mkdir -p $LJ; printf 'true\n' > $LJ/limits.json" run inv --
+check "the same ledger, invalid limits file: exit 1, ceiling 3" "1 1" "$(rc inv) $(O inv | grep -c '^limits logins_per_hour=3 source=invalid$')"
+PRE="$F4; mkdir -p $LJ; printf '{\"logins_per_hour\": 3}' > $LJ/limits.json" run nn --
+check "a limits file without a trailing newline: ceiling 3 from the file, exit 1" "1 1" "$(rc nn) $(O nn | grep -c '^limits logins_per_hour=3 source=file$')"
+PRE="$F4; mkdir -p $LJ; : > $LJ/limits.json" run em --
+check "an empty limits file: invalid, ceiling 3, exit 1" "1 1" "$(rc em) $(O em | grep -c '^limits logins_per_hour=3 source=invalid$')"
+PRE="$F4; mkdir -p $LJ; printf '== end\n' > $LJ/limits.json" run mh --
+check "a limits file that holds '== end': malformed answer, no counts, exit 1" "1 0" "$(rc mh) $(O mh | grep -c '^ledger ')"
 PRE="{ L 0 attempt; L 1 auth_fail; L 1 latch; } > $S/cam1.ledger; : > $S/cam1.latch" run c --
 check "latched: exit 1" 1 "$(rc c)"; check "latched=1" 1 "$(O c | grep -c 'ledger cam1: .*latched=1')"
 PRE="{ L 0 attempt; echo garbage; L 9 stop; } > $S/cam1.ledger" run d --
@@ -49,15 +65,15 @@ PRE="{ L 0 attempt; L 2 login_ok; printf '{\"t\":2,\"ev\":\n'; } > $S/cam1.ledge
 check "a torn last line that kept its newline (C7) is still the torn last line, not damage: exit 0" 0 "$(rc tn)"
 check "C7 shape: the records before it are kept" "2 login_ok" "$(recs tn cam1)"
 PRE="{ L 0 attempt; L 2 login_ok; L 5 session_end; L 100 attempt; L 102 login_ok; L 105 session_end; L 400 attempt; L 402 login_ok; L 405 session_end; } > $S/cam1.ledger" run n6 --
-check "R2-N6: three P2 ends and no latch file: exit 1" 1 "$(rc n6)"
-check "R2-N6: latched=1 (policy.decide, T-END latch row)" 1 "$(O n6 | grep -c '^ledger cam1: .*latched=1 ')"
+check "R2-N6: three P2 ends and no latch file: exit 0 (W-33 D2: no latch row)" 0 "$(rc n6)"
+check "R2-N6: latched=0 (policy.decide, W-33 D2)" 1 "$(O n6 | grep -c '^ledger cam1: .*latched=0 ')"
 check "R2-N6: the fixture has no latch file" 1 "$([ -e "$T/n6/st/common/ezviz/state/cam1.latch" ] && echo 0 || echo 1)"
 PRE="{ L 0 attempt; echo '{\"t\":5}'; L 9 stop; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; } > $S/cam2.ledger" run d2 --
 check "mid-file bad record: cam1 damaged, exit 1" "1 ledger cam1: damaged" "$(rc d2) $(O d2 | head -n 1)"
 check "a damaged cam1 does not hide cam2" 1 "$(O d2 | grep -c '^ledger cam2: attempts=1 login_ok=1 ')"
-# m1: the open session's phase (policy.phase_of_open_session); two P2 ends + an open P2 latch at the next decision
+# m1: the open session's phase (policy.phase_of_open_session); two P2 ends + an open P2 do not latch (W-33 D2)
 PRE="{ L 0 attempt; L 2 login_ok; L 5 session_end; L 100 attempt; L 102 login_ok; L 105 start_timeout; L 400 attempt; L 402 login_ok; } > $S/cam1.ledger; { L 0 attempt; L 1 net_fail; } > $S/cam2.ledger" run op --
-check "two P2 ends and an open P2: open=P2 latched=1, exit 1" "1 1" "$(rc op) $(O op | grep -c '^ledger cam1: .* open=P2 latched=1 ')"
+check "two P2 ends and an open P2: open=P2 latched=0, exit 0" "0 1" "$(rc op) $(O op | grep -c '^ledger cam1: .* open=P2 latched=0 ')"
 check "no open session: open=-" 1 "$(O op | grep -c '^ledger cam2: .* open=- latched=0 ')"
 PRE="{ L 0 attempt; echo '== cam2'; L 9 stop; } > $S/cam1.ledger" run m --
 check "a ledger line that looks like a header: malformed answer, no counts, exit 1" "1 0" "$(rc m) $(O m | grep -c '^ledger ')"

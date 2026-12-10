@@ -228,7 +228,7 @@ def main(argv: list) -> None:
             # was already written, the next decision closes it with a synthetic record (D21).
             raise gate.Refused(f"internal {type(e).__name__}", C.EXIT_TEMP) from None
         h.cam = adm.cam
-        gate.say(h.name, "attempt", attempt=adm.attempts_in_window)
+        gate.say(h.name, "attempt", attempt=adm.attempts_in_window, ceiling=adm.ceiling)
         ev, code = h.run()
     except gate.Refused as r:
         try:

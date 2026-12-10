@@ -18,8 +18,9 @@
 #     lookup) and srtp.listen "" (no :8443), so several go2rtc instances can run at once and nothing leaves loopback;
 #   - EZVIZ_REARM_API points the re-arm at the test API port, or at tests/ezviz/faultproxy.py (8a, 8b).
 # The re-arm runs with its production timing everywhere (first round 30 s, period 30 s, client timeout 75 s).
-# Login budgets: each scenario has its own $SNAP_DATA/$SNAP_COMMON and its own fake camera; 6, 8b, 9 seed the
-# ledger with 3 finished (published, stop) sessions so the cap holds the camera in budget_wait at go2rtc's start.
+# Login budgets: each scenario has its own $SNAP_DATA/$SNAP_COMMON and its own fake camera; 6, 8b and 9 write a
+# ceiling-3 limits.json (W-33 D11) and seed the ledger with 3 finished (published, stop) sessions, so the ceiling
+# holds the camera in budget_wait at go2rtc's start.
 # Processes: every process runs in a session/process group this test created; cleanup kills those groups by PGID
 # and the last check asserts that no process naming the temp dir is left. Needs: the local amd64 frigate file and
 # its sha256, unsquashfs (else SKIP), python3 with PyYAML, curl, the W-23 venv (tests/ezviz/venv.sh).
@@ -172,6 +173,9 @@ api() { curl -s --noproxy '*' -m 5 "http://127.0.0.1:$(cat "$1/pa")/api/preload"
 api_up() { [ "$(curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(cat "$1/pa")/api/preload")" != 000 ]; }
 listed() { [ "$(api "$1" | lq has - "$2")" = 1 ]; }
 has_ev() { [ "$(lq count "$(ledger "$1" "$2")" "$3" "${4:--inf}")" -ge 1 ]; }
+
+# ceiling3 E: the W-33 ceiling of 3 logins an hour, as limits.json under $SNAP_COMMON/ezviz.
+ceiling3() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '{"logins_per_hour": 3}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }
 
 # mkenv ID MUTATION: a fake $SNAP, $SNAP_DATA and $SNAP_COMMON with private copies of the snap's scripts.
 #   MUTATION none | no_rearm (6m: go2rtc-run without the ezviz-rearm line) | no_api_override (9m: generator step 7
@@ -396,7 +400,7 @@ scen_A() {
 # ---------------------------------------------------------------- 6 / 6m: the preload re-arm (G1)
 scen_6() {
   local id=$1 mut=$2 E=$T/$1 L pg t0 sf la lo fa ea fb eb l1 rd pred info left lf
-  mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1
+  mkenv "$id" "$mut"; ceiling3 "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1
   lq seed "$L" -3510 -2400 -1200        # 3 attempts in the window, the oldest at now - 3600 + 90
   t0=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
   wait_until 20 grep -q 'ezviz-source cam1: budget_wait' "$E/data/go2rtc-logs/current"; sleep 1
@@ -451,7 +455,7 @@ scen_8a() {
 
 scen_8b() {
   local E=$T/8b L pg t0 px pst lg ar left lf lp
-  mkenv 8b none; L=$(ledger "$E" cam1); start_fake "$E" cam1
+  mkenv 8b none; ceiling3 "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1
   lq seed "$L" -3580 -2400 -1200        # budget_wait at the start-time preload; the cap opens at +20 s
   start_proxy "$E" --hold-put-s 40
   t0=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pp")")
@@ -468,7 +472,7 @@ scen_8b() {
 api_refused() { grep -q 'ezviz-rearm: api_refused' "$1/data/go2rtc-logs/current" 2>/dev/null; }
 scen_9() {
   local id=$1 mut=$2 E=$T/$1 L pg t0 wl wb wa cn ls rf ar at pred info left lf
-  mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1
+  mkenv "$id" "$mut"; ceiling3 "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1
   printf '  api:\n    username: s2canaryuser\n    password: s2canarypw\n    local_auth: true\n    allow_paths:\n    - /api/streams\n    base_path: /s2canarybase\n' \
     >> "$E/data/config/config.yml"
   lq seed "$L" -3580 -2400 -1200        # the start-time preload fails, so arming needs the loop's PUT

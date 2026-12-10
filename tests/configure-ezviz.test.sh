@@ -17,6 +17,7 @@ case "$*" in
   "get -d ezviz") printf '%s\n' "${CFG_EZVIZ:-{\}}" ;;
   "get disk-floor-gib") [ -n "${CFG_FLOOR:-}" ] && echo "$CFG_FLOOR"; exit 0 ;;
   "get ports.https") [ -n "${CFG_PORTS:-}" ] && echo "$CFG_PORTS"; exit 0 ;;
+  "get ezviz.logins-per-hour") [ -n "${CFG_LPH:-}" ] && echo "$CFG_LPH"; exit 0 ;;
   get\ *) exit 0 ;;
 esac
 EOF
@@ -35,7 +36,8 @@ run f3 CFG_FLOOR=10001; check "disk-floor-gib=10001: exit 1" 1 "$(rc f3)"
 run f4 CFG_FLOOR=20;    check "disk-floor-gib=20: exit 0" 0 "$(rc f4)"
 run f5;                 check "unset: exit 0" 0 "$(rc f5)"
 # shellcheck disable=SC2016  # expanded by eval inside run()
-PRE='printf "{\"t\":1,\"ev\":\"attempt\",\"dur\":null}\n{\"t\":2,\"ev\":\"auth_fail\",\"dur\":null}\n{\"t\":2,\"ev\":\"latch\",\"dur\":null}\n" > "$c/common/ezviz/state/cam1.ledger"; : > "$c/common/ezviz/state/cam1.latch"' \
+PRE_AUTH_LATCH='printf "{\"t\":1,\"ev\":\"attempt\",\"dur\":null}\n{\"t\":2,\"ev\":\"auth_fail\",\"dur\":null}\n{\"t\":2,\"ev\":\"latch\",\"dur\":null}\n" > "$c/common/ezviz/state/cam1.ledger"; : > "$c/common/ezviz/state/cam1.latch"'
+PRE="$PRE_AUTH_LATCH" \
   run u1 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":1794000000}}}'
 check "unlatch: exit 0" 0 "$(rc u1)"; check "unlatch: says so" "configure: ezviz cam1 unlatched" "$(out u1)"
 check "unlatch: latch file gone" 0 "$(find "$SB/u1/common/ezviz/state" -name cam1.latch | wc -l)"
@@ -57,5 +59,38 @@ check "audio=on: the note" "configure: ezviz audio takes effect at the next go2r
 run a3 CFG_EZVIZ='{"ezviz":{"cam1":{"audio":true}}}'; check "audio=true: exit 1" 1 "$(rc a3)"
 run a4 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":5}}}'; check "no audio key: exit 0, no note" 0 "$(out a4 | grep -c 'audio takes effect')"
 run p1 CFG_PORTS=5000; check "existing checks unaffected: ports.https=5000 still refused" 1 "$(rc p1)"
+for v in 0 61 -1 1.5 010 abc 99999999999999999999; do   # S2 and Review Focus 5
+  n=r$(printf '%s' "$v" | tr -c 'a-z0-9' '_'); run "$n" CFG_LPH="$v"
+  check "logins-per-hour=$v: exit 1" 1 "$(rc "$n")"
+  check "logins-per-hour=$v: says 1-60" 1 "$(out "$n" | grep -c '^configure: ezviz.logins-per-hour must be an integer 1-60$')"
+  check "logins-per-hour=$v: no limits.json" 0 "$(find "$SB/$n/common" -name limits.json | wc -l)"
+done
+for v in 1 60; do run "a$v" CFG_LPH="$v"
+  check "logins-per-hour=$v: exit 0" 0 "$(rc "a$v")"
+  check "logins-per-hour=$v: file" "{\"logins_per_hour\": $v}" "$(cat "$SB/a$v/common/ezviz/limits.json")"
+  check "logins-per-hour=$v: mode 600" 600 "$(stat -c %a "$SB/a$v/common/ezviz/limits.json")"
+done
+run un;  check "unset: writes 60" '{"logins_per_hour": 60}' "$(cat "$SB/un/common/ezviz/limits.json")"
+# shellcheck disable=SC2016  # expanded by eval inside run()
+PRE='mkdir -p "$c/common/ezviz"; printf "{\"logins_per_hour\": 5}\n" > "$c/common/ezviz/limits.json"' run unset-after-set
+check "unset after a set: back to 60 (Review Focus 2)" '{"logins_per_hour": 60}' "$(cat "$SB/unset-after-set/common/ezviz/limits.json")"
+# shellcheck disable=SC2016  # expanded by eval inside run()
+PRE='rm -rf "$c/common/ezviz"' run nd CFG_LPH=7
+check "no ezviz dir: created 700, file 600, value 7" "700 600 7" "$(stat -c %a "$SB/nd/common/ezviz") $(stat -c %a "$SB/nd/common/ezviz/limits.json") $(sed 's/[^0-9]//g' "$SB/nd/common/ezviz/limits.json")"
+# D8 (A2 F6): written AFTER the unlatch: a failing unlatch (a damaged ledger, a new value) leaves no new file
+# shellcheck disable=SC2016  # expanded by eval inside run()
+PRE='printf "garbage\n{\"t\":1,\"ev\":\"attempt\",\"dur\":null}\n" > "$c/common/ezviz/state/cam1.ledger"' \
+  run ord CFG_LPH=5 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":1794000002}}}'
+check "unlatch fails -> hook fails, limits.json not written" "1 0" "$(rc ord) $(find "$SB/ord/common" -name limits.json | wc -l)"
+# D7: the hyphenated key in `get -d ezviz` is not a camera (Review Focus 4)
+PRE="$PRE_AUTH_LATCH" run u3 CFG_LPH=5 CFG_EZVIZ='{"ezviz":{"logins-per-hour":5,"cam1":{"unlatch":1794000003}}}'
+check "u3: only cam1 is acted on" "configure: ezviz cam1 unlatched" "$(out u3)"
+# D9: this key never restarts go2rtc (stamps equal: the restart logic has nothing to do); control: a differing stamp restarts
+# shellcheck disable=SC2016  # expanded by eval inside run()
+PRE='printf "auth\n" > "$c/data/rtsp-access.starting"; printf "auth\n" > "$c/data/rtsp-access.applied"' run g1 CFG_LPH=5
+check "no go2rtc restart for logins-per-hour" 0 "$(grep -c 'restart frigate.go2rtc' "$SB/g1/log")"
+# shellcheck disable=SC2016  # expanded by eval inside run()
+PRE='printf "auth\n" > "$c/data/rtsp-access.starting"; printf "open\n" > "$c/data/rtsp-access.applied"' run g2 CFG_LPH=5
+check "control: a differing applied stamp does restart go2rtc" 1 "$(grep -c '^restart frigate.go2rtc' "$SB/g2/log")"
 [ "$FAILS" = 0 ] && echo "configure-ezviz.test: all ok" || echo "configure-ezviz.test: FAILURES"
 exit "$FAILS"
