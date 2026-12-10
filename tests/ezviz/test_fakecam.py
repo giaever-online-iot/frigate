@@ -205,6 +205,22 @@ class FakeCamAudio(unittest.TestCase):
         self.assertIn(b"\xd5" * 160, [p.payload for p in pkts if p.payload_type == 104])
         self.assertNotIn("audio_bodies", s.stats)
 
+    def test_desc43_sessions_per_media_session(self):                    # Task 11: --desc43-sessions 0,1
+        s = self.server(real_shape=True, audio=self.tone_file(), desc43_sessions=[0, 1])
+        got = []
+        for _ in range(3):                                                  # past the list: its last value
+            with open_stream(s.port) as st:
+                pkts = [lib.parse_rtp_packet(p.body[4:], idmx=True) for p in st.iter_packets(max_packets=120)]
+            got.append(lib.idmx_aac_descriptor(pkts))
+        self.assertEqual(got, [None, (16000, 1), (16000, 1)])
+        self.assertEqual(s.stats["media_sessions"], 3)
+
+    def test_desc43_sessions_cli(self):
+        self.assertEqual(fakecam.desc43_sessions("1,0,1,1,1"), [1, 0, 1, 1, 1])
+        for bad in ("", "1,2", "on,off", "1,,0"):
+            with self.assertRaises(Exception, msg=bad):
+                fakecam.desc43_sessions(bad)
+
     def test_audio_without_real_shape_is_a_usage_error(self):           # m7: not silently ignored
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err), \
@@ -212,6 +228,23 @@ class FakeCamAudio(unittest.TestCase):
             fakecam.main(["--code", CODE, "--es", str(self.es), "--audio", str(self.es)])
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("--audio needs --real-shape", err.getvalue())
+
+    def test_make_av_click_tone_has_no_priming_and_loops_with_the_clip(self):   # Task 11, S2
+        ff = fixtures.real_ffmpeg()
+        _, tone = fixtures.make_av_click(ff, self.tmp, 4.0, seconds=8)
+        self.assertEqual(len(fakecam.adts_aus(tone.read_bytes())), 125)    # 8 s x 16000 / 1024: the clip's loop
+        meta = self.tmp / "a.txt"
+        subprocess.run([ff, "-v", "error", "-i", str(tone), "-af", "asetnsamples=n=160,astats=metadata=1:reset=1,"
+                        "ametadata=print:key=lavfi.astats.Overall.Peak_level:file=%s" % meta, "-f", "null", "-"],
+                       check=True, capture_output=True, timeout=120)
+        t, click = None, None
+        for ln in meta.read_text().splitlines():                           # the first 10-ms block over -6 dB
+            if ln.startswith("frame:"):
+                t = float(ln.split("pts_time:")[1])
+            elif ln.startswith("lavfi.astats.Overall.Peak_level=") and float(ln.split("=")[1]) > -6:
+                click = t
+                break
+        self.assertAlmostEqual(click, 4.0, delta=0.011)                    # not 4.064: the priming is gone
 
     def test_make_av_click_files_exist_and_decode(self):
         ff = fixtures.real_ffmpeg()

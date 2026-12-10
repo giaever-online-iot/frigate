@@ -189,7 +189,7 @@ class Server:
                  stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
-                 bad_aac_every: int = 0):
+                 bad_aac_every: int = 0, desc43_sessions=()):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -209,6 +209,7 @@ class Server:
             raise ValueError("no AAC frames in the audio file")
         self.audio_shared, self.audio_gaps = audio_shared, [tuple(g) for g in audio_gaps]
         self.no_desc43, self.desc43_change_at, self.bad_aac_every = no_desc43, desc43_change_at, bad_aac_every
+        self.desc43_sessions = list(desc43_sessions)  # W-25 Task 11: media session n sends the 0x43 iff entry n is 1
         self._stats = {"connects": 0, "logins_ok": 0, "logins_rejected": 0, "keepalives": 0, "media_sessions": 0,
                        "attempt_on_disk_at_accept": [], "no_video_at": None}
         if self.audio_aus:                            # only then, so the reject test's exact key list stays
@@ -366,16 +367,18 @@ class Server:
 
     def _media(self, sock) -> None:
         self._event("media_sessions")
+        with self._lock:
+            n = self._stats["media_sessions"]
         if not self.no_media:
-            self._spawn(self._send_media, sock)
+            self._spawn(self._send_media, sock, n)
         while not self._stop.is_set():
             fields, _ = read_frame(sock)
             if fields[2] == CMD_KEEPALIVE:
                 self._event("keepalives")
 
-    def _send_media(self, sock) -> None:
+    def _send_media(self, sock, n: int = 1) -> None:
         if self.audio_aus and self.real_shape:
-            return self._send_media_av(sock)
+            return self._send_media_av(sock, n)
         t0, seq, k = time.monotonic(), 0, 0
         try:
             while not self._stop.is_set():
@@ -411,9 +414,11 @@ class Server:
         except OSError:
             pass
 
-    def _send_media_av(self, sock) -> None:
+    def _send_media_av(self, sock, n: int = 1) -> None:
         """--real-shape with --audio: the picture schedule (k / fps) and the audio schedule (j * 1024 / 16000), one
-        clock, the earlier event first. After no_video_after_s only the audio events are sent."""
+        clock, the earlier event first. After no_video_after_s only the audio events are sent. `n` is the media
+        session's number (from 1): with desc43_sessions, its entry (the last one past the list) says if the 0x43 is sent."""
+        send43 = not self.desc43_sessions or bool(self.desc43_sessions[min(n, len(self.desc43_sessions)) - 1])
         t0, seq, k, j, sent = time.monotonic(), 0, 0, 0, 0
         self._t0, gone = t0, False
         try:
@@ -434,7 +439,7 @@ class Server:
                 t_aud = t0 + j * AAC_SAMPLES / AAC_RATE
                 self._stop.wait(max(0.0, min(t_pic, t_aud) - time.monotonic()))
                 if t_pic <= t_aud:
-                    out, seq = self._real_shape_picture(k, seq, audio=True)
+                    out, seq = self._real_shape_picture(k, seq, audio=True, send43=send43)
                     sock.sendall(out)
                     k += 1
                     continue
@@ -454,7 +459,7 @@ class Server:
         except OSError:
             pass
 
-    def _real_shape_picture(self, k: int, seq: int, audio: bool = False):
+    def _real_shape_picture(self, k: int, seq: int, audio: bool = False, send43: bool = True):
         au = self.aus[k % len(self.aus)]
         out = b""
         if any((n[0] >> 1) & 0x3F == 32 for n in au):                    # a keyframe: the two PT-112 descriptor packets
@@ -463,7 +468,7 @@ class Server:
             desc_b = REAL_DESC_B
             if audio:                                                     # R1: only with --audio the 0x43 is the 10-byte one
                 desc_b = bytes([0x42, 14]) + bytes(14)
-                if not self.no_desc43:
+                if not self.no_desc43 and send43:
                     late = self.desc43_change_at is not None and \
                         time.monotonic() - self._t0 >= self.desc43_change_at
                     desc_b += desc43(8000 if late else AAC_RATE, 1)
@@ -473,6 +478,14 @@ class Server:
         if not audio:
             out += media_frame(k, k * 320, True, b"\xd5" * 160, pt=104)    # audio-like, 8 kHz clock
         return out, seq + len(pkts)
+
+
+def desc43_sessions(v: str) -> list:
+    """--desc43-sessions 1,0,1,1: one 0 or 1 per media session."""
+    out = [int(x) for x in v.split(",")]
+    if not out or any(x not in (0, 1) for x in out):
+        raise ValueError(v)
+    return out
 
 
 def main(argv=None) -> int:
@@ -502,6 +515,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-desc43", action="store_true", help="with --audio: no 0x43 descriptor at all")
     ap.add_argument("--desc43-change-at", type=float, help="from S s the 0x43 names 8000/1")
     ap.add_argument("--bad-aac-every", type=int, default=0, help="every Nth PT-104 body has AU-headers-length 32")
+    ap.add_argument("--desc43-sessions", type=desc43_sessions, default=[], metavar="1,0,1",
+                    help="with --audio: per media session, send the 0x43 (1) or not (0); past the list, its last value")
     ap.add_argument("--click-at", type=float,
                     help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
     a = ap.parse_args(argv)
@@ -516,7 +531,8 @@ def main(argv=None) -> int:
                  close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, no_media=a.no_media,
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
-                 no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every)
+                 no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
+                 desc43_sessions=a.desc43_sessions)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")

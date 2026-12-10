@@ -1,6 +1,12 @@
 """W-25 gate S3(d): the restart gate's verdict (judge) on recorded data. Pure Python: runs in CI without the snap."""
 import _path  # noqa: F401
+import contextlib
+import io
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import restart_gate as rg
 
@@ -65,6 +71,18 @@ class Judge(unittest.TestCase):
                "12:01:00 ezviz-source cam1: published audio=on aac/16000/1\n")
         self.assertEqual(rg.published_states(log), ["on", "silent", "on"])
 
+    def test_ledger_starts_are_the_attempt_records(self):                 # Task 11: --starts-ledger (exec mode)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        p = d / "cam1.ledger"
+        p.write_text('{"t": 1000.5, "ev": "attempt", "dur": null}\n{"t": 1001.0, "ev": "login_ok", "dur": null}\n'
+                     '{"t": 1007.0, "ev": "published", "dur": null}\n{"t": 1027.0, "ev": "session_end", "dur": 26.5}\n'
+                     '{"t": 1030.0, "ev": "attempt", "dur": null}\nnot json\n{"t": 1060.0, "ev": "attempt", "dur": null}')   # no newline yet: not a record
+        self.assertEqual(rg.ledger_starts(p, 1000.0), [0.5, 30.0])
+        (d / "empty").write_text("")
+        self.assertEqual(rg.ledger_starts(d / "empty", 1000.0), [])
+        self.assertEqual(rg.ledger_starts(d / "missing", 1000.0), [])
+
     def test_muxer_error_fails_p1(self):
         self.assertFalse(run(err="[mp4 @ 0x1] pts/dts pair unsupported\n")["P1"])
 
@@ -111,6 +129,14 @@ class Commands(unittest.TestCase):
         self.assertLess(c.index("-use_wallclock_as_timestamps"), c.index("-i"))
         self.assertLess(c.index("segment"), c.index("rawvideo"))
         self.assertEqual(c[-1], "pipe:")
+
+    def test_exec_needs_a_starts_ledger(self):                              # no restart source: refused, not INVALID
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err), \
+                mock.patch.object(rg, "tools", side_effect=AssertionError("tools() reached: nothing may start")):
+            rg.main(["--source", "exec", "--exec", "true {output}"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--source exec needs --exec and --starts-ledger", err.getvalue())
 
     def test_switch_on_argv_is_the_spec_one(self):
         self.assertIn("500000", rg.SWITCH_ON)

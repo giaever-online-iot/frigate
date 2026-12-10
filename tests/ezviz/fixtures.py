@@ -230,7 +230,10 @@ def make_es(ffmpeg: str, out: Path, seconds: int = 4) -> Path:
 
 def make_av_click(ffmpeg: str, tmp, click_s: float, seconds: int = 4):
     """W-25 D12/S2: <tmp>/clip.hevc (testsrc2 with a white frame from click_s for 0.04 s) and <tmp>/tone.aac (16 kHz
-    mono ADTS AAC-LC: silence with a 1 kHz click from click_s for 0.01 s), both `seconds` long; returns (clip, tone)."""
+    mono ADTS AAC-LC: silence with a 1 kHz click from click_s for 0.01 s), both `seconds` long; returns (clip, tone).
+    Task 11 (S2): the encoder's first frame (its 1024-sample priming) is stripped, so frame k decodes to the samples from
+    k x 1024 and the click lands at click_s, not 64 ms later; when `seconds` is a whole number of AAC frames (8 s: 125)
+    the tone keeps exactly that many, so the fake camera's audio loop is the clip's loop and every click lines up."""
     clip, tone = Path(tmp) / "clip.hevc", Path(tmp) / "tone.aac"
     s = f"{click_s:g}"
     subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
@@ -242,6 +245,13 @@ def make_av_click(ffmpeg: str, tmp, click_s: float, seconds: int = 4):
                     f"aevalsrc='if(between(t,{s},{click_s + 0.01:g}),0.9*sin(2*PI*1000*t),0)':s=16000:d={seconds}",
                     "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-f", "adts", str(tone)],
                    check=True, capture_output=True, timeout=120)
+    data, frames, o = tone.read_bytes(), [], 0
+    while o + 7 <= len(data):                                  # ADTS frames (7-byte header, no CRC from ffmpeg)
+        n = ((data[o + 3] & 0x03) << 11) | (data[o + 4] << 3) | (data[o + 5] >> 5)
+        frames.append(data[o:o + n])
+        o += n
+    whole = seconds * 16000 // 1024 if seconds * 16000 % 1024 == 0 else None
+    tone.write_bytes(b"".join(frames[1:1 + whole] if whole else frames[1:]))
     return clip, tone
 
 

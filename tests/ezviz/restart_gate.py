@@ -11,7 +11,8 @@ Sources (--source):
           the helper exists (plan Task 1); --sessions names each session's track set: av (HEVC + AAC tone),
           s (HEVC + AAC silence, spec `audio=silent`), v (HEVC only, today's switch-off shape);
   exec    --exec CMD is the exec line's command, with `{output}` where go2rtc puts its URL (appended when absent)
-          (plan Task 11: the built helper against the fake camera).
+          (plan Task 11: the built helper against the fake camera); --starts-ledger PATH is the helper's ledger, whose
+          `attempt` records are the source's (re)starts (a helper refused by its login budget writes none).
 
 Pass (spec S3(d)), over a run of --sessions sessions (plan fix log A3: I1, m12, m14):
   P0 at least MIN_RESTARTS (3) restarts of the source, and the sessions played include on -> silent -> on in that
@@ -29,6 +30,7 @@ Prints one `restart-gate:` line per check and a final `restart-gate: PASS|FAIL .
 when a tool is missing (SKIP).
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -169,6 +171,25 @@ def stalls(w: "Watch") -> list:
     return sorted(out, key=lambda x: -x[1])
 
 
+def ledger_starts(path: Path, epoch0: float) -> list:
+    """exec mode (--starts-ledger): the helper's (re)starts are its ledger's `attempt` records (epoch seconds), as
+    seconds since epoch0. Only newline-terminated lines are records (a torn last line is not); a line that is not
+    JSON is skipped; a missing or empty file gives [] (so the run is INVALID, never a pass)."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return []
+    out = []
+    for line in data.split(b"\n")[:-1]:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("ev") == "attempt" and isinstance(r.get("t"), (int, float)):
+            out.append(r["t"] - epoch0)
+    return out
+
+
 def published_states(go2rtc_log: str) -> list:
     """exec mode: the helper's `published audio=` states, in session order."""
     return PUBLISHED.findall(go2rtc_log)
@@ -234,6 +255,7 @@ def main(argv=None) -> int:
     ap.add_argument("--sessions", default="av,s,av,av", help="synth: one track-set kind per session (av, s, v)")
     ap.add_argument("--session-s", type=int, default=20)
     ap.add_argument("--exec", dest="exec_cmd", help="exec: the exec line's command, {output} included (else appended)")
+    ap.add_argument("--starts-ledger", help="exec: the helper's ledger; its attempt records are the (re)starts")
     ap.add_argument("--run-s", type=float, help="exec: how long to watch (default: sessions x session-s + 15)")
     ap.add_argument("--input", choices=sorted(INPUTS), default="restream")
     ap.add_argument("--record", choices=("full", "video"), default="full", help="video: the record input asks ?video")
@@ -241,6 +263,8 @@ def main(argv=None) -> int:
     ap.add_argument("--continuous", action="store_true", help="synth: PTS continue across sessions (D14 mitigation 1)")
     ap.add_argument("--keyint-s", type=float, default=KEYINT_S, help="the source's keyframe interval (P2's bound)")
     a = ap.parse_args(argv)
+    if a.source == "exec" and not (a.exec_cmd and a.starts_ledger):
+        ap.error("--source exec needs --exec and --starts-ledger")
     work = Path(tempfile.mkdtemp(prefix="w25-gate-"))
     procs = []
     try:
@@ -252,8 +276,12 @@ def main(argv=None) -> int:
         else:
             cmd, run_s = a.exec_cmd, a.run_s or 120
         api, rtsp = free_port(), free_port()
+        # exec mode: go2rtc's exec module at debug logs each stderr line of the source ("DBG [exec] ..."), so P0 can
+        # read the helper's `published audio=` lines from go2rtc.log (at info, go2rtc logs them only inside the error of
+        # an exec that never published)
         (work / "g.yaml").write_text(
-            'api: {listen: "127.0.0.1:%d"}\nrtsp: {listen: "127.0.0.1:%d"}\nwebrtc: {listen: ""}\n'
+            ('log: {exec: debug}\n' if a.source == "exec" else '')
+            + 'api: {listen: "127.0.0.1:%d"}\nrtsp: {listen: "127.0.0.1:%d"}\nwebrtc: {listen: ""}\n'
             'srtp: {listen: ""}\nstreams:\n  cam1: "exec:%s"\n' % (api, rtsp, cmd if "{output}" in cmd else cmd + " {output}"))
         g = subprocess.Popen([t["g"], "-config", str(work / "g.yaml")], stdout=open(work / "go2rtc.log", "w"),
                              stderr=subprocess.STDOUT, start_new_session=True)
@@ -270,7 +298,9 @@ def main(argv=None) -> int:
         end_t = time.monotonic() - w.t0
         w.stop()
         starts = []
-        if (work / "starts").exists():
+        if a.source == "exec":
+            starts = ledger_starts(Path(a.starts_ledger), time.time() - (time.monotonic() - w.t0))
+        elif (work / "starts").exists():
             starts = [float(ln.split()[0]) - (time.time() - time.monotonic()) - w.t0
                       for ln in (work / "starts").read_text().split("\n") if ln.strip()]
         done = sorted(segdir.glob("*.mp4"))[:-1]       # the newest one is still being written
