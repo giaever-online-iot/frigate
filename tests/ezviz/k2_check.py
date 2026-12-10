@@ -214,10 +214,13 @@ def main(argv=None) -> int:
         print("k2-check: wrong_checkout", flush=True)                # rev 6 (re-check N5): through test_checkout's guard
         return 2
     ok_pub = ("off",) if a.switch == "off" else (("on", "silent") if a.mode == "silent-ok" else ("on",))
-    work = Path(tempfile.mkdtemp(prefix="k2-"))
+    work = None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))          # finally: go2rtc's group, the work dir
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})        # a TERM during mkdtemp waits for the try below
     try:
-        t = restart_gate.tools(work)                                  # 77 without the snap file or unsquashfs
+        work = Path(tempfile.mkdtemp(prefix="k2-"))
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})  # a pending TERM raises here, inside the try
+        t = restart_gate.tools(work)                                # 77 without the snap file or unsquashfs
         snap = work / "snap"
         (snap / "bin").mkdir(parents=True)
         shutil.copy(HERE.parents[1] / "spike" / "bin" / "ezviz-source", snap / "bin")
@@ -259,7 +262,8 @@ def main(argv=None) -> int:
               a.sessions, oks, "" if len(fps) <= 1 else " fps differs between sessions"), flush=True)
         return 0 if ok else 1
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 """W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
 import _path  # noqa: F401
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import k2_check as k
 
@@ -70,3 +75,26 @@ class Frames(unittest.TestCase):
         fc = "#tb 0: 1/25\n" + "".join("0, %d, %d, 1, 3110400, 0x0\n" % (i, i) for i in range(30, 430))
         self.assertEqual(k.frames_in_10s(fc), 250)
         self.assertEqual(k.frames_in_10s(""), 0)
+
+
+CHILD = """
+import os, signal, sys
+import k2_check as k
+real = k.tempfile.mkdtemp
+def mkdtemp_then_term(*a, **kw):
+    d = real(*a, **kw)
+    os.kill(os.getpid(), signal.SIGTERM)       # the TERM arrives right after the work dir exists
+    return d
+k.tempfile.mkdtemp = mkdtemp_then_term
+k.probe.child_import_error = lambda *_: None
+sys.exit(k.main(["/nonexistent", "/nonexistent", "cam1", "off", "1", "strict"]))
+"""
+
+
+class EarlyTerm(unittest.TestCase):
+    def test_term_right_after_mkdtemp_leaves_no_work_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = subprocess.run([sys.executable, "-c", CHILD], cwd=Path(__file__).resolve().parent, timeout=60,
+                               env=_path.child_env(TMPDIR=tmp), stdin=subprocess.DEVNULL, capture_output=True)
+            self.assertEqual(p.returncode, 143, p.stderr[-300:])      # the handler ran: SystemExit(143), finally ran
+            self.assertEqual(os.listdir(tmp), [])
