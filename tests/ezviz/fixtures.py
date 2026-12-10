@@ -228,6 +228,23 @@ def make_es(ffmpeg: str, out: Path, seconds: int = 4) -> Path:
     return out
 
 
+def make_av_click(ffmpeg: str, tmp, click_s: float, seconds: int = 4):
+    """W-25 D12/S2: <tmp>/clip.hevc (testsrc2 with a white frame from click_s for 0.04 s) and <tmp>/tone.aac (16 kHz
+    mono ADTS AAC-LC: silence with a 1 kHz click from click_s for 0.01 s), both `seconds` long; returns (clip, tone)."""
+    clip, tone = Path(tmp) / "clip.hevc", Path(tmp) / "tone.aac"
+    s = f"{click_s:g}"
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"testsrc2=size=640x360:rate=25,drawbox=c=white:t=fill:enable='between(t,{s},{click_s + 0.04:g})'",
+                    "-t", str(seconds), "-c:v", "libx265",
+                    "-x265-params", "keyint=50:min-keyint=50:bframes=0:repeat-headers=1:log-level=error",
+                    "-f", "hevc", str(clip)], check=True, capture_output=True, timeout=300)
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"aevalsrc='if(between(t,{s},{click_s + 0.01:g}),0.9*sin(2*PI*1000*t),0)':s=16000:d={seconds}",
+                    "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-f", "adts", str(tone)],
+                   check=True, capture_output=True, timeout=120)
+    return clip, tone
+
+
 def fake_ffmpeg(tmpdir, **knobs) -> str:
     """Write an sh script that exports FAKEFF_<KNOB>=value and execs fakeffmpeg.py; returns its path (R1/C1)."""
     exports = "".join("FAKEFF_%s=%s; export FAKEFF_%s\n" % (k.upper(), v, k.upper()) for k, v in knobs.items())

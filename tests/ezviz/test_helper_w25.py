@@ -2,6 +2,7 @@
 import _path  # noqa: F401
 import json
 import re
+import subprocess
 import unittest
 
 import fixtures
@@ -40,6 +41,24 @@ class HelperW25(HelperCase):
         self.assertGreater(sum(1 for p in packets(ts) if p["pid"] == 0x0101 and p["pusi"]), 50)   # ~5 s of silence
         self.assertRegex(h.stderr, r"ezviz-source cam1: stop audio frames=0 silent=[1-9][0-9]* gaps=0 "
                                    r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+ late_meta=0 errors=0\n")
+
+    def test_audio_only_still_ends_no_video(self):                         # Review Focus 3; A3 I3
+        tone = self.tmp / "tone.aac"
+        subprocess.run([fixtures.real_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=10",
+                        "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-f", "adts", "-y", str(tone)], check=True, timeout=60)
+        h = Helper(self.tmp, "cam1", ["--real-shape", "--audio", str(tone), "--no-video-after-s", "8"],
+                   extra_args=["audio"])
+        h.wait_ev("published", 30)
+        end = h.wait_ev("session_end", 40)
+        h.wait_exit(10)
+        self.assertEqual((h.rc, end.get("why")), (75, "no_video"), h.new())
+        gap = end["t"] - h.stats()["no_video_at"]
+        self.assertGreaterEqual(gap, 19.0, f"gap {gap:.2f} s")
+        self.assertLessEqual(gap, 24.0, f"gap {gap:.2f} s")
+        self.assertIn("ezviz-source cam1: published audio=on aac/16000/1\n", h.stderr)
+        self.assertGreater(h.stats()["audio_after_no_video"], 200)          # the AAC kept coming for ~20 s
+        m = re.search(r"session_end no_video audio frames=([0-9]+) ", h.stderr)
+        self.assertGreater(int(m.group(1)), 200)                            # and the helper wrote it: write_audio ran
 
     def test_bad_third_argument_is_usage(self):
         for extra in (["audio=on"], ["AUDIO"], ["audio", "x"]):
