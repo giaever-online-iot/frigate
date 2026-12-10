@@ -9,7 +9,9 @@ import sys
 import time
 import unittest
 
-from ezviz_source import ledger as ledger_mod, limits, policy
+from unittest import mock
+
+from ezviz_source import gate, ledger as ledger_mod, limits, policy
 from fixtures import CANARIES, GOOD, Tree, gate_proc, run_gate
 
 NOW = time.time()
@@ -88,8 +90,35 @@ class TestGate(unittest.TestCase):
         rc, out, _, _ = run_gate(t)
         self.assertEqual((rc, out.strip(), self.evs(t)), (0, "ADMITTED", ["attempt"]))
 
+    def test_say_names_the_ceiling(self):
+        with mock.patch("sys.stderr.write") as w:
+            gate.say("cam1", "attempt", attempt=2, ceiling=60)
+        self.assertEqual(w.call_args_list[0].args[0], "ezviz-source cam1: attempt attempt 2/60 in window\n")
+
+    def limits_file(self, t, text):
+        (t.common / "ezviz").mkdir(parents=True, exist_ok=True, mode=0o700)
+        (t.common / "ezviz" / "limits.json").write_text(text)
+
+    def test_invalid_limits_file_prints_one_line_and_means_3(self):    # D8, S2
+        t = Tree()
+        t.seed([rec(dt, e) for d in (-1200, -800, -400) for dt, e in ((d, "attempt"), (d + 2, "login_ok"),
+                (d + 9, "published"), (d + 20, "stop"))])               # 3 attempts in the hour; spacing and ladder free
+        self.limits_file(t, "true")
+        rc, out, err, _ = run_gate(t)
+        self.assertEqual((rc, err.splitlines()[0]), (75, "ezviz-source cam1: limits_invalid"))
+        self.assertIn("ezviz-source cam1: budget_wait", err)            # the ceiling is 3
+        self.limits_file(t, '{"logins_per_hour": 60}\n')
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))            # control: a valid 60 admits the same ledger
+
+    def test_limits_dir_is_invalid_not_internal(self):                 # Review Focus 1
+        t = Tree()
+        (t.common / "ezviz" / "limits.json").mkdir(parents=True)
+        rc, out, err, _ = run_gate(t)
+        self.assertEqual((rc, out, err.strip()), (0, "ADMITTED\n", "ezviz-source cam1: limits_invalid"))
+
     def test_budget_wait_refusal_under_150_ms_and_no_pyezvizapi(self):     # N5
         t = Tree()
+        self.limits_file(t, '{"logins_per_hour": 60}\n')               # the measured path includes the limits read
         t.seed([rec(-300, "attempt"), rec(-299, "net_fail"), rec(-200, "attempt"), rec(-199, "net_fail"),
                 rec(-100, "attempt"), rec(-99, "net_fail")])
         secs = []

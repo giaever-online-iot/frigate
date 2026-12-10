@@ -22,6 +22,7 @@ class Admitted:
     session_fd: int
     attempt_t: float
     attempts_in_window: int
+    ceiling: int
 
 
 class Refused(Exception):
@@ -30,10 +31,10 @@ class Refused(Exception):
         self.cls, self.code, self.next_in = cls, code, next_in
 
 
-def say(name: str, cls: str, *, attempt=None, next_in=None) -> None:
+def say(name: str, cls: str, *, attempt=None, ceiling=None, next_in=None) -> None:
     line = f"ezviz-source {name}: {cls}"
     if attempt is not None:
-        line += f" attempt {attempt}/{C.DEFAULT_LOGINS_PER_HOUR} in window"
+        line += f" attempt {attempt}/{ceiling} in window"
     if next_in is not None:
         line += f" next allowed +{int(next_in)}s"
     sys.stderr.write(line + "\n")
@@ -70,6 +71,8 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
     except camfile.CameraFileError:
         raise Refused("config", C.EXIT_CONFIG) from None
     lim = limits.load()
+    if lim.source == "invalid":
+        say(name, "limits_invalid")
     signals.hook("pause_gate")
     lp = state / f"{name}.ledger"
     try:
@@ -103,4 +106,4 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
         raise Refused("ledger_damaged", C.EXIT_TEMP) from None
     except ledger.LedgerIOError:
         raise Refused("ledger_io", C.EXIT_TEMP) from None
-    return Admitted(cam, lp, sfd, t, d.attempts_in_window + 1)
+    return Admitted(cam, lp, sfd, t, d.attempts_in_window + 1, lim.logins_per_hour)
