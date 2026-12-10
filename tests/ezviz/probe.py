@@ -27,8 +27,8 @@ Ledger: the probe writes what the helper writes for a session it ends itself: `a
 (from the factory hook), `published` (D22: the first complete IDR access unit reached the framemd5 ffmpeg AND that
 ffmpeg is still alive C.PUBLISH_HOLD_S = 5 s later; output.Output's published_due() rule, mirrored here because
 Output owns an rtsp-publishing ffmpeg argv and a hevc framemd5 one does not fit it), then the end record. Without
-`published` every clean probe stop would be a P2 end (a rung and a latch-row entry) and the third would latch the
-camera. Ends follow the helper's SIG_EV: a clean end or SIGTERM/SIGINT in P3 is `stop`, in P2 `start_timeout`, in
+`published` every clean probe stop would be a P2 end, which is a rung (a wait before the next login); a P2 end never
+latches (W-33 D2). Ends follow the helper's SIG_EV: a clean end or SIGTERM/SIGINT in P3 is `stop`, in P2 `start_timeout`, in
 P1 `net_fail`; `auth_fail` adds its latch. `published=1` in the output line means the record was written;
 first_irap_s is the time from the start of the camera session to the first IDR AU written (0.000 when no IDR AU was written).
 

@@ -4,8 +4,8 @@
 # The hub only fetches the bytes (R2-N6): per camera `== <cam>`, the ledger, one `echo` (so a torn last line can
 # never run into the next header, C5), `== latchfile` when the latch file exists; `== end` last. The LAPTOP parses
 # each camera's bytes with the repo's own ezviz_source.ledger.parse (spike/ezviz; stdlib only) and decides
-# `latched` with policy.decide(records, now, latch_file=...), so the torn-line rule, auth_fail and the latch file (W-33 D2: no latch row) are the
-# helper's own code, never a second parser here.
+# `latched` with policy.decide(records, now, latch_file=...), so the torn-line rule, auth_fail and the latch file
+# (W-33 D2: no latch row) are the helper's own code, never a second parser here.
 # ends=<class>:<n>,...: an end record that carries a string `why` counts as <ev>+<why> (output_end+stall:1,
 # session_end+no_video:1) next to the plain classes (W-27 D8); a non-string why counts as the plain class.
 # open=<P1|P2|P3|-> is the phase of a session with no end record yet (policy.phase_of_open_session); `latched`

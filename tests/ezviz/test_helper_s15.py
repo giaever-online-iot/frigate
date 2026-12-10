@@ -1,4 +1,4 @@
-"""S15: the ledger and T-END against T-END, with real helper runs (W-23 T11).
+"""S15: the ledger against T-END, with real helper runs (W-23 T11).
 
 Spec §9.2 S15, T-END E6/E11/E17 (§4.3), J2, K1, K3, the torn-line rules of §4.3, D21. Between runs of one camera
 the harness moves every record 2 h into the past (fixtures.shift_ledger), so the budget allows the next run.

@@ -1,8 +1,8 @@
 """T-END (spec §4.3) and the D4 login budget as pure functions. Stdlib only.
 
 A session starts at an "attempt" record; its login_ok, published and first end record belong to it.
-Phase: P1 no login_ok, P2 login_ok but no published, P3 published. Only an auth_fail latches (W-33 D2: no latch row). The auth_fail check and the
-ladder count only what lies after the last "unlatch" record (plan P6); the cap and the spacing count every "attempt"
+Phase: P1 no login_ok, P2 login_ok but no published, P3 published. Only an auth_fail latches (W-33 D2: no
+latch row). The auth_fail check and the ladder count only what lies after the last "unlatch" record (plan P6); the cap and the spacing count every "attempt"
 record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 1).
 """
 from dataclasses import dataclass
