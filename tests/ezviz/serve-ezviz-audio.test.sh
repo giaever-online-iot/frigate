@@ -658,8 +658,8 @@ scen_S3d() {
       check "S3(d) GATE (D14): restart_gate --source exec on the real helper: PASS ... restarts=[3-9], P0 names on -> silent -> on, P4 ok (rev 5, m3), exit 0 [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
         "3 0" "$pred $rc" ;;
     noaudioarg)
-      check "S3dm5 (rev 5, review m3): the exec line without ' audio' -> restart_gate may PASS by D22, but S3(d)'s own check does not [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
-        0 "$([ "$pred" = 3 ] && echo 1 || echo 0)" ;;
+      check "S3dm5 (rev 5, review m3; controller): the exec line without ' audio' -> restart_gate passes by D22 and only that PASS line is present (pred=$pred, exactly 1), so S3(d)'s own check (pred 3) does not [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
+        1 "$pred" ;;
     nowallclock)
       check "S3dm1: without -use_wallclock_as_timestamps 1 in INPUTS[\"generic\"] -> restart-gate: FAIL, exit 1 [rc=$rc; $(printf '%s\n' "$out" | grep -E 'FAIL' | cut -c1-140 | tr '\n' '|')]" \
         "1 1" "$(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL source=exec') $rc" ;;
