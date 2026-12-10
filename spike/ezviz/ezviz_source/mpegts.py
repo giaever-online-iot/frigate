@@ -1,6 +1,6 @@
 """TIMESTAMP_MODE "rtp" (W-23 T21, spec §4.4 (a)): the access units go to ffmpeg as MPEG-TS whose PES PTS is the
-camera's RTP timestamp (90 kHz), so recordings carry the camera's own clock. Stdlib only. Video only (OD4): one HEVC
-stream.
+camera's RTP timestamp (90 kHz), so recordings carry the camera's own clock. Stdlib only. Video is one HEVC
+stream; with TsMuxer(audio=True) (W-25 §5.3) an ADTS audio stream on AUDIO_PID joins it via mux_audio.
 
 RtpClock turns the 32-bit RTP timestamps into one monotonic 90 kHz counter:
 - the first timestamp is the start, so a session's PTS equal its RTP timestamps until the first 32-bit wrap;
@@ -22,7 +22,9 @@ MAX_STEP = int(SOCKET_TIMEOUT_S * RTP_HZ)
 DEFAULT_STEP = RTP_HZ // 25                 # until the first good step: 25 fps
 PMT_PID = 0x1000
 VIDEO_PID = 0x0100
+AUDIO_PID = 0x0101
 STREAM_TYPE_HEVC = 0x24
+STREAM_TYPE_ADTS = 0x0F                     # AAC in ADTS
 AUD = b"\x00\x00\x00\x01\x46\x01\x50"      # HEVC access unit delimiter (type 35), pic_type 2
 _WRAP32 = 1 << 32
 _MASK33 = (1 << 33) - 1
@@ -81,6 +83,10 @@ def _section(table_id: int, ext_id: int, body: bytes) -> bytes:
 PAT = _section(0x00, 1, bytes([0x00, 0x01, 0xE0 | (PMT_PID >> 8), PMT_PID & 0xFF]))
 PMT = _section(0x02, 1, bytes([0xE0 | (VIDEO_PID >> 8), VIDEO_PID & 0xFF, 0xF0, 0x00,
                                STREAM_TYPE_HEVC, 0xE0 | (VIDEO_PID >> 8), VIDEO_PID & 0xFF, 0xF0, 0x00]))
+# W-25 §5.3: with audio, HEVC on 0x0100 then ADTS on 0x0101, PCR still on the video PID
+PMT_AV = _section(0x02, 1, bytes([0xE0 | (VIDEO_PID >> 8), VIDEO_PID & 0xFF, 0xF0, 0x00,
+                                  STREAM_TYPE_HEVC, 0xE0 | (VIDEO_PID >> 8), VIDEO_PID & 0xFF, 0xF0, 0x00,
+                                  STREAM_TYPE_ADTS, 0xE0 | (AUDIO_PID >> 8), AUDIO_PID & 0xFF, 0xF0, 0x00]))
 
 
 def _pts_bytes(pts: int) -> bytes:
@@ -100,8 +106,9 @@ def _starts_with_aud(au: bytes) -> bool:
 
 
 class TsMuxer:
-    def __init__(self):
+    def __init__(self, audio: bool = False):
         self._cc = {}
+        self._pmt = PMT_AV if audio else PMT
 
     def _head(self, pid: int, pusi: bool, afc: int) -> bytes:
         cc = self._cc.get(pid, 0)
@@ -115,7 +122,7 @@ class TsMuxer:
     def mux(self, au: bytes, pts: int, is_idr: bool) -> bytes:
         out = bytearray()
         if is_idr:
-            out += self._psi(0, PAT) + self._psi(PMT_PID, PMT)
+            out += self._psi(0, PAT) + self._psi(PMT_PID, self._pmt)
         es = au if _starts_with_aud(au) else AUD + au
         pes = b"\x00\x00\x01\xE0\x00\x00\x84\x80\x05" + _pts_bytes(pts) + es
         pos, first = 0, True
@@ -140,4 +147,22 @@ class TsMuxer:
             out += self._head(VIDEO_PID, first, 3 if af else 1) + af + pes[pos:pos + take]
             pos += take
             first = False
+        return bytes(out)
+
+    def mux_audio(self, adts: bytes, pts: int) -> bytes:
+        """One PES (stream id 0xC0, PTS only) on AUDIO_PID. PES_packet_length is set when it fits 16 bits, else 0.
+        The last packet's adaptation field carries the stuffing; no PCR (the video PID owns it)."""
+        n = 3 + 5 + len(adts)
+        pes = b"\x00\x00\x01\xC0" + (n if n <= 0xFFFF else 0).to_bytes(2, "big") + b"\x84\x80\x05" + _pts_bytes(pts) + adts
+        out, pos = bytearray(), 0
+        while pos < len(pes):
+            rest = len(pes) - pos
+            if rest >= 184:
+                take, af = 184, b""
+            else:
+                take = rest
+                af_len = 183 - take                           # 1 length byte + af_len bytes + payload = 184
+                af = b"\x00" if af_len == 0 else bytes([af_len, 0x00]) + b"\xFF" * (af_len - 1)
+            out += self._head(AUDIO_PID, pos == 0, 3 if af else 1) + af + pes[pos:pos + take]
+            pos += take
         return bytes(out)

@@ -49,6 +49,30 @@ def real_ffmpeg() -> str:
     return _TOOLS["ff"]
 
 
+def real_ffprobe() -> str:
+    """$W23_REAL_FFPROBE, else the snap's ffprobe (n8.1.1) unsquashed from the local amd64 snap file, else PATH, else
+    skip (W-25 A3 I5: the laptop has no ffprobe on PATH; CI has apt's /usr/bin/ffprobe)."""
+    if "fp" in _TOOLS and not os.access(_TOOLS["fp"], os.X_OK): del _TOOLS["fp"]
+    if "fp" in _TOOLS:
+        return _TOOLS["fp"]
+    env = os.environ.get("W23_REAL_FFPROBE")
+    if env and os.access(env, os.X_OK):
+        _TOOLS["fp"] = env
+    elif SNAP_FILE.is_file() and shutil.which("unsquashfs"):
+        d = tempfile.mkdtemp(prefix="w25-ffprobe-")
+        atexit.register(shutil.rmtree, d, True)
+        subprocess.run(["unsquashfs", "-q", "-n", "-d", d + "/r", str(SNAP_FILE), "usr/lib/ffmpeg/8.0/bin/ffprobe"],
+                       capture_output=True, timeout=600)
+        fp = d + "/r/usr/lib/ffmpeg/8.0/bin/ffprobe"
+        if os.access(fp, os.X_OK):
+            _TOOLS["fp"] = fp
+    if "fp" not in _TOOLS and shutil.which("ffprobe"):
+        _TOOLS["fp"] = shutil.which("ffprobe")
+    if "fp" not in _TOOLS:
+        raise unittest.SkipTest("no real ffprobe: set W23_REAL_FFPROBE, provide the amd64 snap file, or install ffmpeg")
+    return _TOOLS["fp"]
+
+
 def tmpdir(case=None, **kw) -> Path:
     """A fresh temp dir that is removed afterwards: by case.addCleanup, or at the end of the test module (W-23 final wave:
     the suite left fixture camera files, ledgers and trees in /tmp)."""
