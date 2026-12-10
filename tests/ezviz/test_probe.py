@@ -595,7 +595,7 @@ class AudioDiagTest(unittest.TestCase):
         d.video(0.0, rtp_ts=0, idr=True)
         self.assertEqual(d.result()["desc43_before_idr"], 0)
 
-    def test_close_ends_the_decoder_on_an_exception_path(self):      # Task 3b M8
+    def test_close_is_idempotent_and_ends_the_decoder(self):         # Task 3b M8: AudioDiag.close() itself
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "ffmpeg"
             fake.write_text("#!/bin/sh\ncat > /dev/null\n")
@@ -609,6 +609,56 @@ class AudioDiagTest(unittest.TestCase):
             self.assertIsNotNone(proc.poll())
             d.close()                                                # idempotent
             self.assertEqual(d.result()["pkts"], 1)                  # result() after close() still works
+
+
+DRIVER = r"""
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("w25_probe_drv", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+made = []
+class Faulty(mod.AudioDiag):                         # a real AudioDiag whose decoder is the fake, failing mid-session
+    def __init__(self, ffmpeg):
+        super().__init__(sys.argv[2])
+        made.append(self)
+    def packet(self, t, body, reasm_desc):
+        if self.proc is None:
+            self._start_decoder()                    # the decoder is up ...
+            made.append(self.proc)
+            return
+        raise RuntimeError("mid-session")           # ... then the session raises
+def boom(_):
+    raise RuntimeError("after the session")         # ... and the code after the session raises too, before result()
+mod.AudioDiag, mod.ts_stats = Faulty, boom
+try:
+    mod.main(sys.argv[3:])
+except RuntimeError:
+    pass
+p = made[1]
+print("started=%d exited=%d" % (bool(p), bool(p) and p.poll() is not None), flush=True)
+if p and p.poll() is None:
+    p.kill()
+os._exit(0)
+"""
+
+
+class ProbeRunClosesDecoder(ProbeCase):
+    def test_run_closes_the_decoder_when_the_session_raises(self):   # Task 3b I1: the `finally: ad.close()` in _run
+        ff = real_ffmpeg()
+        self.start_fake(ff, "--real-shape")
+        fake = self.tmp / "fake-ffmpeg"
+        fake.write_text("#!/bin/sh\ncat > /dev/null\n")
+        fake.chmod(0o755)
+        drv = self.tmp / "driver.py"
+        drv.write_text(DRIVER)
+        argv = self.probe_cmd(ff, minutes="0.5")
+        i = argv.index(str(PROBE))
+        env = _path.child_env()
+        for k in ("SNAP", "SNAP_DATA", "SNAP_COMMON"):
+            env.pop(k, None)
+        p = subprocess.run([*argv[:i], str(drv), str(PROBE), str(fake), "--audio", *argv[i + 1:]], env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.stdout.strip().splitlines()[-1:], ["started=1 exited=1"], p.stdout + p.stderr)
 
 
 class ProbeCheckout(ProbeCase):
