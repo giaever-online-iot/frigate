@@ -4,7 +4,7 @@
 (the hourly ceiling) becomes a snap setting. There is one new small module, a few lines in the configure hook, test
 updates and one tool fix. No new daemon, and no change to go2rtc, Frigate, the T-END end classes or the ledger format.
 
-**Status:** draft for spec review, 2026-12-10. Revision 5.
+**Status:** draft for spec review, 2026-12-10. Revision 6.
 **Fix log:**
 - Revision 1 (`f37b2a4`): 10 logins an hour and 10 in a row, as two snap settings.
 - Revision 2 (`46ef6fb`): D3 (the 15-minute rung repeats) decided by his answer to Q2.
@@ -35,6 +35,14 @@ updates and one tool fix. No new daemon, and no change to go2rtc, Frigate, the T
   - R3: D15's cut is written plainly: the last 7 days. The `max(…, min(…))` clamp is gone, because it always reduced
     to the 7-day cut.
   - D4's W-23 S2 citation is unchanged from revision 4 (A8 withdrew A5's N4).
+- **Revision 6:** the re-check of revision 5 (`review/w33-spec` `35554c0`, approve_with_changes, F1-F2), with the
+  controller's rulings. Each change is marked *(rev 6, Fn)*.
+  - F1: D15 keeps the last `unlatch` and drops nothing else by position. Revision 5's second exception (drop every
+    `auth_fail` / `talk_auth_fail` before the last unlatch) is removed, with its D11 mutation and its record assertion.
+    It did not change any decision, and it hid a cleared `auth_fail` from `ezviz-ledger.sh`'s `ends=` count, which §7
+    and S6 read. D15 now says what the tool prints (it has no latch or unlatch counts), and §7 and S6 name its fields.
+    The clock-behind test stays.
+  - F2: §3 and D11 list the two `test_ledger.py` tests that call `Ledger.trim` with `keep_from`, and how each changes.
 **Builds on:** the W-23 design (`docs/superpowers/specs/2026-11-16-hub-real-cameras-design.md`, "W-23 spec"): D4 (the
 login budget), T-END (§4.3) and D7 (state in `$SNAP_COMMON`). Also the W-27 design
 (`docs/superpowers/specs/2026-12-06-hub-helper-stall-design.md`). Everything in them stays as it is, except where a
@@ -97,6 +105,7 @@ in its spellings. The A2 review's additions are marked.
 | `tests/ezviz/test_helper_s1.py` | the auth latch and the cap of 3 | the auth tests unchanged; cap cases at an explicit ceiling of 3 (D11) |
 | `tests/ezviz/test_unlatch.py` `setUp` (`row_full()`), `:65` (N3, a ledger-only latch), `:81` *(A2 F3)* | a row-full ledger is latched by the ledger alone | seeded with an `auth_fail` instead, the only ledger-only latch left (D11) |
 | `tests/ezviz/test_gate.py:219`, `tests/ezviz/test_probe.py:175` *(A2 F3)* | `budget_wait` with 1 attempt; "three P2 ends would latch" | pass the limits; `test_probe`'s comment and assertion follow D2 (D11) |
+| `tests/ezviz/test_ledger.py:82-90` (`test_trim_keeps_last_7_days_and_keep_from`), `:115` (`L.trim(now, keep_from=now)` in the SF12 waiter test) *(rev 6, F2)* | `Ledger.trim` takes a `keep_from` argument; the first asserts that `keep_from` keeps an 8-day-old record | the first is **rewritten** for D15's rule; the second only drops the argument (D11, D15) |
 | `tests/ezviz/probe-run.sh:44` and the laptop probe's helper mode (`probe.py --helper`) *(A2 F3)* | `--status` decides `latched` with `policy.decide`; `--helper` runs the real gate against a **real camera** from the laptop, in a probe state dir with no `limits.json` | the probe writes a limits file with a ceiling of 3 into its state dir (D12) |
 | `tests/ezviz/serve-ezviz.test.sh:400`, `:455`, `:474`, and the header at `:21-22` *(A2 F3: `:455`, `:474` and the header added)* | scenarios 6, 8b and 9 seed 3 attempts to get `budget_wait` | each scenario writes a limits file with a ceiling of 3 (D11) |
 | `tests/hub/ezviz-ledger.test.sh:21-22` (case b), `:50-53` (n6), `:58-59` (op) *(A2 F3: n6 and op added)* | case b: 4 attempts in an hour exit 1; n6: three P2 ends give `latched=1`; op: two P2 ends and an open P2 give `latched=1` | case b at the fixture's ceiling; n6 and op now give `latched=0`, with the exit codes to match (D10, D11) |
@@ -287,6 +296,13 @@ only when talk logins add to video's (D6).
     removes. Kept, they would test a rule that no longer exists.
   - `test_ladder_climbs_60_300_900_then_window` is rewritten and renamed for the repeated rung *(A2 F1)*.
   - `test_unlatch.py` seeds an `auth_fail` where it seeded a full row (`setUp`, N3 at `:65`) *(A2 F3)*.
+  - *(rev 6, F2)* `test_ledger.py`'s two trim tests lose the `keep_from` argument, which D15 removes:
+    - `test_trim_keeps_last_7_days_and_keep_from` (`:82-90`) is **rewritten** and renamed for D15's rule: of `stop`
+      records 9, 8 and 6 days old, `trim(now)` keeps only the 6-day one; and with an `unlatch` 8 days old that is the
+      last `unlatch`, `trim(now)` keeps that `unlatch` and the 6-day record, while an older `unlatch` before it is
+      trimmed by `t`;
+    - the SF12 waiter test (`:115`) calls `L.trim(now)`. Its 9-day-old record is still trimmed, so the test means what
+      it meant.
   - New tests:
     - a ledger of 30 P2 ends is not latched, and the next allowed time is 900 s after the last end (mutation: put the
       row back → latched);
@@ -296,16 +312,14 @@ only when talk logins add to video's (D6).
     - E2 at the default ceiling (D1);
     - *(rev 4, N1)* D3b: a 10-s published session after three rung ends gives 60 s, not 900 s (mutation: the 3600 s
       reset condition back → 900 s);
-    - *(rev 4, N2; rev 5, R1 and R3)* D15, through the real `Ledger.trim` on a ledger file: a 30-day P2 ledger at
-      D3's pace is trimmed to the last `TRIM_KEEP_S`, and the next decision is the same as on the untrimmed ledger.
-      Four ledgers: no unlatch; an old `auth_fail` + `unlatch` on day 1; an `auth_fail` on day 20 and its `unlatch` on
-      day 26 (the cut falls between them); and **the clock-behind ledger**: an `auth_fail` at day 20, then its
-      `unlatch` written after it but stamped day 11, then P2 sessions to day 27. After the trim, the last `unlatch` is
-      still there and no `auth_fail` / `talk_auth_fail` sits before it. Mutations, each red: the last `unlatch`
-      trimmed by `t` like any record (the clock-behind ledger: `decide` raises, because the `auth_fail`'s attempt is
-      left with no end and is no longer behind an unlatch); the plain 7-day cut with no positional rule (rev 4's rule:
-      the clock-behind ledger reads `latched`); the `auth_fail`s before the unlatch kept (the record assertion; the
-      decision does not change);
+    - *(rev 4, N2; rev 5, R1 and R3; rev 6, F1)* D15, through the real `Ledger.trim` on a ledger file: a 30-day P2
+      ledger at D3's pace is trimmed to the last `TRIM_KEEP_S`, and the next decision is the same as on the untrimmed
+      ledger. Four ledgers: no unlatch; an old `auth_fail` + `unlatch` on day 1; an `auth_fail` on day 20 and its
+      `unlatch` on day 26 (the cut falls between them); and **the clock-behind ledger**: an `auth_fail` at day 20,
+      then its `unlatch` written after it but stamped day 11, then P2 sessions to day 27. After the trim, the last
+      `unlatch` is still there, and `decide` gives the same answer as before the trim. Mutation, red: the last
+      `unlatch` trimmed by `t` like any record, which is the plain 7-day cut, revision 4's rule (the clock-behind
+      ledger reads `latched`);
     - *(rev 5, R1)* the trim trigger: a ledger whose first record is an `unlatch` 30 days old, and whose oldest other
       record is between 7 days and 7 days and an hour old, is not rewritten by the next admitted attempt (mutation:
       the trigger reads `recs[0]` again → the trim runs and drops that record);
@@ -346,10 +360,9 @@ only when talk logins add to video's (D6).
   and nothing it writes moves `_row_start`, so today's rule would never trim its ledger. A5 measured `parse` +
   `decide` on such a ledger: 7 days 10 ms, 30 days 39 ms, a year 416 ms on the laptop. At W-23's estimate of a Pi 4 times
   slower, a month passes N5's 150 ms `budget_wait` bound.
-  - *The rule* *(rev 5, R1 and R3)*. `ledger.trim` keeps a record when its `t` is within the last 7 days
-    (`t >= now - TRIM_KEEP_S`), with two positional exceptions, by its place in the file and not by its `t`:
-    - the **last `unlatch` record is always kept**, whatever its `t`;
-    - every `auth_fail` and `talk_auth_fail` that sits **before** the last `unlatch` is dropped, whatever its `t`.
+  - *The rule* *(rev 5, R1 and R3; rev 6, F1)*. `ledger.trim` keeps a record when its `t` is within the last 7 days
+    (`t >= now - TRIM_KEEP_S`), with one positional exception, by its place in the file and not by its `t`: the
+    **last `unlatch` record is always kept**, whatever its `t`. Nothing else is kept or dropped by position.
     The `keep_from` argument and `_row_start` go (`gate.py:97`, `ledger.py:160`). *(R3)* Revision 4 wrote this cut as
     `max(now - TRIM_KEEP_S, min(now - WINDOW_S, last unlatch))`. Since `ledger.trim` keeps a record when
     `t >= now - TRIM_KEEP_S` **or** `t >= keep_from`, and that `keep_from` is never earlier than `now - TRIM_KEEP_S`,
@@ -365,14 +378,17 @@ only when talk logins add to video's (D6).
     `policy.decide` with rev 4's rules patched in): the plain cut gives `budget_wait` before the trim and `latched`
     after; the rule above gives `budget_wait` both times. The W-23 rule did not have this hole, because its
     `keep_from` was the back-dated unlatch itself. D15 is what makes it reachable.
-  - *Why drop the `auth_fail`s before the last unlatch.* That unlatch has cleared them: `decide` reads only what lies
-    after it. Dropping them means no cleared `auth_fail` is left in the file to be read as a live one. It is the
-    reviewer's rule as tested in A7, and the controller's brief. Two facts the plan must keep in view:
-    - the `auth_fail`'s `attempt` record stays (the window and the spacing count it) and is left with no end. `decide`
-      never reads that session's end, because it lies before the kept unlatch, and `_split` starts a new session at
-      the next `attempt`. Only `decide` splits sessions (checked: no other module in `ezviz_source` reads `end`);
-    - the `latch` and `unlatch` records stay, so `ezviz-ledger.sh` and S6 still show that the camera latched and was
-      unlatched. Its `ends=` count no longer shows the dropped `auth_fail`s once a trim has run.
+  - *Why no `auth_fail` is dropped by position* *(rev 6, F1)*. Revision 5 also dropped every `auth_fail` /
+    `talk_auth_fail` before the last unlatch. That changed no decision: `decide` reads only what lies after the last
+    `unlatch`, which is always kept, so a cleared `auth_fail` before it is never read as a live one, kept or not. It
+    did cost the record. `ezviz-ledger.sh` (`:82-84`) prints `attempts`, `login_ok`, `published`, `ends=` (a count of
+    each end class in the ledger as kept), `open`, `latched`, `max_attempts_any_60min`, `attempts_since`,
+    `login_ok_since` and `last=`. It has **no `latch` or `unlatch` count**, and D10 adds only the `limits` line. A
+    cleared `auth_fail` therefore shows only in `ends=`, and revision 5's drop removed it at the first trim after the
+    unlatch. Checked (scratchpad, the tool's own `ends=` count over `05323ac`'s `END_EVENTS`; 10 days of P2 history,
+    then an `auth_fail` an hour ago, its latch, his unlatch and one login): untrimmed `ends=auth_fail:1,start_timeout:917`;
+    after revision 5's trim `ends=-`; after this rule `ends=auth_fail:1`. Under this rule an `auth_fail` stays in
+    `ends=` for 7 days, cleared or not, and §7 and S6 read it there.
   - *The trigger* *(rev 5, R1)*. The gate trims only when the oldest record is older than 7 days and an hour
     (`gate.py:96`, `recs[0]`), so a trim drops about an hour of records at a time. A kept old unlatch is often the
     first record, and with `recs[0]` the trigger would then fire at every admitted attempt and rewrite the file each
@@ -381,7 +397,8 @@ only when talk logins add to video's (D6).
   - *Size:* the trim keeps the last 7 days (1,941 records at D3's pace, 1,942 with the unlatch), and the ledger peaks
     at about 7 days plus an hour of records.
   - *Why the next decision does not change* (A5's reasons and A8's, checked on all four D11 ledgers through the real
-    `Ledger.trim`: the same `Decision` before and after the trim, `budget_wait`, next allowed in 899 s):
+    `Ledger.trim`: the same `Decision` before and after the trim, `budget_wait`, next allowed in 899 s; *rev 6, F1:*
+    re-run with this rule, and the clock-behind ledger keeps 1,936 records, its `auth_fail` among them):
     - the ladder still gives 900 s: at D3's pace the last hour always holds at least 3 failed sessions;
     - the idle reset reads `attempts[-1]`, which is kept;
     - the last `unlatch` is kept, so `decide`'s cut falls at the same place in the records it reads, and every
@@ -444,9 +461,12 @@ only when talk logins add to video's (D6).
   end. A helper that dies after publishing makes 1080 a day. Today the same loop makes 73 a day; at rev 2's 10/10 it
   was 241. With talk added, the ceiling holds the total to 60 an hour. This is the price of his Q4 answer. Its guard
   is that it is visible in the ledger at once.
-- **What to watch** after the deploy, from `ezviz-ledger.sh`: per camera, `max_attempts_any_60min`, `login_ok`
-  against `attempts`, the `ends=` mix, `latched` and any `auth_fail`. Warning signs:
-  - an `auth_fail` on a camera whose password has not changed;
+- **What to watch** after the deploy, from `ezviz-ledger.sh`'s line per camera *(rev 6, F1: its real fields)*:
+  `max_attempts_any_60min`, `login_ok` against `attempts`, the `ends=` mix, `latched`, and `attempts_since` and
+  `login_ok_since`. Only the two `_since` fields are bounded by `--since`; the others count the ledger as kept (the
+  last 7 days, D15). The tool has no latch or unlatch count: an `auth_fail` shows as `auth_fail:n` in `ends=`, and a
+  latch as `latched=1`. Warning signs:
+  - an `auth_fail` in `ends=` on a camera whose password has not changed;
   - a run of `net_fail` straight after a run of successful logins;
   - *(A2 F4)* `max_attempts_any_60min` above 6 together with `published` > 0. A failing camera never makes more than 6
     logins in an hour (D3), so this means churn outside the ladder: the loop above;
@@ -475,7 +495,7 @@ only when talk logins add to video's (D6).
 | S3 | Agent: the helper-level suites (`tests/ezviz`, `serve-ezviz.test.sh`, `tests/hub/ezviz-ledger.test.sh`, `tests/configure-ezviz.test.sh`) pass on the laptop and in CI on the PR's head. One helper test shows three P2 sessions in a row followed by an admitted fourth (no latch), and one shows a ceiling-3 limits file honoured. The probe writes its ceiling-3 file (D12). The `budget_wait` refusal still meets W-23 N5's bound. `frozen_d495a0c` is unchanged | agent |
 | S4 | Agent: `ezviz-ledger.sh`, against a fixture answer, prints the `limits` line for each of file, default and invalid; exits 1 only above the ceiling in effect; and prints `latched=0` for the n6 and op ledgers and `latched=1` for an `auth_fail` | agent |
 | S5 | Agent: the hub deploy, on his go after 10 Dec 03:37 CET, with the AM-821 post first. Afterwards: `snap get frigate ezviz` shows the key unset; `ezviz-ledger.sh` shows `limits logins_per_hour=60 source=file`; `frigate.ezviz-check` is `ok` for cam1, and for cam2 after the unlatch he decides on; each ledger shows at most 1 new `login_ok` from the restart | agent (on his go) |
-| S6 | Agent: 24 h after S5, `ezviz-ledger.sh --since <S5 time>` per camera, with the numbers: `max_attempts_any_60min`; the `login_ok`, `published`, `start_timeout` and `net_fail` counts; any `auth_fail` or latch. *(A2 F4)* A `max_attempts_any_60min` above 6 with `published` > 0 is reported as churn outside the ladder. Any warning sign from §7 is reported to him with rollback 1 as the proposal | agent |
+| S6 | Agent: 24 h after S5, `ezviz-ledger.sh --since <S5 time>` per camera, with the numbers from its line *(rev 6, F1)*: `max_attempts_any_60min`; `attempts_since` and `login_ok_since`; `published`; the `ends=` counts of `start_timeout`, `net_fail` and `auth_fail`; and `latched`. Any `auth_fail` in `ends=` that was not there at S5, or `latched=1`, is reported. *(A2 F4)* A `max_attempts_any_60min` above 6 with `published` > 0 is reported as churn outside the ladder. Any warning sign from §7 is reported to him with rollback 1 as the proposal | agent |
 | S7 | Him: the day after the deploy, open Frigate's live view of the porch camera. It shows live video, and you have not had to unlatch it since the unlatch that followed the deploy *(A2 F9)* | his eyes |
 
 No agent opens a camera frame (W-23 §9.2), so S7 needs his eyes. Talk is W-26's to accept; W-33 has no talk step.
@@ -497,8 +517,9 @@ No agent opens a camera frame (W-23 §9.2), so S7 needs his eyes. Talk is W-26's
 - The gate's 150 ms bound with the extra file read is to be measured (S3), not assumed.
 - D4's reading of the brief ("60 s after any session end" read as today's 60 s from the earlier login, with the
   failure path already waiting from the end) was confirmed by the reviewer (A5); the controller has not ruled on it.
-- D15's checks ran through the real `Ledger.trim` on a ledger file, with its keep line replaced by revision 5's rule,
-  and through `policy.decide` with rev 4's rules patched in, not through `gate.admit` *(rev 5, R1)*. The trigger count
+- D15's checks ran through the real `Ledger.trim` on a ledger file, with its keep line replaced by revision 6's rule
+  *(rev 6, F1: re-run; revision 5's rule before it)*, and through `policy.decide` with rev 4's rules patched in, not
+  through `gate.admit` *(rev 5, R1)*. The trigger count
   (2,122 against 425 rewrites) is from a loop that applies the rule as a filter, not from the gate. The plan's tests
   run the real gate.
 - That the hub's clock can be stamped back by days, as the clock-behind ledger assumes. W-23 N9 records a clock
