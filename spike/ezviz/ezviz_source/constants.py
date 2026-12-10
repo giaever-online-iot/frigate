@@ -11,7 +11,6 @@ LADDER_S = (60, 300, 900)
 LADDER_RESET_PUBLISHED_S = 3600
 LADDER_RESET_IDLE_S = 3600
 FIXED_WAIT_S = 60
-LATCH_ROW = 3
 DEFAULT_LOGINS_PER_HOUR = 60   # W-33 D6: the hourly login ceiling when limits.json is absent
 MAX_LOGINS_PER_HOUR = 60       # W-33 D7: the top of the settable range 1-60
 W23_LOGINS_PER_HOUR = 3        # W-33 D8: the ceiling for an invalid limits.json (W-23's old cap)

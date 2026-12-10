@@ -185,7 +185,7 @@ class Probe(ProbeCase):
         recs = self.ledger()
         self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"] * 3)
         d = policy.decide(recs, time.time(), latch_file=False, limits=limits.DEFAULT)
-        self.assertNotEqual(d.cls, "latched")                              # three P2 ends would latch (row 3)
+        self.assertNotEqual(d.cls, "latched")                              # published makes a clean stop a P3 end (no rung); P2 ends no longer latch either (W-33 D2)
         self.assertFalse(d.latch_now)
 
     def test_pre_admit_checks_cost_no_attempt(self):                     # M1

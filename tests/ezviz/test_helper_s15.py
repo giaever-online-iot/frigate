@@ -1,4 +1,4 @@
-"""S15: the ledger and the latch row against T-END, with real helper runs (W-23 T11).
+"""S15: the ledger and T-END against T-END, with real helper runs (W-23 T11).
 
 Spec §9.2 S15, T-END E6/E11/E17 (§4.3), J2, K1, K3, the torn-line rules of §4.3, D21. Between runs of one camera
 the harness moves every record 2 h into the past (fixtures.shift_ledger), so the budget allows the next run.
@@ -28,19 +28,19 @@ def next_in(stderr: str) -> int:
 
 
 class HelperS15(HelperCase):
-    def latched_next(self, prev: Helper) -> Helper:
-        """Run the next helper against a live fake: it must refuse `latched` without a connect."""
+    def admitted_next(self, prev: Helper) -> Helper:
+        """Run the next helper against a live fake: three P2 ends do not latch (W-33 D2), so it is admitted."""
         fixtures.shift_ledger(self.tmp, 2 * H)
         nxt = Helper(self.tmp, "cam1", [])
+        nxt.wait_ev("login_ok", 30)
+        self.assertGreaterEqual(nxt.stats()["connects"], 1)
+        self.assertNotIn("latch", evs(nxt.ledger()))
+        self.assertFalse((nxt.state / "cam1.latch").exists())
+        nxt.term()
         nxt.wait_exit(10)
-        self.assertEqual(nxt.rc, 75, nxt.stderr)
-        self.assertIn("ezviz-source cam1: latched", nxt.stderr)
-        self.assertEqual(nxt.stats()["connects"], 0)
-        self.assertEqual(evs(nxt.ledger())[-1], "latch")
-        self.assertTrue((nxt.state / "cam1.latch").exists())
         return nxt
 
-    def test_published_written_at_publish_point_and_resets_row(self):  # E6
+    def test_published_written_at_publish_point(self):  # E6
         now = time.time()
         fixtures.seed_ledger(self.tmp, p2_end(now - 5 * H) + p2_end(now - 4 * H))
         h = Helper(self.tmp, "cam1", [])
@@ -53,9 +53,7 @@ class HelperS15(HelperCase):
         later = time.time() + 2 * H
         self.assertEqual(policy.decide(h.ledger(), later, latch_file=False, limits=limits.DEFAULT).cls, "ok")
         one_more = p2_end(later - 60)
-        self.assertNotEqual(policy.decide(h.ledger() + one_more, later, latch_file=False, limits=limits.DEFAULT).cls, "latched")   # row 1
-        seeded = h.ledger()[:h.base]
-        self.assertEqual(policy.decide(seeded + one_more, later, latch_file=False, limits=limits.DEFAULT).cls, "latched")  # control: row 3
+        self.assertNotEqual(policy.decide(h.ledger() + one_more, later, latch_file=False, limits=limits.DEFAULT).cls, "latched")
 
     def test_rtp_mode_feeds_ffmpeg_mpegts_stamped_with_the_camera_ts(self):  # W-23 T21, TIMESTAMP_MODE "rtp"
         from test_mpegts import pes_list
@@ -81,7 +79,7 @@ class HelperS15(HelperCase):
         self.assertEqual(idr, [(p // 3600) % 2 == 0 for p in pts])
         self.assertTrue(idr[0])                                       # the helper starts at the first IDR
 
-    def test_J2_start_timeout_net_fail_start_timeout_start_timeout_latches(self):  # J2
+    def test_J2_start_timeout_net_fail_start_timeout_start_timeout_then_admitted(self):  # J2
         ends = []
         for kind in ("start_timeout", "net_fail", "start_timeout", "start_timeout"):
             if ends:
@@ -97,9 +95,9 @@ class HelperS15(HelperCase):
             ends.append(evs(h.new())[-1])
             self.assertNotIn("latch", evs(h.ledger()))
         self.assertEqual(ends, ["start_timeout", "net_fail", "start_timeout", "start_timeout"])
-        self.latched_next(h)
+        self.admitted_next(h)
 
-    def test_K3_three_session_end_before_publish_latch(self):          # K3
+    def test_K3_three_session_end_before_publish_then_a_fourth_is_admitted(self):  # K3
         for i in range(3):
             if i:
                 fixtures.shift_ledger(self.tmp, 2 * H)
@@ -107,7 +105,7 @@ class HelperS15(HelperCase):
             h.wait_exit(30)
             self.assertEqual(h.rc, 75)
             self.assertEqual(evs(h.new()), ["attempt", "login_ok", "session_end"])
-        self.latched_next(h)
+        self.admitted_next(h)
 
     def test_unknown_end_P2_rung_P3_fixed(self):                        # E11, E17
         # A rung end 30 min ago puts the ladder at k=1, so the next rung waits 300 s, while E17 waits a fixed 60 s.

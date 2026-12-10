@@ -1,8 +1,8 @@
 """T-END (spec §4.3) and the D4 login budget as pure functions. Stdlib only.
 
 A session starts at an "attempt" record; its login_ok, published and first end record belong to it.
-Phase: P1 no login_ok, P2 login_ok but no published, P3 published. The latch row and the ladder count
-only what lies after the last "unlatch" record (plan P6); the cap and the spacing count every "attempt"
+Phase: P1 no login_ok, P2 login_ok but no published, P3 published. Only an auth_fail latches (W-33 D2: no latch row). The auth_fail check and the
+ladder count only what lies after the last "unlatch" record (plan P6); the cap and the spacing count every "attempt"
 record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 1).
 """
 from dataclasses import dataclass
@@ -18,7 +18,7 @@ class Decision:
     next_allowed: float       # == now when allow
     attempts_in_window: int
     synthetic: object         # dict to append BEFORE acting (D21), or None
-    latch_now: bool           # latched by auth_fail or a full row, and no "latch" record since the last unlatch
+    latch_now: bool           # latched by auth_fail, and no "latch" record since the last unlatch
 
 
 def _split(records: list) -> list:
@@ -79,15 +79,8 @@ def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> De
     tail = recs[cut + 1:]
     sess = _split(tail)
 
-    row, auth = 0, False
-    for s in sess:
-        if s["published"] is not None:
-            row = 0                                     # E6
-        elif s["end"] is not None and _phase(s) == "P2":
-            row += 1                                    # E7-E11
-        if s["end"] is not None and s["end"]["ev"] == "auth_fail":
-            auth = True                                 # E2
-    latched = latch_file or auth or row >= C.LATCH_ROW
+    auth = any(s["end"] is not None and s["end"]["ev"] == "auth_fail" for s in sess)   # E2; D2: no latch row
+    latched = latch_file or auth
     latch_now = latched and not latch_file and not any(r["ev"] == "latch" for r in tail)
 
     # Ladder (D4, D3, D3b): a reset (60 min idle, or ANY published session, D3b) puts k back to 0 BEFORE

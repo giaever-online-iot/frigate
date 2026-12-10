@@ -15,11 +15,8 @@ def rec(dt, ev):
     return json.dumps({"t": NOW + dt, "ev": ev, "dur": None}) + "\n"
 
 
-def row_full():
-    out = []
-    for dt in (-30000, -20000, -10000):
-        out += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "session_end")]
-    return out
+def auth_latched():
+    return [rec(-30000, "attempt"), rec(-29999, "auth_fail"), rec(-29999, "latch")]
 
 
 class TestUnlatch(unittest.TestCase):
@@ -27,7 +24,7 @@ class TestUnlatch(unittest.TestCase):
         self.t = Tree()
         self.env = mock.patch.dict(os.environ, {"SNAP_DATA": str(self.t.data), "SNAP_COMMON": str(self.t.common)})
         self.env.start()
-        self.t.seed(row_full())
+        self.t.seed(auth_latched())
         (self.t.state / "cam1.latch").touch()
 
     def tearDown(self):
@@ -70,6 +67,15 @@ class TestUnlatch(unittest.TestCase):
         self.t.seed([rec(-100, "attempt"), rec(-90, "net_fail")])
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 5}}), "configure: ezviz cam1 not latched\n")
         self.assertTrue((self.t.state / "cam1.unlatch-seen").exists())
+
+    def test_three_p2_ends_and_no_file_is_not_latched(self):         # D2
+        (self.t.state / "cam1.latch").unlink()
+        lines = []
+        for dt in (-30000, -20000, -10000):
+            lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "session_end")]
+        self.t.seed(lines)
+        self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 5}}), "configure: ezviz cam1 not latched\n")
+        self.assertNotIn("unlatch", self.evs())
 
     def test_bad_value_ignored(self):
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": "x"}}), "configure: ezviz cam1 ignored (not an integer)\n")

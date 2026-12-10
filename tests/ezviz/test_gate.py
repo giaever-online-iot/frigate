@@ -123,23 +123,28 @@ class TestGate(unittest.TestCase):
         rc, _, err, _ = run_gate(t)
         self.assertEqual((rc, err.strip()), (75, "ezviz-source cam1: latched"))
 
-    def test_row_full_writes_latch_file_and_record_once(self):              # P9
+    def test_auth_fail_writes_latch_file_and_record_once(self):             # P9, D1
         t = Tree()
-        lines = []
-        for dt in (-30000, -20000, -10000):
-            lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "start_timeout")]
-        t.seed(lines)
+        t.seed([rec(-30000, "attempt"), rec(-29999, "auth_fail")])
         for _ in range(2):
             self.assertEqual(run_gate(t)[0], 75)
         self.assertTrue((t.state / "cam1.latch").exists())
         self.assertEqual(self.evs(t).count("latch"), 1)
 
-    def test_latch_write_failure_is_ledger_io(self):                        # review fix 1
+    def test_three_p2_ends_are_admitted_without_latch(self):                # D2
         t = Tree()
         lines = []
         for dt in (-30000, -20000, -10000):
             lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "start_timeout")]
         t.seed(lines)
+        rc, out, _, _ = run_gate(t)
+        self.assertEqual((rc, out.strip()), (0, "ADMITTED"))
+        self.assertFalse((t.state / "cam1.latch").exists())
+        self.assertNotIn("latch", self.evs(t))
+
+    def test_latch_write_failure_is_ledger_io(self):                        # review fix 1
+        t = Tree()
+        t.seed([rec(-30000, "attempt"), rec(-29999, "auth_fail")])
         os.symlink("nowhere", t.state / "cam1.latch")
         rc, out, err, _ = run_gate(t)
         self.assertEqual((rc, out, err.strip()), (75, "", "ezviz-source cam1: ledger_io"))

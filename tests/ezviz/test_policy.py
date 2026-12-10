@@ -61,18 +61,34 @@ class TestTEnd(unittest.TestCase):
         self.assertEqual((at(recs, 3010).cls, at(recs, 3010).next_allowed), ("budget_wait", T0 + 3069))
         self.assertEqual(at(recs, 9000).cls, "ok")                       # the old E6 assertion still holds
 
-    def test_E7_E8_E9_E10_each_add_one(self):                           # K3
+    def test_E7_E8_E9_E10_are_rungs_and_never_latch(self):              # K3, D2
         for ev in ("start_timeout", "session_end", "output_end", "protocol_fail"):
-            recs = P2(0, ev) + P2(7200, ev) + P2(14400, ev)
-            self.assertEqual(at(recs, 30000).cls, "latched", ev)
+            d = at(P2(0, ev) + P2(100, ev) + P2(500, ev), 600)
+            self.assertEqual((d.cls, d.next_allowed), ("budget_wait", T0 + 1409), ev)
+
+    def test_30_P2_ends_not_latched_next_900_after_last_end(self):     # D2, S1
+        recs = []
+        for i in range(30):
+            recs += P2(i * 935, "start_timeout", end_after=35)           # D3's pace: end + 900
+        last_end = 29 * 935 + 35
+        d = at(recs, last_end + 1)
+        self.assertEqual((d.cls, d.next_allowed, d.latch_now), ("budget_wait", T0 + last_end + 900, False))
+
+    def test_E2_after_30_published_sessions_latches_at_once_default_ceiling(self):   # D1, S1
+        recs = []
+        for i in range(30):
+            recs += P3(i * 100, "stop", 20)
+        d = at(recs + [R(3000, "attempt"), R(3001, "auth_fail")], 3100)
+        self.assertEqual((d.cls, d.latch_now), ("latched", True))
 
     def test_two_P2_ends_do_not_latch(self):
         self.assertEqual(at(P2(0, "session_end") + P2(7200, "session_end"), 30000).cls, "ok")
 
-    def test_E11_open_P2_gets_unknown_end_and_adds_to_row(self):
+    def test_E11_open_P2_gets_unknown_end_as_a_rung(self):
         recs = P2(0, "start_timeout") + P2(7200, "start_timeout") + [R(14400, "attempt"), R(14402, "login_ok")]
         d = at(recs, 14500)
-        self.assertEqual((d.synthetic["ev"], d.cls, d.latch_now), ("unknown_end", "latched", True))
+        self.assertEqual((d.synthetic["ev"], d.cls, d.latch_now, d.next_allowed),
+                         ("unknown_end", "budget_wait", False, T0 + 14560))
 
     def test_E13_stop_after_published_has_no_wait_but_spacing(self):
         recs = P3(0, "stop", 20)
@@ -156,21 +172,23 @@ class TestBudget(unittest.TestCase):
     def test_latch_file_alone_latches(self):
         self.assertEqual(at([], 0, latch_file=True).cls, "latched")
 
-    def test_unlatch_resets_row_and_ladder_not_cap(self):             # P6
+    def test_unlatch_resets_ladder_not_cap(self):                     # P6, D2
         recs = P2(0, "start_timeout") + P2(600, "start_timeout") + P2(1200, "start_timeout")
-        self.assertEqual(at(recs, 1400, ceiling=3).cls, "latched")
-        d = at(recs + [R(1209, "latch"), R(1300, "unlatch")], 1400, ceiling=3)
+        d = at(recs, 1400)
+        self.assertEqual((d.cls, d.next_allowed), ("budget_wait", T0 + 2109))
+        self.assertTrue(at(recs + [R(1300, "unlatch")], 1400).allow)
+        d = at(recs + [R(1300, "unlatch")], 1400, ceiling=3)
         self.assertEqual((d.cls, d.next_allowed), ("budget_wait", T0 + 3600))
 
     def test_auth_fail_before_unlatch_no_longer_latches(self):
         recs = [R(0, "attempt"), R(1, "auth_fail"), R(1, "latch"), R(4000, "unlatch")]
         self.assertTrue(at(recs, 4100).allow)
 
-    def test_J2_start_timeout_net_fail_start_timeout_start_timeout_latches(self):
+    def test_J2_start_timeout_net_fail_start_timeout_start_timeout_does_not_latch(self):
         recs = P2(0, "start_timeout") + P1(7200) + P2(14400, "start_timeout") + P2(21600, "start_timeout")
-        self.assertEqual(at(recs, 30000).cls, "latched")
+        self.assertEqual(at(recs, 30000).cls, "ok")
 
-    def test_P1_net_fail_never_adds_to_latch_row(self):                # K2
+    def test_P1_net_fail_never_latches(self):                # K2
         recs = P1(0) + P1(7200) + P1(14400)
         self.assertEqual(at(recs, 30000).cls, "ok")
 
@@ -237,14 +255,15 @@ class TestWhy(unittest.TestCase):
         recs[-1]["why"] = "stall"
         d = at(recs, 8601)
         self.assertEqual((d.cls, d.next_allowed, d.synthetic), ("budget_wait", T0 + 8600 + 60, None))   # rung 1
-        self.assertNotEqual(at(recs + P2(9000, "start_timeout"), 20000).cls, "latched")    # row 1 after E6
+        self.assertNotEqual(at(recs + P2(9000, "start_timeout"), 20000).cls, "latched")    # (no row: W-33 D2)
         self.assertEqual(d, at(self.strip(recs), 8601))
 
-    def test_p2_stall_adds_one_to_the_row(self):
+    def test_p2_stall_is_a_rung_and_does_not_latch(self):
         recs = P2(0, "start_timeout") + P2(100, "start_timeout") + P2(1000, "output_end")
         recs[-1]["why"] = "stall"
-        self.assertEqual(at(recs, 9000).cls, "latched")
-        self.assertEqual(at(recs, 9000), at(self.strip(recs), 9000))
+        d = at(recs, 1100)
+        self.assertEqual((d.cls, d.next_allowed), ("budget_wait", T0 + 1909))
+        self.assertEqual(d, at(self.strip(recs), 1100))
 
     def test_three_stalls_in_an_hour_hold_the_cap_as_before(self):
         recs = P3(0, "output_end", 600) + P3(1000, "session_end", 1600) + P3(2000, "output_end", 2600)

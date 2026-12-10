@@ -18,7 +18,7 @@ H = 3600.0
 
 
 def two_p2_ends(now: float) -> list:
-    """A latch row of 2 (E7 twice), long enough ago that the ladder and the window allow the next attempt."""
+    """Two P2 ends (E7 twice), long enough ago that the ladder and the window allow the next attempt."""
     return [rec(now - 5 * H, "attempt"), rec(now - 5 * H + 1, "login_ok"), rec(now - 5 * H + 2, "start_timeout", 2.0),
             rec(now - 4 * H, "attempt"), rec(now - 4 * H + 1, "login_ok"), rec(now - 4 * H + 2, "start_timeout", 2.0)]
 
@@ -53,11 +53,11 @@ class HelperS14(HelperCase):
         self.assertEqual(evs(h.new()), ["attempt", "net_fail"])
         self.assertEqual(h.stats()["logins_ok"], 0)
         recs, later = h.ledger(), time.time() + 2 * H
-        self.assertEqual(policy.decide(recs, later, latch_file=False, limits=limits.DEFAULT).cls, "ok")        # row still 2: no +1 ...
-        self.assertEqual(policy.decide(recs + p2_end(later - 60), later, latch_file=False, limits=limits.DEFAULT).cls,
-                         "latched")                                                     # ... and no reset
+        self.assertEqual(policy.decide(recs, later, latch_file=False, limits=limits.DEFAULT).cls, "ok")
+        self.assertNotEqual(policy.decide(recs + p2_end(later - 60), later, latch_file=False, limits=limits.DEFAULT).cls,
+                            "latched")                                                  # (no row: W-33 D2)
 
-    def test_sigterm_P2_is_start_timeout_with_row(self):                # E7
+    def test_sigterm_P2_is_start_timeout(self):                # E7
         now = time.time()
         fixtures.seed_ledger(self.tmp, two_p2_ends(now))
         h = Helper(self.tmp, "cam1", ["--no-media"])
@@ -67,7 +67,7 @@ class HelperS14(HelperCase):
         h.wait_exit(10)
         self.assertEqual(h.rc, 0)
         self.assertEqual(evs(h.new()), ["attempt", "login_ok", "start_timeout"])
-        self.assertEqual(policy.decide(h.ledger(), time.time() + 2 * H, latch_file=False, limits=limits.DEFAULT).cls, "latched")  # row 3
+        self.assertEqual(policy.decide(h.ledger(), time.time() + 2 * H, latch_file=False, limits=limits.DEFAULT).cls, "ok")
 
     def test_sigterm_P3_is_stop_exit_0_within_5s(self):                 # E13, nit 4
         h = Helper(self.tmp, "cam1", [])

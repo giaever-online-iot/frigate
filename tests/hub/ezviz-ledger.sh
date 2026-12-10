@@ -4,12 +4,12 @@
 # The hub only fetches the bytes (R2-N6): per camera `== <cam>`, the ledger, one `echo` (so a torn last line can
 # never run into the next header, C5), `== latchfile` when the latch file exists; `== end` last. The LAPTOP parses
 # each camera's bytes with the repo's own ezviz_source.ledger.parse (spike/ezviz; stdlib only) and decides
-# `latched` with policy.decide(records, now, latch_file=...), so the torn-line rule and the T-END latch row are the
+# `latched` with policy.decide(records, now, latch_file=...), so the torn-line rule, auth_fail and the latch file (W-33 D2: no latch row) are the
 # helper's own code, never a second parser here.
 # ends=<class>:<n>,...: an end record that carries a string `why` counts as <ev>+<why> (output_end+stall:1,
 # session_end+no_video:1) next to the plain classes (W-27 D8); a non-string why counts as the plain class.
 # open=<P1|P2|P3|-> is the phase of a session with no end record yet (policy.phase_of_open_session); `latched`
-# already counts it as policy.decide will at the camera's next start (an open P2 adds one to the latch row).
+# already counts it as policy.decide will at the camera's next start (an open P2 is a rung, not a latch: W-33 D2).
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ezviz-ledger.sh [--since <epoch>]
 # Exit: 0 ok; 1 a camera is latched, its ledger is damaged, a rolling 60 min holds > 3 attempts, or the hub's
 #       answer is incomplete; 2 usage; 3 the master is gone.
@@ -70,7 +70,7 @@ for name in order:
         bad = 1
         continue
     # latched does not depend on the ceiling; Task 9 of W-33 replaces this with the hub's limits.json
-    latched = decide(recs, now, latch_file=c["latch"], limits=limits.DEFAULT).cls == "latched"   # T-END latch row, auth_fail, latch file
+    latched = decide(recs, now, latch_file=c["latch"], limits=limits.DEFAULT).cls == "latched"   # auth_fail, latch file
     op = phase_of_open_session(recs) or "-"   # an open session is classed by T-END only at the next decision
     att = sorted(r["t"] for r in recs if r["ev"] == "attempt")
     mx = max((sum(1 for b in att if a <= b < a + 3600) for a in att), default=0)
