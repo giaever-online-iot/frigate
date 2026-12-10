@@ -122,6 +122,15 @@ class TestEzvizAudio(unittest.TestCase):                                   # W-2
         _, b, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio="])
         self.assertEqual(a, b)
 
+    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 will set 60
+        with mock.patch.object(g2r, "STARTTIMEOUT_S", 60):
+            rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["streams"]["cam1"],
+                         f"exec:{SNAP}/bin/ezviz-source cam1 {{output}} audio#killsignal=15#killtimeout=5#starttimeout=60")
+        self.assertEqual(out["streams"]["cam2"],
+                         f"exec:{SNAP}/bin/ezviz-source cam2 {{output}}#killsignal=15#killtimeout=5#starttimeout=60")
+
     def test_bad_audio_option_is_usage(self):
         for opts in (["--ezviz-audio=cam1", "--ezviz-audio=cam2"], ["--ezviz-audio=Cam 1"], ["--ezviz-audio=cam1,,cam2"]):
             with self.subTest(opts=opts):
