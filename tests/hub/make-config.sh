@@ -74,7 +74,15 @@ CLIP_MAIN=main-1080p25.mp4; CLIP_SUB=sub-360p15.mp4
 # --- inputs (camera mode only: clip mode reads nothing in M7C_ENV_DIR) ---------------------------------
 # shellcheck source=tests/hub/lib-cameras.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib-cameras.sh"   # read_cameras (shared with tests/ezviz/probe-run.sh)
+RECAUDIO=""; RETENTION=""; RA1=0; RA2=0
 if [ "$SOURCE" != clip ]; then read_cameras
+  # W-25 (spec 5.8, D10, Q5 option 1): both values are the env file's, never the shell's (A3 m8); ezviz mode applies them.
+  RA1=0; RA2=0
+  for p in $RECAUDIO; do
+    case "$p" in cam1) RA1=1 ;; cam2) RA2=1 ;; *) die 2 "M7C_RECORD_AUDIO in the env file must name cam1 and/or cam2" ;; esac
+  done
+  case "$RETENTION" in ''|q5) ;; *) die 2 "M7C_RETENTION in the env file must be empty or q5" ;; esac
+  if [ "$SOURCE" != ezviz ]; then RA1=0; RA2=0; RETENTION=""; fi
 else
   for p in "$CLIPD" "$CFF"; do
     if ! [[ "$p" =~ ^/[A-Za-z0-9/_.-]+$ ]] || [[ "$p" == *..* ]]; then die 2 "M7C_CLIP_DIR/M7C_CLIP_FFMPEG must be absolute paths of [A-Za-z0-9/_.-], no '..'"; fi
@@ -131,12 +139,17 @@ if [ "$SOURCE" = clip ]; then
       {"path": "rtsp://127.0.0.1:8554/cam2_sub", "input_args": "preset-rtsp-restream", "roles": ["detect"]}]},
     "detect": {"enabled": true, "fps": 5}}'
 elif [ "$SOURCE" = ezviz ]; then   # §6.3, P11: one loopback input per camera, detect+record, native size
+  # W-25 (spec 5.8, D14 2b): a camera that records audio gets the generic input preset (its -use_wallclock_as_timestamps
+  # is what passes the restart gate; Task 1) and the audio-copy record output; the others are today's block.
+  IA1=preset-rtsp-restream; IA2=preset-rtsp-restream; OA=""
+  if [ "$RA1" = 1 ]; then IA1=preset-rtsp-generic; OA+=' | .cameras.cam1.ffmpeg.output_args.record = "preset-record-generic-audio-copy"'; fi
+  if [ "$RA2" = 1 ]; then IA2=preset-rtsp-generic; OA+=' | .cameras.cam2.ffmpeg.output_args.record = "preset-record-generic-audio-copy"'; fi
   CAMS='.cameras.cam1 = {"ffmpeg": {"inputs": [
-      {"path": "rtsp://127.0.0.1:8554/cam1", "input_args": "preset-rtsp-restream", "roles": ["detect", "record"]}]},
+      {"path": "rtsp://127.0.0.1:8554/cam1", "input_args": "'"$IA1"'", "roles": ["detect", "record"]}]},
     "detect": {"enabled": true, "fps": 5}} |
   .cameras.cam2 = {"ffmpeg": {"inputs": [
-      {"path": "rtsp://127.0.0.1:8554/cam2", "input_args": "preset-rtsp-restream", "roles": ["detect", "record"]}]},
-    "detect": {"enabled": true, "fps": 5}}'
+      {"path": "rtsp://127.0.0.1:8554/cam2", "input_args": "'"$IA2"'", "roles": ["detect", "record"]}]},
+    "detect": {"enabled": true, "fps": 5}}'"$OA"
 else
   CAMS='.cameras.cam1 = {"ffmpeg": {"inputs": [
       {"path": "rtsp://127.0.0.1:8554/cam1", "input_args": "preset-rtsp-restream", "roles": ["record"]},
@@ -147,12 +160,14 @@ else
       {"path": "rtsp://127.0.0.1:8554/cam2_sub", "input_args": "preset-rtsp-restream", "roles": ["detect"]}]},
     "detect": {"enabled": true, "fps": 5}}'
 fi
+CDAYS="$RD"; MOT=""   # Q5 (M7C_RETENTION=q5 in the env file): no continuous recording, motion kept 1 day
+if [ "$RETENTION" = q5 ]; then CDAYS=0; MOT=' | .record.motion.days = 1'; fi
 BASE=$(printf '%s\n' "$SRC" | yq '
   ... comments = "" |
   del(.cameras.testclip) |
   .mqtt.enabled = false |
   .ffmpeg.hwaccel_args = "" |
-  .record.enabled = true | .record.continuous.days = '"$RD"' |
+  .record.enabled = true | .record.continuous.days = '"$CDAYS"''"$MOT"' |
   .record.alerts.retain.days = '"$RD"' | .record.detections.retain.days = '"$RD"' |
   '"$CAMS" - 2>/dev/null) || die 5 "yq could not transform the source"
 LST=""; [ -n "$RL" ] && LST+=$'  rtsp:\n    listen: "'"$RL"$'"\n'; [ -n "$WL" ] && LST+=$'  webrtc:\n    listen: "'"$WL"$'"\n'
@@ -174,13 +189,17 @@ fi
 printf -v CFG '%s\n%s\n%s' "# M7c hub config (spec D21), written by tests/hub/make-config.sh; the rendered copy is config.yml.pre-h4." "$BASE" "$G2"
 got=$(printf '%s' "$CFG" | yq -r '[(.cameras | keys | join(",")), ((.go2rtc.streams // {}) | keys | length), (.ffmpeg.hwaccel_args == ""), .mqtt.enabled, .record.continuous.days, .record.alerts.retain.days, .record.detections.retain.days, (.detectors | has("coral")), (.go2rtc.rtsp.listen // ""), (.go2rtc.webrtc.listen // "")] | map(tostring) | join(" ")' - 2>/dev/null)
 tc=$(printf '%s' "$CFG" | grep -c testclip)
-if [ "$got" != "cam1,cam2 $NS true false $RD $RD $RD true $RL $WL" ] || [ "$tc" != 0 ]; then die 5 "the built config failed its own check"; fi
+if [ "$got" != "cam1,cam2 $NS true false $CDAYS $RD $RD true $RL $WL" ] || [ "$tc" != 0 ]; then die 5 "the built config failed its own check"; fi
+if [ "$RETENTION" = q5 ] && [ "$(printf '%s' "$CFG" | yq -r '.record.motion.days' - 2>/dev/null)" != 1 ]; then die 5 "the built config failed its own check (q5 motion.days)"; fi
 if [ "$SOURCE" != cameras ] && printf '%s' "$CFG" | grep -q '://[^ "]*@'; then die 5 "the built $SOURCE config has a URL with a login"; fi
 if [ "$SOURCE" = ezviz ]; then
   ci=$(printf '%s' "$CFG" | yq -r '[.cameras.cam1.ffmpeg.inputs, .cameras.cam2.ffmpeg.inputs] | map((length | tostring) + ":" + (.[0].roles | join(","))) | join(" ")' - 2>/dev/null)
   [ "$ci" = "1:detect,record 1:detect,record" ] || die 5 "the built ezviz config failed its own check (inputs)"
+  ia=$(printf '%s' "$CFG" | yq -r '[.cameras.cam1.ffmpeg.inputs[0].input_args, .cameras.cam2.ffmpeg.inputs[0].input_args] | join(" ")' - 2>/dev/null)
+  [ "$ia" = "$IA1 $IA2" ] || die 5 "the built ezviz config failed its own check (input_args)"
 fi
-say "built: 2 cameras$KIND, $NS go2rtc streams, testclip 0, hwaccel_args empty, mqtt off, continuous.days $RD, alerts/detections retain.days $RD, detector coral, go2rtc rtsp ${RL:-baseline :8554} webrtc ${WL:-baseline :8555}"
+RAN="${RECAUDIO:-none}"
+say "built: 2 cameras$KIND, $NS go2rtc streams, testclip 0, hwaccel_args empty, mqtt off, continuous.days $CDAYS, alerts/detections retain.days $RD, detector coral, go2rtc rtsp ${RL:-baseline :8554} webrtc ${WL:-baseline :8555}$([ "$SOURCE" = ezviz ] && echo ", record audio: $RAN, retention ${RETENTION:-days}")"
 
 # --- write: backup once, new file, sha compare, move ----------------------------------------------------
 hub BK "if [ -f $C/config.yml.pre-h4 ]; then echo kept; else cp $C/config.yml $C/config.yml.pre-h4.m7c-part && chown root:root $C/config.yml.pre-h4.m7c-part && chmod 0600 $C/config.yml.pre-h4.m7c-part && mv -f $C/config.yml.pre-h4.m7c-part $C/config.yml.pre-h4 && echo created; fi" \
