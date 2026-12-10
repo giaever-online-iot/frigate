@@ -389,7 +389,7 @@ parts:
       if ! printf '%s\n' "$NEEDED" | grep -q 'NEEDED.*libpython'; then rm -f "$D"/lib/libpython3*; fi
       env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -m compileall -q -j0 "$D/lib/python3.12"
       # Import proof on the build arch (§10 rows 8 and 16): everything the helper, rearm, check and unlatch import.
-      env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -B -c 'import ezviz_source.main, ezviz_source.camera, ezviz_source.rearm, ezviz_source.check, ezviz_source.unlatch, pyezvizapi.streaming.local.session, Crypto.PublicKey.RSA, cryptography.hazmat.primitives.ciphers; print("ezviz-py import proof ok")'
+      env -i PATH=/usr/bin:/bin "$D/bin/python3.12" -I -B -c 'import ezviz_source.main, ezviz_source.camera, ezviz_source.rearm, ezviz_source.check, ezviz_source.unlatch, ezviz_source.audiokeys, pyezvizapi.streaming.local.session, Crypto.PublicKey.RSA, cryptography.hazmat.primitives.ciphers; print("ezviz-py import proof ok")'
   ffmpeg:
     plugin: nil
     build-packages: [wget, xz-utils, bzip2]

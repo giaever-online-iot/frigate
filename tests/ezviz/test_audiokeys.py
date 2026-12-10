@@ -25,3 +25,67 @@ class Enabled(unittest.TestCase):
     def test_sorted_names_that_are_on(self):
         cfg = {"cam2": {"audio": "on"}, "cam1": {"audio": "on"}, "cam3": {"audio": "off"}, "Bad-1": {"audio": "on"}}
         self.assertEqual(audiokeys.enabled(cfg), ["cam1", "cam2"])
+
+
+import io
+import json
+import subprocess
+from contextlib import redirect_stdout
+from unittest import mock
+
+
+def _cp(rc=0, out="", err=""):
+    return subprocess.CompletedProcess(["snapctl"], rc, out, err)
+
+
+def _main(arg, cp=None, exc=None):
+    buf = io.StringIO()
+    with mock.patch.object(audiokeys.subprocess, "run", side_effect=exc, return_value=cp), redirect_stdout(buf):
+        rc = audiokeys.main([arg])
+    return rc, buf.getvalue()
+
+
+UNSET = _cp(1, "", 'error: snap "frigate" has no "ezviz" configuration option\n')
+
+
+class EnabledCli(unittest.TestCase):
+    def test_valid_answer_prints_names(self):
+        ans = json.dumps({"ezviz": {"cam2": {"audio": "on"}, "cam1": {"audio": "on"}, "cam3": {"audio": "off"}}})
+        self.assertEqual(_main("enabled", _cp(0, ans)), (0, "cam1,cam2"))
+
+    def test_unset_key_is_empty_and_ok(self):
+        self.assertEqual(_main("enabled", UNSET), (0, ""))
+
+    def test_other_nonzero_is_1(self):
+        self.assertEqual(_main("enabled", _cp(1, "", "error: boom"))[0], 1)
+
+    def test_garbage_stdout_is_1(self):
+        self.assertEqual(_main("enabled", _cp(0, "not json"))[0], 1)
+
+    def test_missing_binary_is_1(self):
+        self.assertEqual(_main("enabled", exc=FileNotFoundError("snapctl"))[0], 1)
+
+    def test_non_object_answers_are_1(self):
+        for ans in ('[1]', '"x"', '{"ezviz": [1]}', '{"ezviz": "x"}'):
+            with self.subTest(ans=ans):
+                self.assertEqual(_main("enabled", _cp(0, ans))[0], 1)
+
+
+class CheckCli(unittest.TestCase):
+    def test_problem_is_printed_and_exit_1(self):
+        ans = json.dumps({"ezviz": {"cam1": {"audio": "yes"}}})
+        self.assertEqual(_main("check", _cp(0, ans)), (1, "configure: ezviz.cam1.audio must be on or off\n"))
+
+    def test_note_when_an_audio_key_is_set(self):
+        ans = json.dumps({"ezviz": {"cam1": {"audio": "off"}}})
+        self.assertEqual(_main("check", _cp(0, ans)),
+                         (0, "configure: ezviz audio takes effect at the next go2rtc start "
+                             "(a restart, a refresh or a reboot)\n"))
+
+    def test_no_audio_key_is_silent(self):
+        self.assertEqual(_main("check", _cp(0, json.dumps({"ezviz": {"cam1": {"unlatch": 5}}}))), (0, ""))
+
+    def test_unset_nonzero_and_non_object_read_as_empty(self):
+        for cp in (UNSET, _cp(1, "", "x"), _cp(0, "[1]"), _cp(0, "garbage")):
+            with self.subTest(cp=cp):
+                self.assertEqual(_main("check", cp), (0, ""))

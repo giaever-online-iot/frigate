@@ -22,6 +22,7 @@ t "A: ezviz-check app has no plugs, no daemon" sh -c "$(declare -f blk); Y=$Y; b
 t "A: disk-guard app oneshot, timer every 10 min, no plugs" sh -c "$(declare -f blk); Y=$Y; b=\$(blk apps disk-guard); echo \"\$b\" | grep -qx '    command: bin/disk-guard' && echo \"\$b\" | grep -qx '    daemon: oneshot' && echo \"\$b\" | grep -qx '    timer: \"00:00-24:00/144\"' && ! echo \"\$b\" | grep -q plugs"
 t "D17: go2rtc app unchanged (plugs, no stop-mode)" sh -c "$(declare -f blk); Y=$Y; b=\$(blk apps go2rtc); echo \"\$b\" | grep -qx '    plugs: \[network, network-bind\]' && ! echo \"\$b\" | grep -q stop-mode"
 t "R1: import proof names pyezvizapi.streaming.local.session" grep -q 'import ezviz_source.main.*pyezvizapi.streaming.local.session.*print("ezviz-py import proof ok")' "$Y"
+t "W-25 T12: import proof names ezviz_source.audiokeys" grep -qF 'ezviz_source.unlatch, ezviz_source.audiokeys, pyezvizapi' "$Y"
 t "SF7: pip install line does not start with env -i" sh -c "$(declare -f blk); Y=$Y; l=\$(blk parts ezviz-py | grep -- '-m pip install'); [ -n \"\$l\" ] && ! echo \"\$l\" | grep -qE '^ *env -i'"
 t "N11/N8: readelf presence guard fails closed"  grep -qF 'command -v readelf >/dev/null || { echo "ezviz-py: readelf missing" >&2; exit 1; }' "$Y"
 # S2 (fix wave 1): the exact readelf -d failure guard; a generic 'exit 1' grep also matches the arch case and the presence guard.

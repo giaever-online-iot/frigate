@@ -36,8 +36,15 @@ def enabled(cfg: dict) -> list:
 def _snapctl_get() -> dict:
     out = subprocess.run(["snapctl", "get", "-d", "ezviz"], capture_output=True, text=True)
     if out.returncode != 0:
+        # R11: snapctl exits non-zero when no ezviz key was ever set. That is an empty config, not a failure. The exact
+        # wording is confirmed on the real snap at S5; any other non-zero answer stays an error.
+        if 'has no "ezviz" configuration option' in (out.stderr or ""):
+            return {}
         raise RuntimeError("snapctl get failed")
-    cfg = (json.loads(out.stdout) or {}).get("ezviz") or {}
+    top = json.loads(out.stdout)
+    if not isinstance(top, dict):
+        raise ValueError("not an object")
+    cfg = top.get("ezviz") or {}
     if not isinstance(cfg, dict):
         raise ValueError("not an object")
     return cfg
