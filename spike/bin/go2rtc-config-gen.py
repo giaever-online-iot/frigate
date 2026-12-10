@@ -107,6 +107,7 @@ FORCED_API_LISTEN = "127.0.0.1:1984"
 STARTTIMEOUT_S = 30
 
 CAMERA_FILE_RE = re.compile(r"[a-z0-9_]{1,32}\.conf")
+CAMERA_NAME_RE = re.compile(r"[a-z0-9_]{1,32}")
 
 # W-16 (D7, D8; plan PD1): must equal spike/bin/lib-rtsp.sh (a test compares the text).
 DEFAULT_RTSP_ACCESS = "auth"
@@ -139,8 +140,8 @@ _Dumper.add_representer(
 
 
 def parse_args(argv):
-    """(positional, mode, marker_dir) or None on a usage error."""
-    pos, mode, marker = [], None, None
+    """(positional, mode, marker_dir, audio_names) or None on a usage error."""
+    pos, mode, marker, audio = [], None, None, None
     for a in argv:
         if a.startswith("--rtsp-access="):
             if mode is not None:
@@ -152,13 +153,20 @@ def parse_args(argv):
             if marker is not None:
                 return None
             marker = a[len("--marker-dir="):]
+        elif a.startswith("--ezviz-audio="):
+            if audio is not None:
+                return None
+            audio = a[len("--ezviz-audio="):]
+            audio = audio.split(",") if audio else []
+            if not all(CAMERA_NAME_RE.fullmatch(n) for n in audio):
+                return None
         elif a.startswith("--"):
             return None
         else:
             pos.append(a)
     if len(pos) not in (4, 5):
         return None
-    return pos, (mode or DEFAULT_RTSP_ACCESS), marker
+    return pos, (mode or DEFAULT_RTSP_ACCESS), marker, frozenset(audio or ())
 
 
 def _invalid(value):
@@ -396,9 +404,9 @@ def main() -> int:
     parsed = parse_args(sys.argv[1:])
     if parsed is None:
         log("ERROR usage: go2rtc-config-gen.py <baseline.in> <config.yml> <SNAP> <output.yaml> "
-            "[<ezviz cameras dir>] [--rtsp-access=auth|loopback|open] [--marker-dir=<dir>]")
+            "[<ezviz cameras dir>] [--rtsp-access=auth|loopback|open] [--marker-dir=<dir>] [--ezviz-audio=<n1,n2>]")
         return 2
-    pos, mode, marker_dir = parsed
+    pos, mode, marker_dir, audio_names = parsed
     baseline_path, config_path, snap, output_path = pos[:4]
     cameras_dir = pos[4] if len(pos) == 5 else None
     if marker_dir is None:
@@ -518,8 +526,8 @@ def main() -> int:
                     del streams[name]
                     log("WARNING operator go2rtc stream %s replaced by the snap-owned "
                         "ezviz camera" % name)
-                line = "exec:%s/bin/ezviz-source %s {output}#killsignal=15#killtimeout=5" % (
-                    snap, name)
+                line = "exec:%s/bin/ezviz-source %s {output}%s#killsignal=15#killtimeout=5" % (
+                    snap, name, " audio" if name in audio_names else "")
                 if STARTTIMEOUT_S != 30:
                     line += "#starttimeout=%d" % STARTTIMEOUT_S
                 streams[name] = line

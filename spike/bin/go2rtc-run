@@ -43,8 +43,15 @@ if [ "$MODE" = auth ]; then
     fi
     rtsp_pw_usable "$PW_FILE" || cred_fail   # D6: fail closed
 fi
+# W-25 §5.7: the cameras whose sound switch is on. Any failure (snapctl, python, a malformed answer) fails toward video:
+# one line, no option, go2rtc still starts (A3 m7).
+EZA=$("$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.audiokeys enabled 2>/dev/null) \
+  && [[ "$EZA" =~ ^([a-z0-9_]{1,32}(,[a-z0-9_]{1,32})*)?$ ]] \
+  || { echo "go2rtc-run: ezviz audio switch unreadable; every ezviz camera starts video only"; EZA=""; }
+EZA_OPT=(); [ -n "$EZA" ] && EZA_OPT=(--ezviz-audio="$EZA")
 "$SNAP/usr/bin/python3.11" "$SNAP/bin/go2rtc-config-gen.py" \
     --rtsp-access="$MODE" --marker-dir="$SNAP_DATA" \
+    ${EZA_OPT[@]+"${EZA_OPT[@]}"} \
     "$SNAP/config/go2rtc.yaml.in" \
     "$SNAP_DATA/config/config.yml" \
     "$SNAP" \

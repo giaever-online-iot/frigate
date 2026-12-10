@@ -46,6 +46,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$SNAP_DATA
 if [ -f "$SNAP_DATA/rearm.marker" ]; then echo yes > "$SNAP_DATA/rearm-before-go2rtc"; fi
 echo "GO2RTC-LINE"
 STUB
+mkdir -p "$S/opt/ezviz-py/bin"
+cat > "$S/opt/ezviz-py/bin/python3.12" <<'STUB'
+#!/bin/sh
+[ -n "${STUB_AUDIO_FAIL:-}" ] && { echo "Traceback (most recent call last):" >&2; exit 1; }
+printf '%s' "${STUB_AUDIO:-}"
+STUB
+chmod +x "$S/opt/ezviz-py/bin/python3.12"
 chmod +x "$S/usr/bin/python3.11" "$S/bin/ezviz-rearm" "$S/usr/local/go2rtc/bin/go2rtc" "$T/path/snapctl"
 : > "$S/bin/go2rtc-config-gen.py"
 
@@ -210,6 +217,18 @@ runcase m2 STUB_ACCESS=open
 check "m2: rc 0" 0 "$(RC m2)"; check "m2: cred dir 700 (SF4)" 700 "$(stat -c %a "$C/credentials")"
 check "m2: no password file" no "$(EX "$(PWF)")"; check "m2: applied" open "$(cat "$D/rtsp-access.applied")"
 check "m2: gen option" "--rtsp-access=open" "$(sed -n 3p "$D/gen.argv")"
+# W-25 Task 12; A3 m7: fail toward video.
+runcase w1 STUB_AUDIO=cam1
+check "audio on: 3 options + 5 args" 9 "$(sed -n 1p "$D/gen.argv")"
+check "audio on: the option after --marker-dir" "--ezviz-audio=cam1" "$(sed -n 5p "$D/gen.argv")"
+runcase w2 STUB_AUDIO_FAIL=1
+check "audiokeys fails: go2rtc-run still exits 0 (A3 m7)" 0 "$(RC w2)"
+check "audiokeys fails: go2rtc started" 1 "$(grep -c '^GO2RTC-LINE$' "$T/w2.out")"
+check "audiokeys fails: one line" 1 "$(grep -c '^go2rtc-run: ezviz audio switch unreadable; every ezviz camera starts video only$' "$T/w2.out")"
+check "audiokeys fails: no option, today's argv" 8 "$(sed -n 1p "$D/gen.argv")"
+check "audiokeys fails: its stderr is not in the log" 0 "$(grep -c Traceback "$T/w2.out")"
+runcase w3 STUB_AUDIO='cam1;x'
+check "a malformed answer: video only, one line" 1 "$(grep -c '^go2rtc-run: ezviz audio switch unreadable' "$T/w3.out")"
 runcase m3 STUB_ACCESS=bogus
 check "m3: rc 1" 1 "$(RC m3)"; check "m3: message" 1 "$(grep -cF 'go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start' "$T/m3.out")"
 check "m3: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "m3: no gen.argv" no "$(EX "$D/gen.argv")"
