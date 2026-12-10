@@ -30,7 +30,7 @@ def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
             raise ValueError("audio needs the rtp timestamp mode, not %s" % mode)
         return [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v",
                 "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE), "-ar", str(AUDIO_RATE),
-                "-ac", str(AUDIO_CHANNELS), "-max_interleave_delta", "500000",    # integer µs: ffmpeg reads "0.5s" as 0
+                "-ac", str(AUDIO_CHANNELS), "-max_interleave_delta", "500000",    # integer µs: ffmpeg refuses "0.5s" (Invalid chars 's', exit 234: no header, no video; findings R5, spec 5.4)
                 "-f", "rtsp", "-rtsp_transport", "tcp", url]
     if mode == "rtp":
         src = ["-f", "mpegts", "-i", "pipe:0"]
@@ -77,7 +77,7 @@ class Output:
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       env=child_env(), preexec_fn=_make_pdeathsig(os.getpid()), close_fds=True, bufsize=0)
         self.pid = self._proc.pid
-        os.set_blocking(self._proc.stdin.fileno(), False)    # the helper's end only: write_au polls with a deadline
+        os.set_blocking(self._proc.stdin.fileno(), False)    # the helper's end only: _write polls with a deadline
         self._poll = select.poll()
         self._poll.register(self._proc.stdin.fileno(), select.POLLOUT)
 
@@ -119,8 +119,13 @@ class Output:
         self._write_frames(self._audio.on_audio(au, rtp_ts))
 
     @property
-    def audio_status(self) -> str:
+    def audio_status(self):
+        """"off" without a track; with one, None until the first IDR is written, then "on" or "silent"."""
         return "off" if self._audio is None else self._audio.status
+
+    def audio_counters(self):
+        """The track's counters (AudioTrack.counters), or None without a track."""
+        return None if self._audio is None else self._audio.counters()
 
     def _write_frames(self, frames) -> None:
         for adts, pts in frames:

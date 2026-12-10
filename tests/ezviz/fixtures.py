@@ -316,7 +316,7 @@ class Helper:
     _n = 0
 
     def __init__(self, tmp, name: str = "cam1", fake_args=(), *, hooks: str = "", real_ffmpeg: bool = False,
-                 ffmpeg: bool = True, ffmpeg_knobs=None, share_fake=None, url=None, start: bool = True):
+                 ffmpeg: bool = True, ffmpeg_knobs=None, share_fake=None, url=None, start: bool = True, extra_args=()):
         Helper._n += 1
         self.n = Helper._n
         self.tmp, self.name = Path(tmp), name
@@ -353,7 +353,7 @@ class Helper:
         extra = {"EZVIZ_TEST_HOOKS": hooks} if hooks else {}
         self.env = _path.child_env(SNAP=str(self.snap), SNAP_DATA=str(self.data), SNAP_COMMON=str(self.common),
                                    **extra)
-        self.argv = [_path.isolated_python(), "-I", "-B", "-m", "ezviz_source.main", name, self.url]
+        self.argv = [_path.isolated_python(), "-I", "-B", "-m", "ezviz_source.main", name, self.url, *extra_args]
         self.base = len(self.ledger())
         self.cmdline = b""
         if start:

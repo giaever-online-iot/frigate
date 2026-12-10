@@ -1,0 +1,49 @@
+"""W-25 helper: the audio argument, the published and end lines (plan Task 9)."""
+import _path  # noqa: F401
+import json
+import re
+
+from fixtures import Helper, HelperCase
+from ezviz_source import output
+from test_mpegts import packets, pmt_entries
+
+
+def wire(sink):
+    data = sink.read_bytes()
+    return data[:len(data) // 188 * 188]                          # the last packet may be cut at the stop
+
+
+class HelperW25(HelperCase):
+    def run_cam(self, fake_args, extra_args=()):
+        sink, dump = self.tmp / "ffmpeg.stdin", self.tmp / "ffmpeg.json"
+        h = Helper(self.tmp, "cam1", fake_args, ffmpeg_knobs={"stdin": sink, "dump": dump}, extra_args=extra_args)
+        h.wait_ev("published", 30)
+        h.term()
+        h.wait_exit(10)
+        argv = json.loads(dump.read_text())["argv"]
+        return h, argv[argv.index("-hide_banner"):], wire(sink)
+
+    def test_switch_off_argv_and_line_are_todays(self):                    # spec 5.4, S3(e)
+        h, argv, ts = self.run_cam([])
+        self.assertEqual(argv, output.child_argv("ff", h.url, "rtp")[1:])
+        self.assertIn("ezviz-source cam1: published audio=off\n", h.stderr)
+        self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100)])
+        self.assertNotIn(" audio frames=", h.stderr)                       # the end line is today's
+
+    def test_switch_on_silent_with_the_old_fake_shape(self):               # D5': no valid 0x43 -> silent, same track
+        h, argv, ts = self.run_cam(["--real-shape"], ["audio"])
+        self.assertEqual(argv, output.child_argv("ff", h.url, "rtp", audio=True)[1:])
+        self.assertIn("ezviz-source cam1: published audio=silent aac/16000/1\n", h.stderr)
+        self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100), (0x0F, 0x0101)])
+        self.assertGreater(sum(1 for p in packets(ts) if p["pid"] == 0x0101 and p["pusi"]), 50)   # ~5 s of silence
+        self.assertRegex(h.stderr, r"ezviz-source cam1: stop audio frames=0 silent=[1-9][0-9]* gaps=0 "
+                                   r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+\n")
+
+    def test_bad_third_argument_is_usage(self):
+        for extra in (["audio=on"], ["AUDIO"], ["audio", "x"]):
+            with self.subTest(extra=extra):
+                h = Helper(self.tmp / "-".join(extra), "cam1", None, extra_args=extra)
+                h.wait_exit(10)
+                self.assertEqual(h.rc, 64, h.stderr)
+                self.assertEqual(h.new(), [])                               # no ledger write
+                self.assertIn("ezviz-source: usage: ezviz-source <name> <rtsp://127.0.0.1:...> [audio]\n", h.stderr)

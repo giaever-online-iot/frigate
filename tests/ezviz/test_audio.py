@@ -166,6 +166,12 @@ class Track(unittest.TestCase):
             self.assertEqual(t.on_audio(b"\x01" * 9, 0), [])
             self.assertEqual(t.counters()["drops"], {"nometa": 1})
 
+    def test_audio_before_any_video_is_counted_as_nometa(self):    # R4: no drop is ever counted invisibly
+        t, _ = make_track_clock()
+        t.start((16000, 1), 0)
+        self.assertEqual(t.on_audio(b"\x01", 0), [])
+        self.assertEqual(t.counters()["drops"], {"nometa": 1})
+
     def test_late_matching_meta_turns_on(self):
         t, _ = make_track_clock()
         t.start(None, 0)

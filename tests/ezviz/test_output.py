@@ -13,11 +13,11 @@ from pathlib import Path
 
 import fakecam
 import fixtures
-from ezviz_source import audio, mpegts
+from ezviz_source import aac, audio, mpegts
 from ezviz_source import constants as C
 from ezviz_source import output
 from fixtures import alive
-from test_mpegts import audio_pes, pmt_entries
+from test_mpegts import audio_pes, packets, pmt_entries
 
 
 def wait_gone(pid, limit):
@@ -302,6 +302,37 @@ class AudioOutput(unittest.TestCase):
             o.write_au(TRAIL, False, k * 3600)
         self.assertEqual([e["pts"] for e in audio_pes(b"".join(got))[0]], [k * 5760 for k in range(16)])
         self.assertEqual(o.audio_status, "silent")
+
+    def test_late_0x43_after_the_first_idr_turns_audio_on(self):             # R6 M1
+        o = self.make(mode="rtp", audio=track())
+        got = self.capture(o)
+        o.write_au(IDR, True, 0)                                             # no 0x43 yet: silent
+        self.assertEqual(o.audio_status, "silent")
+        o.audio_meta((16000, 1))
+        o.write_audio(b"\x01" * 9, 16000)
+        self.assertEqual(o.audio_status, "on")
+        pes = audio_pes(b"".join(got))[0]
+        self.assertEqual([e["es"] for e in pes][1:], [aac.adts_header(9, 16000, 1) + b"\x01" * 9])   # one real PES
+
+    def test_a_video_rtp_jump_reaches_the_track_as_rebased(self):           # R6 M2
+        seen = []
+
+        class Spy(audio.AudioTrack):
+            def on_video(self, pts, rtp_ts, rebased):
+                seen.append(rebased)
+                return super().on_video(pts, rtp_ts, rebased)
+        o = self.make(mode="rtp", audio=Spy(16000, 1, "arrival", 1.0))
+        o.write_au(IDR, True, 0)
+        o.write_au(TRAIL, False, 3600)
+        o.write_au(TRAIL, False, 0x40000000)
+        self.assertEqual(seen, [False, False, True])
+
+    def test_video_bytes_precede_the_silence_they_trigger(self):            # R6 M3
+        o = self.make(mode="rtp", audio=track())
+        got = self.capture(o)
+        o.write_au(IDR, True, 0)
+        o.write_au(TRAIL, False, 5760)                                       # one silent frame is due at this PTS
+        self.assertEqual([next(packets(c))["pid"] for c in got[-2:]], [mpegts.VIDEO_PID, mpegts.AUDIO_PID])
 
     def test_audio_write_stall_raises_output_stalled(self):                  # Review Focus 5
         ready = Path(self.tmp) / "ff.ready"

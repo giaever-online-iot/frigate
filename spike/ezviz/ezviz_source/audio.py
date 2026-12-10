@@ -147,7 +147,7 @@ class AudioTrack:
             self._drops["nometa"] += 1
             return []
         if self._video is None:
-            self._drops["novideo"] += 1
+            self._drops["nometa"] += 1             # R4: audio before any video: counted in the end line's nometa
             return []
         now = self._now()
         anchored = self._clock.needs_anchor
