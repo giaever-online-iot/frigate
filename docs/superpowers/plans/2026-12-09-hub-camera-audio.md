@@ -999,8 +999,9 @@ class Clock(unittest.TestCase):
 - [ ] **Step 4: Run, see them pass.**
 - [ ] **Step 5: Mutants** (dry-run 2026-12-09 on the prototype, each caught): the arrival anchor one frame late
   (`+ 5760` on the `"arrival"` base) → `test_arrival_anchor`, `test_steps_of_one_frame` and six more `Clock` tests
-  fail; the shared anchor one frame late → `test_shared_anchor_uses_the_library_arithmetic` fails (S2 catches either
-  end to end in Task 11).
+  fail; the shared anchor one frame late → `test_shared_anchor_uses_the_library_arithmetic` fails ~~(S2 catches either
+  end to end in Task 11)~~ *(rev 6a, c2: these unit tests catch a one-frame anchor error; S2 does not, since one frame
+  lands inside its 100-ms bound; findings R9, spec §8)*.
 - [ ] **Step 6: Commit** — `feat(ezviz): AudioClock (W-25 spec 5.2, D4)`.
 
 ---
@@ -1723,7 +1724,8 @@ serve-ezviz asserts its private copies). *(rev 5: after Task 12c, two constants 
   `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash tests/ezviz/serve-ezviz-audio.test.sh`. Expected: every
   check `ok`, the count line `ok`.
 - [ ] **Step 3: Mutants** (private copies, `sed`, as serve-ezviz's 6m/9m/11m): `-max_interleave_delta 0.5s` in
-  `output.py` → S1 FAIL (no producer); `on_video` returning `[]` (no silence) → S3(b) FAIL; the anchor `+ 5760` → S2
+  `output.py` → S1 FAIL (no producer); `on_video` returning `[]` (no silence) → S3(b) FAIL; the anchor ~~`+ 5760`~~
+  *(rev 6a, c1)* off by two audio frames (`+ 11520`), added after the never-backwards floor → S2
   FAIL; for S3(d): Task 1's wall-clock option removed from `INPUTS["generic"]` → `restart-gate: FAIL`; the fake with
   `--desc43-sessions 1,1,1,1,1` (no silent session) → `restart-gate: FAIL P0` (A3 I1: exec mode's order check);
   `--starts-ledger` pointed at an empty file → exit 2, INVALID (A3 I1).
