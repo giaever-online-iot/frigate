@@ -16,10 +16,26 @@ record args and retention are configuration.
 differential tests against the pinned wheel), the snap's ffmpeg n8.1.1 and go2rtc 1.9.14 (laptop tests), bash
 (hook, go2rtc-run, make-config, e2e tests), unittest.
 
-**Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, *(rev 5)* revision 6 (b78b22a, this
-commit's parent; revision 5 was 3164ddf), for re-approval by a fresh reviewer; revision 4 (f113a58) was approved by him on 2026-12-09. Read it
+**Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, *(rev 6)* revision 7 (69c3ac3, this
+commit's parent; revision 6 was b78b22a, revision 5 3164ddf), for a scoped re-check by the same reviewer; revision 4 (f113a58) was approved by him on 2026-12-09. Read it
 with this plan; every D-number and S-number below is the spec's. "Findings R*n*" is `docs/w25-findings.md`'s own
 numbering; "Risk R8" is the spec's §10.
+
+**Revision 6 (2026-12-10):** the re-check of revision 5 (slot 7, `docs/superpowers/reviews/2026-12-10-w25-rev6-rereview.md`
+on `review/w25-rev5` at 60d7e05: plan 9179794 approve_with_changes) and the controller's ruling on N4; spec
+revision 7 carries the spec side. It takes exactly the re-check's items; each change is marked *(rev 6)*, and the
+fix log's last entry maps them:
+- **C1:** Task 11 Step 8 no longer expects the consumer to die at a slow restart; H3 no longer says an outage over
+  10 s trips Frigate's `-timeout`.
+- **N1, n3:** the handover allowance is a shape (the 39-43 s window, the audio stream, each step back at most one
+  AAC frame, `HANDOVER_MAX=16`), and the evidence line prints every line (Task 11 Steps 7, 9, 10; Task 13 Part C).
+- **N2:** Task 13 Part C Step 3's second arm is the one-option cut (S3dm1's private `restart_gate.py` without
+  `-use_wallclock_as_timestamps 1`), 6 + 6 runs.
+- **N3:** Task 12c Step 3's done-check is scoped to W-25's files, and the test's header gets the new wording.
+- **N4 (ruling):** H3 classifies a restart by its end event: `stop` is a restart, any other end budget-delayed.
+- **N5:** `k2_check.py` checks its checkout with `probe.child_import_error(sys.executable)`.
+- **n1, n2, n6:** K1's four numbers are checked; Task 12b Step 4's shellcheck expectation; H3 reads segment starts
+  from the cache names. **n4:** accepted as is (S3dm4's sleep stays before `h = Helper(...)`).
 
 **Revision 5 (2026-12-10):** the re-review of revision 4 (slot 7, ce31bb8: spec revision 5 approve_with_changes,
 plan 0aae29d **revise**) and the controller's rulings on it; spec revision 6 carries the spec side. The reviewer ran
@@ -1856,10 +1872,15 @@ check "K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset li
   settings:
 
 ```bash
-# rev 5, spec D19 (rev 6), review I6: at most this many K1 lines at the Frigate-shaped consumer's real-to-silence
-# handover (audio, 39-43 s, at most one AAC frame back). Task 13 Part C sets 0, or keeps 1 with the reason written here.
-HANDOVER_MAX=1
+# rev 5, spec D19 (rev 7), review I6, re-check N1: the handover's shape at the Frigate-shaped consumer's real-to-silence
+# handover: every line on the audio stream, in 39-43 s, each at most one AAC frame back (t.py k1), and at most this many
+# in all: the fill's first burst, 16 frames at 16 kHz. Task 13 Part C sets 0, or keeps 16 with the reason written here.
+HANDOVER_MAX=16
 ```
+
+  *(rev 6, re-check N1)* ~~`HANDOVER_MAX=1`~~: the re-check's second S3(b) run logged 4 lines at 40.3 s, one burst
+  (three with the same `current:`), and a count of 1 failed it. The window, the stream and the one-frame step stay
+  in `t.py k1` as written above; the self-check's `3 1` is unchanged.
 
   In `scen_S3b`, the count becomes K1's, the raw count stays as evidence, and a mutant's check names its own id:
 
@@ -1867,14 +1888,20 @@ HANDOVER_MAX=1
   wr=$(grep -Eic 'non monotonically|non-monotonic|backward|timestamp|queue input' "$E/s3b.fresh.err" "$E/s3b.frigate.err" | awk -F: '{s+=$NF} END {print s+0}')
   read -r fn fh <<< "$(t k1 "$FP" "$E/s3b.fresh.err" "$E/s3b.fresh.fc")"           # rev 5: "n h" (I6)
   read -r gn gh <<< "$(t k1 "$FP" "$E/s3b.frigate.err" "$(find "$E/segs" -name '*.mp4' | sort | head -n 1)")"
-  wn=$((fn + fh + gn)); wh=$gh                       # the allowance is the Frigate-shaped consumer's only
-  echo "evidence - $id: K1 lines: fresh $fn+$fh, frigate $gn, at the handover $wh; $(grep -h 'Non-monotonic DTS' "$E/s3b.frigate.err" | grep -o 'previous: [0-9]*, current: [0-9]*' | tail -n 3 | tr '\n' ';')"
+  k1ok=1; for x in "$fn" "$fh" "$gn" "$gh"; do [[ "$x" =~ ^[0-9]+$ ]] || k1ok=0; done   # rev 6 (n1): a crashed `t k1` fails closed
+  if [ "$k1ok" = 1 ]; then wn=$((fn + fh + gn)); wh=$gh; else wn=k1_error; wh=k1_error; fi   # the allowance is the Frigate-shaped consumer's only
+  echo "evidence - $id: K1 lines: fresh $fn+$fh, frigate $gn, at the handover $wh; $(grep -h 'Non-monotonic DTS' "$E/s3b.frigate.err" | grep -o 'previous: [0-9]*, current: [0-9]*' | tr '\n' ';')"   # rev 6 (n3): every line, no tail
   # ... info gains "; timestamp warnings $wn after K1's window, $wh at the handover ($wr raw)"
-    check "S3(b): no timestamp warning after K1's 2-s window at either consumer, at most $HANDOVER_MAX at the Frigate-shaped consumer's real-to-silence handover (A3 m5, spec D19 rev 6) [$wr raw; handover $wh]" \
-      "0 1" "$wn $([ "$wh" -le "$HANDOVER_MAX" ] && echo 1 || echo 0)"
+    check "S3(b): no timestamp warning after K1's 2-s window at either consumer; at the Frigate-shaped consumer's real-to-silence handover only the burst's shape (audio, 39-43 s, each at most one AAC frame back, at most $HANDOVER_MAX) (A3 m5, spec D19 rev 7) [$wr raw; handover $wh]" \
+      "0 1" "$wn $([ "$k1ok" = 1 ] && [ "$wh" -le "$HANDOVER_MAX" ] && echo 1 || echo 0)"
   # else branch:
-    check "$id: S3(b)'s own verdict (with K1's A3 m5 count) is FAIL with the $mut mutant [$info]" 0 "$([ "$pred" = 1 ] && [ "$wn" = 0 ] && [ "$wh" -le "$HANDOVER_MAX" ] && echo 1 || echo 0)"
+    check "$id: S3(b)'s own verdict (with K1's A3 m5 count) is FAIL with the $mut mutant [$info]" 0 "$(if [ "$k1ok" != 1 ]; then echo k1_error; elif [ "$pred" = 1 ] && [ "$wn" = 0 ] && [ "$wh" -le "$HANDOVER_MAX" ]; then echo 1; else echo 0; fi)"
 ```
+
+  *(rev 6, re-check n1)* `read` leaves `fn`/`fh` (or `gn`/`gh`) empty if `t k1` crashes, and `$((…))` reads empty
+  as 0, so the fresh side failed open. `k1ok` checks that all four are numbers; when one is not, both checks get
+  `k1_error` and fail. *(rev 6, re-check n3)* The evidence line prints every `Non-monotonic DTS` line of the
+  Frigate-shaped consumer (`tail -n 3` hid one of the re-check's four handover lines).
 
   The K1 mutant that shows the window still catches a break: **S3bm2**, a private copy without `-muxdelay 0`.
   `mkenv` gains the case
@@ -1938,18 +1965,23 @@ open(p, "w").write(s.replace(a, line + "\n" + a))' "$1/main.py" "$SLOW"
 ```
 
   run as `scen_S3d S3dm4 slowrestart` in the S3(d) mutant wave; `EXPECTED` +3. Expected (not dry-run): each restart
-  leaves about 12 s + the launch (1.5 s with K2) without a stream, so P3b fails. The Frigate-shaped consumer may also
+  leaves about 12 s + the launch (1.5 s with K2) without a stream, so P3b fails. ~~The Frigate-shaped consumer may also
   die of its 10-s read timeout at the first slow restart (spec D15's side fact); then the stall runs to the end of
-  the run and the verdict is FAIL all the same. If this mutant passes, or the run is INVALID, STOP and report.
+  the run and the verdict is FAIL all the same.~~ *(rev 6, re-check C1: struck; in the re-check's run the consumer
+  survived four 13.0-13.5-s outages, and nothing depends on it; spec D15 rev 7.)* If this mutant passes, or the run
+  is INVALID, STOP and report.
 
 - [ ] **Step 9: Un-mark the header.** Once Step 10's run is all `ok`, replace the EXPECTED TO FAIL block of
   `serve-ezviz-audio.test.sh` with: "S3(d)'s bounds are spec D15's (a segment at least every 20 s, no detect stall
   over 10 s: one helper restart, measured on the video-only helper, findings R8 A); S3(b)'s timestamp count leaves
   out each consumer's 2-s start-up window (K1, spec D19); the push packs one AAC frame per RTP packet (`-muxdelay 0`,
   spec D17)." Add `S3bm2` (`MUXDELAY = []`) and `S3dm4` ~~(a 12-s probe)~~ *(rev 5: every restart 12 s slower)* to
-  the header's mutant list. *(rev 5)* The header also says: "S3(b) allows at most HANDOVER_MAX (1) K1 line at the
+  the header's mutant list. *(rev 5)* The header also says: ~~"S3(b) allows at most HANDOVER_MAX (1) K1 line at the
   Frigate-shaped consumer's real-to-silence handover, the re-review's measured line, until plan Task 13 Part C has
-  found its cause (spec D19)." Update the check-count comment and `EXPECTED` (+1 K1 self-check, +3 S3bm2, +3 S3dm4 =
+  found its cause (spec D19)."~~ *(rev 6, re-check N1)* "S3(b) allows, at the Frigate-shaped consumer's
+  real-to-silence handover only, the burst's shape: K1 lines on the audio stream in 39-43 s, each a step back of at
+  most one AAC frame, at most HANDOVER_MAX (16, the fill's first burst) in all, until plan Task 13 Part C has found
+  its cause (spec D19)." Update the check-count comment and `EXPECTED` (+1 K1 self-check, +3 S3bm2, +3 S3dm4 =
   +7). shellcheck 0.11, default and CI flags: no output.
   *(rev 5)* **A knob to run one scenario** (Task 13 Part C and Task 14 Step 0 use it), right before the waves:
 
@@ -1973,14 +2005,18 @@ fi
 - [ ] **Step 10: Run it** (after Task 12a): `flock -w 3600 /tmp/claude-1000/chim-suites.lock bash
   tests/ezviz/serve-ezviz-audio.test.sh`. Expected: every check `ok`, the count line `ok`: S1, S2 at both consumers
   within 100 ms (findings R8 B: 60 ms fresh, 25-32 ms Frigate-shaped), S3(a)-(c), S3(b)'s K1 count 0 *(rev 5,
-  review I6: outside the handover; at the handover at most `HANDOVER_MAX` = 1, and the `evidence - S3b: K1 lines`
-  line is copied into the findings whatever it shows, for Task 13 Part C)*, the gate
+  review I6: outside the handover; at the handover ~~at most `HANDOVER_MAX` = 1~~ *(rev 6, re-check N1)* only the
+  burst's shape (audio, 39-43 s, each at most one AAC frame back, at most `HANDOVER_MAX` = 16), and the
+  `evidence - S3b: K1 lines` line, every line of it, is copied into the findings whatever it shows, for Task 13
+  Part C)*, the gate
   S3(d) `PASS`, S3(e), and every mutant's verdict FAIL: S1m, S2m (now a discriminating mutant, since S2 itself
   passes), S3bm, S3bm2, S3dm1-S3dm4. **If S3(d) fails with D15's bounds: STOP**, record the runs in
   `docs/w25-findings.md`, report on the item; the spec goes back to review. Record the verdict lines in
   `docs/w25-findings.md` as a new section "R9. Gate S3(d) with spec revision 5" (the run's `evidence -` lines and
-  the gate's lines, as R7 did). *(rev 5)* **If S3(b) has a K1 line anywhere but the handover, or more than 1 there:
-  STOP**, record it and report: that is not the measured exception (spec D19).
+  the gate's lines, as R7 did). *(rev 5)* **If S3(b) has a K1 line anywhere but the handover, ~~or more than 1
+  there~~** *(rev 6, re-check N1)* **or a handover line outside the shape (not audio, outside 39-43 s, a step back of
+  more than one AAC frame), or more than `HANDOVER_MAX` (16) there: STOP**, record it and report: that is not the
+  measured exception (spec D19).
 
 - [ ] **Step 11: Commit** — `git add tests/ezviz/restart_gate.py tests/ezviz/test_restart_gate.py
   tests/ezviz/serve-ezviz-audio.test.sh docs/w25-findings.md` and `git commit -m "test(ezviz): W-25 end to end passes
@@ -2383,10 +2419,17 @@ limits60() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '
 
     (`slowrestart` and `SLOW` are Task 11 Step 8's.) The `mkenv` comment names the new form: "budget (S3(d): constants.py
     SPACING_S 1, LADDER_S (1, 1, 1), and a ceiling-60 limits.json, W-33)". Task 11's interface text about "exactly
-    three constants" now reads "two constants and a `limits.json`".
+    three constants" now reads "two constants and a `limits.json`". *(rev 6, re-check N3)* So does the header comment
+    at `serve-ezviz-audio.test.sh:18`: ~~"whose constants.py differs in exactly three lines (CAP_ATTEMPTS 100,
+    SPACING_S 1, LADDER_S (1, 1, 1))"~~ → "whose constants.py differs in exactly two lines (SPACING_S 1, LADDER_S
+    (1, 1, 1)) and whose state holds a ceiling-60 limits.json (W-33)".
   - Any test helper of W-25's that calls `policy.decide` passes `limits=` as W-33's own tests do. Task 12b's code is
     already written that way.
-  - `git grep -n CAP_ATTEMPTS -- spike tests` prints nothing afterwards.
+  - ~~`git grep -n CAP_ATTEMPTS -- spike tests` prints nothing afterwards.~~ *(rev 6, re-check N3)* The done-check
+    is scoped to W-25's files: `git grep -n CAP_ATTEMPTS -- spike tests ':!tests/ezviz/frozen_d495a0c'
+    ':!tests/ezviz/test_runtime.py'` prints nothing afterwards. W-33's frozen copy (`frozen_d495a0c/constants.py`,
+    `policy.py`, imported by `test_helper_w27.py`) and `test_runtime.py` (which asserts the name is gone from the
+    live package) keep `CAP_ATTEMPTS` by design; they are W-33's files and are not edited (this task's own rule).
 - [ ] **Step 4: Run, all green, under the lock:** the whole helper suite (`"$PY" -m unittest discover -s tests/ezviz
   -p 'test_*.py'`), `tests/hub/ezviz-ledger.test.sh`, `tests/ezviz/probe-run.test.sh`, `tests/configure-ezviz.test.sh`,
   `tests/ezviz/serve-ezviz.test.sh` (W-33 changed it), `tests/ezviz/restart-gate.test.sh`, the whole
@@ -2695,6 +2738,7 @@ sys.path.insert(0, str(HERE.parents[1] / "spike" / "ezviz"))
 sys.path.insert(0, str(HERE))                    # -I leaves the script's own directory off sys.path
 from ezviz_source import constants as C, ledger, limits, policy  # noqa: E402  (limits: W-33)
 import restart_gate                                       # noqa: E402  tools(), free_port()
+import probe                                              # noqa: E402  child_import_error() (rev 6, re-check N5)
 
 K2_MIN_CEILING = 12               # rev 5: GB's probe login + 10 K2 sessions + 1 retry inside one hour (spec 7.1)
 LAYOUT = {1: "mono", 2: "stereo"}
@@ -2863,11 +2907,8 @@ def main(argv=None) -> int:
     ap.add_argument("sessions", type=int, choices=range(1, 100))
     ap.add_argument("mode", choices=("strict", "silent-ok"))
     a = ap.parse_args(argv)
-    own = HERE.parents[1] / "spike" / "ezviz" / "ezviz_source"     # the helper must be THIS checkout's (probe.py S3)
-    got = subprocess.run([sys.executable, "-I", "-B", "-c", "import ezviz_source; print(ezviz_source.__file__)"],
-                         capture_output=True, text=True, timeout=60).stdout.strip()
-    if not got or Path(got).resolve().parent != own:
-        print("k2-check: wrong_checkout", flush=True)
+    if probe.child_import_error(sys.executable):                    # the helper must be THIS checkout's (probe.py S3)
+        print("k2-check: wrong_checkout", flush=True)                # rev 6 (re-check N5): through test_checkout's guard
         return 2
     ok_pub = ("off",) if a.switch == "off" else (("on", "silent") if a.mode == "silent-ok" else ("on",))
     work = Path(tempfile.mkdtemp(prefix="k2-"))
@@ -2923,7 +2964,14 @@ if __name__ == "__main__":
 ```
 
 - [ ] **Step 4: Run them, see them pass:** `test_k2_check.py` (6 tests in 3 classes), `bash
-  tests/ezviz/k2-check.test.sh`, shellcheck 0.11 on both shell files. Then **a dry run against the fake camera** (no
+  tests/ezviz/k2-check.test.sh`, shellcheck 0.11 on both shell files. *(rev 6, re-check N5)* Also
+  `test_checkout.py` (its `test_every_isolated_child_goes_through_the_guard` refuses a module that runs
+  `sys.executable, "-I"` itself, which is why `main()` calls `probe.child_import_error`). *(rev 6, re-check n2)*
+  shellcheck: with CI's flags (`--severity=warning -x -e SC2148,SC2034,SC2164`), no output on either file; with
+  default flags, `k2-check.sh` may show only info-level notes. It already carries the `# shellcheck
+  source=tests/hub/lib-cameras.sh` directive (Step 3), and shellcheck 0.11 without `-x` still prints SC1091 (info)
+  for it, as it does for `probe-run.sh`, which carries the same directive (measured 2026-12-10). Any warning or error
+  at default flags fails the step. Then **a dry run against the fake camera** (no
   real camera; *(rev 5)* each command under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`, since the tool takes
   no lock): a fresh temp state dir, a camera dir with one
   `cam1.conf` for `fakecam.py --code QZFAKECODEA --real-shape --es <clip> --audio <tone.adts>` on 127.0.0.1 (the
@@ -3165,14 +3213,16 @@ def played_states(log_states: list, ledger_states: list):
 #### Task 13 Part C (rev 5, review I6; spec D19 rev 6): the real-to-silence handover
 
 **Files:** Test `tests/ezviz/test_audio.py`; `tests/ezviz/serve-ezviz-audio.test.sh` (`HANDOVER_MAX`, a `tap`
-helper, a `W25_FCMD_INPUT` knob); Modify `spike/ezviz/ezviz_source/audio.py` **only if** the cause is there;
+helper, a ~~`W25_FCMD_INPUT`~~ *(rev 6, re-check N2)* `W25_FCMD_NOWALL` knob); Modify `spike/ezviz/ezviz_source/audio.py` **only if** the cause is there;
 `docs/w25-findings.md`. One subagent after Part B; its own commit and review.
 
 **The line (review I6, 1 of 1 run):** at the Frigate-shaped consumer, `[aost#0:1/copy] Non-monotonic DTS; previous:
 644782, current: 644780`, at 40.3 s, where the fake's second audio gap (`--audio-gap 40:30`) starts and the helper
 hands over from real audio to the silence fill; a 2-tick (0.125 ms) step back. The fresh consumer had 0. Task 11
-Step 10 allows at most 1 such line (`HANDOVER_MAX=1`); this part finds the cause and sets it to 0, or keeps it
-with the reason.
+Step 10 allows ~~at most 1 such line (`HANDOVER_MAX=1`)~~ *(rev 6, re-check N1)* the burst's shape (audio, 39-43 s,
+each at most one AAC frame back, at most `HANDOVER_MAX=16`); this part finds the cause and sets it to 0, or keeps it
+with the reason. *(rev 6, re-check N1)* The re-check's second run logged 4 lines there (one burst); with `generic`
+the counts so far are 1, 0 and 4 in 3 runs, with `restream` 0 in 1.
 
 **What "our code" is here:** the helper (`AudioTrack`'s PTS, `TsMuxer`'s TS) and the helper's ffmpeg with the argv
 the spec pins (the encode, `-muxdelay 0`). Outside our code: go2rtc's relay and the consumer's own time stamping
@@ -3236,23 +3286,46 @@ tap() {
     39-43 s must be exactly 1024. A shorter step there is the helper's ffmpeg (its encode or its RTP packing, the
     argv the spec pins): our code, but not the helper's Python. **STOP** and report the numbers to the controller:
     the fix changes the pinned argv, which is a spec decision.
-  - If the push is clean: the Frigate-shaped consumer with and without wall-clock time stamps. A knob in `t.py`'s
+  - If the push is clean: the Frigate-shaped consumer with and without wall-clock time stamps. ~~A knob in `t.py`'s
     `fcmd`: `restart_gate.frigate_cmd(ff, url, os.environ.get("W25_FCMD_INPUT", "generic"), segdir)` (default
     `generic`: no change; `restream` drops the wall-clock option). Run `scen_S3b S3b none` three times with
-    `W25_FCMD_INPUT=restream` and three more with the default, and count the handover lines (`evidence - S3b: K1
-    lines … at the handover <h>`).
+    `W25_FCMD_INPUT=restream` and three more with the default~~ *(rev 6, re-check N2: `restream` differs from
+    `generic` in four options, so it cannot isolate the wall clock)*. The second arm is the one-option cut: S3dm1's
+    private `restart_gate.py`, the real one with only `-use_wallclock_as_timestamps 1` cut from `INPUTS["generic"]`.
+    A knob in `scen_S3b`, around its `fcmd` call (default unset: no change; add `d` to `scen_S3b`'s `local` line):
+
+```bash
+  local fdir=$REPO/tests/ezviz
+  if [ "${W25_FCMD_NOWALL:-}" = 1 ]; then   # rev 6 (re-check N2): S3dm1's one-option cut, for Task 13 Part C
+    mkdir -p "$E/rg"; cp "$REPO/tests/ezviz/restart_gate.py" "$E/rg/restart_gate.py"
+    sed -i 's/, "-use_wallclock_as_timestamps", "1"\],$/],/' "$E/rg/restart_gate.py"
+    d=$(diff "$REPO/tests/ezviz/restart_gate.py" "$E/rg/restart_gate.py")
+    check "$id: private restart_gate.py = the real one with only -use_wallclock_as_timestamps 1 cut from INPUTS[\"generic\"] (W25_FCMD_NOWALL) [$(printf '%s' "$d" | grep '^>' | tr -s ' ')]" \
+      "1 1 1" "$(printf '%s\n' "$d" | grep -c '^>') $(printf '%s\n' "$d" | grep -c '^<.*"-use_wallclock_as_timestamps", "1"\],$') $(printf '%s\n' "$d" | grep -c '^>.*"-timeout", "10000000"\],$')"
+    fdir=$E/rg
+  fi
+  mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$fdir")
+```
+
+    (`fcmd` puts its 4th argument first on `sys.path`, and `restart_gate.py` imports only the standard library, so
+    the private copy is the one imported; the `sed` and the diff check are `scen_S3d`'s `nowallclock` lines.) Run
+    `scen_S3b S3b none` six times with `W25_FCMD_NOWALL=1` and six times with the default, alternating, each through
+    `W25_ONLY` under the lock (about 1.5 min each), and count the handover lines (`evidence - S3b: K1 lines … at the
+    handover <h>`) of all 12 runs.
 
 - [ ] **Step 4: The verdict, written into the test's `HANDOVER_MAX` comment and the findings ("R11. The
   real-to-silence handover").**
   - **The cause was ours** (Step 1 or 2): fixed with its failing test first. Set `HANDOVER_MAX=0`, then run the whole
     `serve-ezviz-audio.test.sh` under the lock: S3(b) `ok` with 0 lines.
   - **Outside our code:** the helper's TS and the push are clean, and the line shows only with `generic` (wall clock)
-    and never with `restream` across the 3 + 3 runs. Keep `HANDOVER_MAX=1`; the comment says why: "the helper's TS
+    and never with ~~`restream` across the 3 + 3 runs~~ *(rev 6, re-check N2)* the one-option cut across the 6 + 6
+    runs. Keep `HANDOVER_MAX=16` *(rev 6, re-check N1; was 1)*; the comment says why: "the helper's TS
     and the pushed stream step exactly one frame here; the consumer's wall-clock stamps (Frigate's
     `preset-rtsp-generic`, chosen by D14 2b) make the step back. The silence fill writes the gap's first second at
     once when the gap opens (spec §5.5), so its frames arrive together, which wall-clock stamping cannot spread."
-  - **Not reproduced** in the 6 runs, or the line also shows with `restream` while the helper's TS and the push are
-    clean: no cause is named. Report the runs to the controller; `HANDOVER_MAX` stays 1 until he rules (the
+  - **Not reproduced** in the ~~6~~ *(rev 6)* 12 runs, or the line also shows with ~~`restream`~~ *(rev 6, N2)* the
+    one-option cut while the helper's TS and the push are clean: no cause is named. Report the runs to the
+    controller; `HANDOVER_MAX` stays ~~1~~ *(rev 6, N1)* 16 until he rules (the
     ruling allows a tolerance only for a cause outside our code).
   - Commit: `test(ezviz): the real-to-silence handover, cause and allowance (W-25 review I6, spec D19)`; any fix to
     `audio.py` is its own commit before it, `fix(ezviz): …`.
@@ -3399,9 +3472,13 @@ Step 1, the deploy waits for the deferred K2 check)*.
   and no review item leaves no segment in storage.
   *(rev 5, review m1; spec D15 rev 6)* Three readings change:
   - **The hub's outage, not the laptop's 8 s.** From the hub's ledgers (read-only; ledgers hold no host, serial or
-    login), per camera: for every `published` record whose session's `attempt` came within 120 s of the previous
-    end record (a restart, not a budget wait), the time from that end to the `published`. Two sets: the W-23 soak's
-    sessions (no K2) and the sessions since the deploy (K2). The command:
+    login), per camera: for every `published` record ~~whose session's `attempt` came within 120 s of the previous
+    end record (a restart, not a budget wait)~~ *(rev 6, re-check N4, the controller's ruling: classified by the
+    previous session's end event. A `stop` end (go2rtc stopped the helper) is a **restart**; any other end
+    (`session_end`, `net_fail`, `output_end`, …) is **budget-delayed**, because W-33's ladder makes the next login
+    after it wait `LADDER_S[0]`, 60 s, by design; a 120-s cutoff counted those waits as outages)*, the time from that
+    end to the `published`. Two sets: the W-23 soak's sessions (no K2) and the sessions since the deploy (K2). The
+    command:
 
 ```bash
 for c in cam1 cam2; do
@@ -3411,30 +3488,36 @@ import statistics, sys
 from ezviz_source import constants as C
 from ezviz_source.ledger import parse
 cam, since = sys.argv[1], float(sys.argv[2])
-recs, out, end, att = parse(sys.stdin.buffer.read()), {"before": [], "since": []}, None, None
+recs, out, end, end_ev, att = parse(sys.stdin.buffer.read()), {}, None, None, None
 for r in recs:
     if r["ev"] in C.END_EVENTS:
-        end = r["t"]
+        end, end_ev = r["t"], r["ev"]
     elif r["ev"] == "attempt":
         att = r["t"]
-    elif r["ev"] == "published" and end is not None and att is not None and 0 <= att - end <= 120:
-        out["since" if r["t"] >= since else "before"].append(r["t"] - end)
-for k, v in out.items():
-    print("outage %s %s: n=%d median=%s max=%s" % (cam, k, len(v), "%.1f" % statistics.median(v) if v else "-",
-                                                   "%.1f" % max(v) if v else "-"))
+    elif r["ev"] == "published" and end is not None and att is not None and att >= end:
+        kind = "restart" if end_ev == "stop" else "delayed:" + end_ev     # rev 6 (re-check N4): by the end event
+        out.setdefault((kind, "since" if r["t"] >= since else "before"), []).append(r["t"] - end)
+for (kind, k), v in sorted(out.items()):
+    print("outage %s %s %s: n=%d median=%.1f max=%.1f" % (cam, kind, k, len(v), statistics.median(v), max(v)))
 ' "$c" <the deploy epoch>
 done
 ```
 
-    The hub's P2 bound is `10 + idr.max_s + max(8, the larger max)` s; P3b's 10 s stays, and an outage over 10 s on
-    the hub is reported as a finding at once (it trips Frigate's own `-timeout`, spec D15).
-  - **A restart the budget delays** (the spacing, the ladder: its `attempt` more than 120 s after the end) is judged
-    apart: its gap against `10 + idr.max_s + that restart's own end-to-`published` time`.
+    The hub's P2 bound is `10 + idr.max_s + max(8, the larger max)` s *(rev 6, N4: the larger `restart` max)*; P3b's
+    10 s stays, and a `restart` outage over 10 s on the hub is reported as a finding at once ~~(it trips Frigate's own
+    `-timeout`, spec D15)~~ *(rev 6, re-check C1: D15's bound, not Frigate's limit; spec D15 rev 7)*.
+  - **A restart the budget delays** (~~the spacing, the ladder: its `attempt` more than 120 s after the end~~
+    *(rev 6, N4)* any `delayed:<end event>` line: an end other than `stop`) is judged apart: its gap against
+    `10 + idr.max_s + that restart's own end-to-`published` time`.
   - **Segments under Q5 option 1** (`continuous.days: 0`): a segment without motion never reaches storage, so the
-    gaps are read in Frigate's segment cache: every 5 s for 10 minutes, `ls --full-time` of
-    `/tmp/snap-private-tmp/snap.frigate/tmp/cache` on the hub (`FRIGATE_CACHE_DIR=/tmp/cache` in the snap's private
-    tmp; docs/m2-findings.md; the path is confirmed on the hub before the first reading), each camera's `.mp4` files
-    by the time each is first seen.
+    gaps are read in Frigate's segment cache: every 5 s for 10 minutes, ~~`ls --full-time`~~ *(rev 6, re-check n6)*
+    `ls` of `/tmp/snap-private-tmp/snap.frigate/tmp/cache` on the hub (`FRIGATE_CACHE_DIR=/tmp/cache` in the snap's
+    private tmp; docs/m2-findings.md; the path is confirmed on the hub before the first reading), each camera's
+    `.mp4` files ~~by the time each is first seen~~ *(rev 6, re-check n6)* by the start time in each name: Frigate
+    names a cache segment `<camera>@<start>.mp4` with `CACHE_SEGMENT_FORMAT` `%Y%m%d%H%M%S%z` (Frigate 0.18.2
+    `frigate/const.py`, `config/camera/camera.py`; `record/maintainer.py` parses it back), so the gaps come from the
+    names, to the second, with no sampling race; the 5-s listing only has to see each name once before Frigate moves
+    or drops it.
 - **H4 (S8, S9 «his ears»).** He listens in Frigate's live view and in HA. Before S9 the agent records HA's `go2rtc:`
   configuration, the integration's WebRTC option and the path (a), (b) or (c).
 - **H5 (S10).** The 24-hour soak with sound on: W-23 S8's bounds (except 24/7 coverage), `skew_ms` within ±200 ms,
@@ -3548,3 +3631,23 @@ place.
 
 Not changed: Task 12a's code, Task 13 Part B's Steps 1-5, D15's code and D18 (the review found them sound; D18
 accepted). Nothing here touches `CAP_ATTEMPTS` or any login limit in the helper's code; Task 12c only merges W-33's.
+
+**Rev 6 (the re-check of revision 5: slot 7, `docs/superpowers/reviews/2026-12-10-w25-rev6-rereview.md` on
+`review/w25-rev5` at 60d7e05; spec b78b22a and plan 9179794 both approve_with_changes; the controller's ruling on
+N4).** Spec revision 7 (69c3ac3) carries the spec side. Every change is marked *(rev 6)* in place; nothing else
+changed.
+
+| Item | Ruling | Change | Where |
+|---|---|---|---|
+| C1 | as the re-check writes it | Step 8's "may also die … at the first slow restart" struck; H3's "(it trips Frigate's own `-timeout`)" struck, since it cites the sentence C1 corrects | Task 11 Step 8; H3; spec D15 |
+| N1 | bound the handover by its shape | `HANDOVER_MAX=16` (the fill's first burst, 16 frames at 16 kHz), with the 39-43 s window, the audio stream and the one-frame step already in `t.py k1`; S3(b)'s check text; Step 9's header sentence; Step 10's expectation and STOP rule; Part C's numbers and verdict | Task 11 Steps 7, 9, 10; Task 13 Part C; spec D19, S3(b) |
+| N2 | the one-option cut, 6 + 6 | `W25_FCMD_NOWALL`: S3dm1's private `restart_gate.py` as `fcmd`'s import directory, with S3dm1's diff check; `W25_FCMD_INPUT`/`restream` struck; 6 + 6 runs; the verdict's branches read the cut | Task 13 Part C (Files, Steps 3, 4) |
+| N3 | scope the done-check to W-25's files | `git grep` excludes `tests/ezviz/frozen_d495a0c` and `tests/ezviz/test_runtime.py` (W-33's, not edited); the header at `serve-ezviz-audio.test.sh:18` gets the two-constants-and-`limits.json` wording | Task 12c Step 3 |
+| N4 | classify by end event | H3's ledger reader: `stop` → `restart`, any other end → `delayed:<event>`, judged apart; P2's bound from the `restart` max; spec D15: "well under 10 s" only for go2rtc-driven restarts | H3; spec D15 |
+| N5 | `probe.child_import_error` | `k2_check.main()` checks its checkout with `probe.child_import_error(sys.executable)` (`import probe`); Step 4 runs `test_checkout.py` too | Task 12b Steps 3, 4 |
+| n1 | as written | `k1ok`: all four K1 numbers must be numbers, else both checks get `k1_error` | Task 11 Step 7 |
+| n2 | as written, with one correction | The plan's `k2-check.sh` already carries `# shellcheck source=tests/hub/lib-cameras.sh` (Task 12b Step 3). shellcheck 0.11 without `-x` prints SC1091 (info) for it anyway, as for `probe-run.sh`, which carries the same directive (measured 2026-12-10). So Step 4 states the expectation: CI flags, no output; default flags, info only | Task 12b Step 4 |
+| n3 | as written | the evidence line prints every `Non-monotonic DTS` line (no `tail -n 3`) | Task 11 Step 7 |
+| n4 | accepted as is | S3dm4's sleep stays before `h = Helper(...)` | — |
+| n5 | as written | (spec only) §13's K2 cost partly measured: 3 sessions in 2 min 28 s at 60-s spacing, about 9-10 min per camera | spec §13 |
+| n6 | as written | H3 takes each cache segment's start from its name (`<camera>@%Y%m%d%H%M%S%z.mp4`, Frigate 0.18.2), not from when the listing first sees it | H3 |
