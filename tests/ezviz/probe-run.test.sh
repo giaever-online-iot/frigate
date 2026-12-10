@@ -166,6 +166,11 @@ check "status creates nothing" 0 "$([ -e "$T/t2/envd/w23-probe-state" ] && echo 
 mkdir -p "$T/plant"; printf 'import sys\nsys.stderr.write("planted datetime ran\\n")\nraise SystemExit(9)\n' > "$T/plant/datetime.py"
 ( cd "$T/plant" && run t5 -- --status )
 check "status: a datetime.py in the cwd is never imported (rc, planted lines)" "0 0" "$(rc t5) $(grep -c planted "$T/t5.err")"
+# W-33 D8: --status passes the loaded limits, and an invalid limits.json (JSON true) does not break it
+printf 'true\n' > "$S/../limits.json"
+run t6 M7C_ENV_DIR="$T/t1/envd" PROBE_STATUS_NOW=1700000160 -- --status
+check "status with an invalid limits.json: exit 0" 0 "$(rc t6)"
+check "status with an invalid limits.json: exactly two lines" 2 "$(wc -l < "$T/t6.out")"
 
 # GA A1 diagnosis: PROBE_DIAG=1 puts --diag first in the probe's argv; anything else (or unset) leaves the argv as it was
 run d1 PROBE_DIAG=1 -- cam1 3 extend

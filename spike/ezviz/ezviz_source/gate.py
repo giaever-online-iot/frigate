@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import camfile, ledger, paths, policy, signals
+from . import camfile, ledger, limits, paths, policy, signals
 from . import constants as C
 
 
@@ -33,7 +33,7 @@ class Refused(Exception):
 def say(name: str, cls: str, *, attempt=None, next_in=None) -> None:
     line = f"ezviz-source {name}: {cls}"
     if attempt is not None:
-        line += f" attempt {attempt}/{C.CAP_ATTEMPTS} in window"
+        line += f" attempt {attempt}/{C.DEFAULT_LOGINS_PER_HOUR} in window"
     if next_in is not None:
         line += f" next allowed +{int(next_in)}s"
     sys.stderr.write(line + "\n")
@@ -74,13 +74,14 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
         cam = camfile.load(name, paths.camera_dir())
     except camfile.CameraFileError:
         raise Refused("config", C.EXIT_CONFIG) from None
+    lim = limits.load()
     signals.hook("pause_gate")
     lp = state / f"{name}.ledger"
     try:
         with ledger.Ledger(lp) as L:
             recs = L.records()
             t = now()
-            d = policy.decide(recs, t, latch_file=(state / f"{name}.latch").exists())
+            d = policy.decide(recs, t, latch_file=(state / f"{name}.latch").exists(), limits=lim)
             with signals.critical():
                 if d.synthetic is not None:
                     L.append(d.synthetic)

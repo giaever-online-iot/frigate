@@ -12,7 +12,7 @@ import unittest
 
 import fixtures
 from fixtures import Helper, HelperCase, evs, rec
-from ezviz_source import policy
+from ezviz_source import limits, policy
 
 H = 3600.0
 
@@ -51,11 +51,11 @@ class HelperS15(HelperCase):
         h.wait_exit(10)
         self.assertEqual(evs(h.new()), ["attempt", "login_ok", "published", "stop"])
         later = time.time() + 2 * H
-        self.assertEqual(policy.decide(h.ledger(), later, latch_file=False).cls, "ok")
+        self.assertEqual(policy.decide(h.ledger(), later, latch_file=False, limits=limits.DEFAULT).cls, "ok")
         one_more = p2_end(later - 60)
-        self.assertNotEqual(policy.decide(h.ledger() + one_more, later, latch_file=False).cls, "latched")   # row 1
+        self.assertNotEqual(policy.decide(h.ledger() + one_more, later, latch_file=False, limits=limits.DEFAULT).cls, "latched")   # row 1
         seeded = h.ledger()[:h.base]
-        self.assertEqual(policy.decide(seeded + one_more, later, latch_file=False).cls, "latched")  # control: row 3
+        self.assertEqual(policy.decide(seeded + one_more, later, latch_file=False, limits=limits.DEFAULT).cls, "latched")  # control: row 3
 
     def test_rtp_mode_feeds_ffmpeg_mpegts_stamped_with_the_camera_ts(self):  # W-23 T21, TIMESTAMP_MODE "rtp"
         from test_mpegts import pes_list

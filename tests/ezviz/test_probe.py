@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 import fixtures
-from ezviz_source import policy
+from ezviz_source import limits, policy
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
@@ -184,7 +184,7 @@ class Probe(ProbeCase):
             fixtures.shift_ledger(self.tmp, 120)                           # past the 60 s spacing
         recs = self.ledger()
         self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"] * 3)
-        d = policy.decide(recs, time.time(), latch_file=False)
+        d = policy.decide(recs, time.time(), latch_file=False, limits=limits.DEFAULT)
         self.assertNotEqual(d.cls, "latched")                              # three P2 ends would latch (row 3)
         self.assertFalse(d.latch_now)
 

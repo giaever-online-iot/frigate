@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fixtures
 from fixtures import Helper, HelperCase, evs, rec
-from ezviz_source import policy
+from ezviz_source import limits, policy
 
 H = 3600.0
 
@@ -53,8 +53,8 @@ class HelperS14(HelperCase):
         self.assertEqual(evs(h.new()), ["attempt", "net_fail"])
         self.assertEqual(h.stats()["logins_ok"], 0)
         recs, later = h.ledger(), time.time() + 2 * H
-        self.assertEqual(policy.decide(recs, later, latch_file=False).cls, "ok")        # row still 2: no +1 ...
-        self.assertEqual(policy.decide(recs + p2_end(later - 60), later, latch_file=False).cls,
+        self.assertEqual(policy.decide(recs, later, latch_file=False, limits=limits.DEFAULT).cls, "ok")        # row still 2: no +1 ...
+        self.assertEqual(policy.decide(recs + p2_end(later - 60), later, latch_file=False, limits=limits.DEFAULT).cls,
                          "latched")                                                     # ... and no reset
 
     def test_sigterm_P2_is_start_timeout_with_row(self):                # E7
@@ -67,7 +67,7 @@ class HelperS14(HelperCase):
         h.wait_exit(10)
         self.assertEqual(h.rc, 0)
         self.assertEqual(evs(h.new()), ["attempt", "login_ok", "start_timeout"])
-        self.assertEqual(policy.decide(h.ledger(), time.time() + 2 * H, latch_file=False).cls, "latched")  # row 3
+        self.assertEqual(policy.decide(h.ledger(), time.time() + 2 * H, latch_file=False, limits=limits.DEFAULT).cls, "latched")  # row 3
 
     def test_sigterm_P3_is_stop_exit_0_within_5s(self):                 # E13, nit 4
         h = Helper(self.tmp, "cam1", [])
@@ -80,9 +80,9 @@ class HelperS14(HelperCase):
         self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"])
         self.assertNoSyn(recs)
         a = recs[0]["t"]
-        d = policy.decide(recs, recs[-1]["t"] + 1, latch_file=False)
+        d = policy.decide(recs, recs[-1]["t"] + 1, latch_file=False, limits=limits.DEFAULT)
         self.assertEqual((d.cls, d.next_allowed), ("budget_wait", a + 60))   # the spacing only: no ladder wait
-        self.assertTrue(policy.decide(recs, a + 60, latch_file=False).allow)
+        self.assertTrue(policy.decide(recs, a + 60, latch_file=False, limits=limits.DEFAULT).allow)
 
     def test_J1_sigterm_within_1s_of_login_ok_silent_camera(self):      # J1, nit 3
         h = Helper(self.tmp, "cam1", ["--silent-after-login"])

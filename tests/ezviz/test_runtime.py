@@ -27,7 +27,8 @@ class TestRuntime(unittest.TestCase):
         self.assertEqual(md.version("pyezvizapi"), "2.0.0")
 
     def test_budget_constants(self):
-        self.assertEqual((C.CAP_ATTEMPTS, C.WINDOW_S, C.SPACING_S, C.LADDER_S, C.LATCH_ROW), (3, 3600, 60, (60, 300, 900), 3))
+        self.assertEqual((C.WINDOW_S, C.SPACING_S, C.LADDER_S, C.LATCH_ROW), (3600, 60, (60, 300, 900), 3))
+        self.assertFalse(hasattr(C, "CAP_ATTEMPTS"))
 
     def test_limits_constants(self):
         self.assertEqual((C.DEFAULT_LOGINS_PER_HOUR, C.MAX_LOGINS_PER_HOUR, C.W23_LOGINS_PER_HOUR), (60, 60, 3))

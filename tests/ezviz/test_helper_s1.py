@@ -13,7 +13,7 @@ from unittest import mock
 
 import fixtures
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, Helper, HelperCase, evs, rec
-from ezviz_source import policy
+from ezviz_source import limits, policy
 
 
 class HelperS1(HelperCase):
@@ -64,7 +64,7 @@ class HelperS1(HelperCase):
         self.assertIn("ezviz-source cam1: net_fail", h.stderr)
         recs = h.ledger()
         self.assertEqual(evs(recs), ["attempt", "net_fail"])
-        d = policy.decide(recs, time.time(), latch_file=False)
+        d = policy.decide(recs, time.time(), latch_file=False, limits=limits.DEFAULT)
         self.assertEqual(d.attempts_in_window, 1)
         self.assertEqual(d.cls, "budget_wait")
 
@@ -175,7 +175,7 @@ class HelperS1(HelperCase):
                 rec(now - 600, "attempt"), rec(now - 599, "net_fail", 1.0)]
         fixtures.seed_ledger(self.tmp, seed)
         with self.assertRaises(TypeError):                               # control: this ledger does make decide raise
-            policy.decide(fixtures.read_ledger(self.tmp), now, latch_file=False)
+            policy.decide(fixtures.read_ledger(self.tmp), now, latch_file=False, limits=limits.DEFAULT)
         h = Helper(self.tmp, "cam1", [])
         h.wait_exit(15)
         self.assertEqual((h.rc, h.stderr), (75, "ezviz-source cam1: internal TypeError\n"))

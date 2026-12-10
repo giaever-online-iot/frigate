@@ -5,7 +5,6 @@ KEEPALIVE_FORM, KEEPALIVE_COUNT, STARTTIMEOUT_S and TIMESTAMP_MODE are set by Ta
 `chosen:` line these must equal (test_constants_match_findings). One part stays an estimate: KEEPALIVE_COUNT's render
 cap assumes the hub is 4 x slower than the laptop at rendering the plan; S5 measures the hub's publish time.
 """
-CAP_ATTEMPTS = 3
 WINDOW_S = 3600
 SPACING_S = 60
 LADDER_S = (60, 300, 900)

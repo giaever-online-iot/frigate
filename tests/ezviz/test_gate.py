@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from ezviz_source import ledger as ledger_mod, policy
+from ezviz_source import ledger as ledger_mod, limits, policy
 from fixtures import CANARIES, GOOD, Tree, gate_proc, run_gate
 
 NOW = time.time()
@@ -216,7 +216,7 @@ class TestGate(unittest.TestCase):
         added = ledger_mod.parse(after[len(before):])
         self.assertEqual([r["ev"] for r in added], ["attempt"], after)  # ...apart from the attempt
         self.assertTrue(after.endswith(b"\n"))
-        d = policy.decide(ledger_mod.parse(after), time.time() + 1, latch_file=False)
+        d = policy.decide(ledger_mod.parse(after), time.time() + 1, latch_file=False, limits=limits.DEFAULT)
         self.assertEqual((d.allow, d.cls, d.attempts_in_window), (False, "budget_wait", 1))   # counted next time
 
     def test_short_write_in_trim_refuses_and_keeps_the_attempt(self):

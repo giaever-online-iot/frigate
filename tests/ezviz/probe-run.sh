@@ -33,15 +33,16 @@ if [ "${1:-}" = "--status" ]; then
   PYTHONPATH="$HERE/../../spike/ezviz" "${PROBE_PYTHON:-python3}" -P -B -c '
 import sys, datetime
 from pathlib import Path
-from ezviz_source import ledger, policy
+from ezviz_source import ledger, limits, policy
 st, now = Path(sys.argv[1]), float(sys.argv[2])
+lim = limits.load(st.parent / "limits.json")
 for cam in ("cam1", "cam2"):
     try:
         recs = ledger.parse((st / (cam + ".ledger")).read_bytes())
     except OSError:
         recs = []
     att = [r["t"] for r in recs if r["ev"] == "attempt"]
-    d = policy.decide(recs, now, latch_file=(st / (cam + ".latch")).exists())
+    d = policy.decide(recs, now, latch_file=(st / (cam + ".latch")).exists(), limits=lim)
     if att:
         iso = datetime.datetime.fromtimestamp(int(max(att)), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         print("probe-state %s: last_attempt=%s age_s=%d latched=%d" % (cam, iso, int(now - int(max(att))), d.cls == "latched"))

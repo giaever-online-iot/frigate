@@ -37,6 +37,7 @@ read -r -d '' PY <<'EOF'
 import collections, datetime, re, sys, time
 sys.path.insert(0, sys.argv[1])
 from ezviz_source import constants as C
+from ezviz_source import limits
 from ezviz_source.ledger import LedgerDamaged, parse
 from ezviz_source.policy import decide, phase_of_open_session
 since = float(sys.argv[2])
@@ -68,7 +69,8 @@ for name in order:
         print(f"ledger {name}: damaged")
         bad = 1
         continue
-    latched = decide(recs, now, latch_file=c["latch"]).cls == "latched"   # T-END latch row, auth_fail, latch file
+    # latched does not depend on the ceiling; Task 9 of W-33 replaces this with the hub's limits.json
+    latched = decide(recs, now, latch_file=c["latch"], limits=limits.DEFAULT).cls == "latched"   # T-END latch row, auth_fail, latch file
     op = phase_of_open_session(recs) or "-"   # an open session is classed by T-END only at the next decision
     att = sorted(r["t"] for r in recs if r["ev"] == "attempt")
     mx = max((sum(1 for b in att if a <= b < a + 3600) for a in att), default=0)

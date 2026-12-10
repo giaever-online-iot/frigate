@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from fixtures import Tree
-from ezviz_source import policy, unlatch
+from ezviz_source import limits, policy, unlatch
 
 NOW = time.time()
 
@@ -63,7 +63,7 @@ class TestUnlatch(unittest.TestCase):
         (self.t.state / "cam1.latch").unlink()
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 1}}), "configure: ezviz cam1 unlatched\n")
         self.assertEqual(policy.decide([json.loads(x) for x in self.t.ledger().read_text().splitlines()],
-                                       time.time() + 7200, latch_file=False).cls, "ok")
+                                       time.time() + 7200, latch_file=False, limits=limits.DEFAULT).cls, "ok")
 
     def test_not_latched_prints_and_records_seen(self):
         (self.t.state / "cam1.latch").unlink()
@@ -78,7 +78,7 @@ class TestUnlatch(unittest.TestCase):
     def test_policy_after_unlatch_allows_when_budget_does(self):    # P6
         self.run_unlatch({"cam1": {"unlatch": 7}})
         recs = [json.loads(x) for x in self.t.ledger().read_text().splitlines()]
-        self.assertTrue(policy.decide(recs, time.time() + 1, latch_file=False).allow)
+        self.assertTrue(policy.decide(recs, time.time() + 1, latch_file=False, limits=limits.DEFAULT).allow)
 
     def test_damaged_ledger_untouched_when_no_new_value(self):      # R2-N10 note: ledger opened only for a NEW value
         bad = b"not json at all\n" + rec(-5, "attempt").encode()

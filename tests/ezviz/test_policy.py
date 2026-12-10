@@ -1,6 +1,8 @@
 import _path
 import unittest
 
+from ezviz_source import constants as C
+from ezviz_source.limits import Limits
 from ezviz_source.policy import decide, phase_of_open_session
 
 T0 = 1_800_000_000.0
@@ -24,8 +26,8 @@ def P1(t):
     return [R(t, "attempt"), R(t + 1, "net_fail")]
 
 
-def at(recs, t, latch_file=False):
-    return decide(recs, T0 + t, latch_file=latch_file)
+def at(recs, t, latch_file=False, ceiling=C.DEFAULT_LOGINS_PER_HOUR):
+    return decide(recs, T0 + t, latch_file=latch_file, limits=Limits(ceiling, "file"))
 
 
 class TestTEnd(unittest.TestCase):
@@ -97,9 +99,9 @@ class TestTEnd(unittest.TestCase):
 class TestBudget(unittest.TestCase):
     def test_fourth_attempt_in_60_min_refused(self):
         recs = P3(0, "stop", 60) + P3(70, "stop", 60) + P3(140, "stop", 60)
-        d = at(recs, 300)
+        d = at(recs, 300, ceiling=3)
         self.assertEqual((d.allow, d.cls, d.next_allowed, d.attempts_in_window), (False, "budget_wait", T0 + 3600, 3))
-        self.assertTrue(at(recs, 3600).allow)
+        self.assertTrue(at(recs, 3600, ceiling=3).allow)
 
     def test_attempt_within_60_s_refused(self):
         recs = P3(0, "stop", 20)
@@ -115,7 +117,7 @@ class TestBudget(unittest.TestCase):
         recs, got = [], []
         for t in (0, 61, 362, 3600):                                   # each attempt at its allowed time
             recs += [R(t, "attempt"), R(t + 1, "net_fail")]
-            got.append(at(recs, t + 2).next_allowed - T0)
+            got.append(at(recs, t + 2, ceiling=3).next_allowed - T0)
         self.assertEqual(got, [61, 362, 3600, 3661])                   # rung 3 (900 s) is inside the cap here
 
     def test_third_rung_waits_900(self):                               # older attempts: the cap does not bind
@@ -144,8 +146,8 @@ class TestBudget(unittest.TestCase):
 
     def test_unlatch_resets_row_and_ladder_not_cap(self):             # P6
         recs = P2(0, "start_timeout") + P2(600, "start_timeout") + P2(1200, "start_timeout")
-        self.assertEqual(at(recs, 1400).cls, "latched")
-        d = at(recs + [R(1209, "latch"), R(1300, "unlatch")], 1400)
+        self.assertEqual(at(recs, 1400, ceiling=3).cls, "latched")
+        d = at(recs + [R(1209, "latch"), R(1300, "unlatch")], 1400, ceiling=3)
         self.assertEqual((d.cls, d.next_allowed), ("budget_wait", T0 + 3600))
 
     def test_auth_fail_before_unlatch_no_longer_latches(self):
@@ -167,7 +169,7 @@ class TestBudget(unittest.TestCase):
 
     def test_unlatch_resets_ladder_when_cap_does_not_bind(self):       # P6
         recs = P2(0, "start_timeout") + P2(1000, "start_timeout") + P2(2000, "start_timeout", end_after=1500)
-        d = at(recs + [R(3500, "latch"), R(3600, "unlatch")], 3700)   # k=3 would wait until 4400; cap free
+        d = at(recs + [R(3500, "latch"), R(3600, "unlatch")], 3700, ceiling=3)   # k=3 would wait until 4400; cap free
         self.assertTrue(d.allow)
 
     def test_unlatch_resets_ladder_for_a_rung_after_it(self):          # P6, fix wave 1 S1
@@ -177,7 +179,7 @@ class TestBudget(unittest.TestCase):
         recs = [R(0, "attempt"), R(10, "net_fail"), R(3000, "attempt"), R(3010, "net_fail"),
                 R(6000, "attempt"), R(6001, "auth_fail"), R(6001, "latch"), R(6100, "unlatch"),
                 R(6200, "attempt"), R(6210, "net_fail")]
-        d = at(recs, 6300)
+        d = at(recs, 6300, ceiling=3)
         self.assertEqual((d.cls, d.next_allowed - T0), ("budget_wait", 6600))
 
     def test_relatch_after_unlatch_writes_latch_again(self):           # P9
@@ -185,6 +187,32 @@ class TestBudget(unittest.TestCase):
                 R(4100, "attempt"), R(4101, "auth_fail")]
         d = at(recs, 4200)
         self.assertEqual((d.cls, d.latch_now), ("latched", True))
+
+    def test_default_ceiling_60th_allowed_61st_refused(self):            # D6, S1
+        recs = []
+        for i in range(59):
+            recs += P3(i * 30, "stop", 20)                               # 30 s apart: only a ledger, not video's pace
+        d = at(recs, 1800)
+        self.assertEqual((d.allow, d.attempts_in_window), (True, 59))
+        recs += P3(59 * 30, "stop", 20)
+        d = at(recs, 1830)                                               # the spacing allows 1830
+        self.assertEqual((d.allow, d.cls, d.next_allowed, d.attempts_in_window), (False, "budget_wait", T0 + 3600, 60))
+
+    def test_ceiling_3_fourth_refused_default_allows(self):             # D6, S1
+        recs = P3(0, "stop", 60) + P3(70, "stop", 60) + P3(140, "stop", 60)
+        self.assertEqual(at(recs, 300, ceiling=3).next_allowed, T0 + 3600)
+        self.assertTrue(at(recs, 300).allow)
+
+    def test_lowering_counts_attempts_already_in_window(self):          # D9, S2
+        recs = []
+        for i in range(5):
+            recs += P3(i * 120, "stop", 20)
+        self.assertTrue(at(recs, 600).allow)
+        self.assertEqual(at(recs, 600, ceiling=3).next_allowed, T0 + 240 + 3600)
+
+    def test_limits_is_required(self):                                  # D8 (A2 F8): no silent default
+        with self.assertRaises(TypeError):
+            decide([], T0, latch_file=False)
 
 
 class TestWhy(unittest.TestCase):
@@ -210,9 +238,9 @@ class TestWhy(unittest.TestCase):
         recs = P3(0, "output_end", 600) + P3(1000, "session_end", 1600) + P3(2000, "output_end", 2600)
         for r, w in ((recs[3], "stall"), (recs[7], "no_video"), (recs[11], "stall")):
             r["why"] = w
-        d = at(recs, 2700)
+        d = at(recs, 2700, ceiling=3)
         self.assertEqual((d.cls, d.attempts_in_window), ("budget_wait", 3))
-        self.assertEqual(d, at(self.strip(recs), 2700))
+        self.assertEqual(d, at(self.strip(recs), 2700, ceiling=3))
 
 
 if __name__ == "__main__":

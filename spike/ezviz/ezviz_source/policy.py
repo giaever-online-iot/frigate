@@ -8,6 +8,7 @@ record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 
 from dataclasses import dataclass
 
 from . import constants as C
+from .limits import Limits
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ def _effect(s: dict) -> str:
     return "rung"                                      # E14-E16
 
 
-def decide(records: list, now: float, *, latch_file: bool) -> Decision:
+def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> Decision:
+    n = limits.logins_per_hour
     recs = list(records)
     synthetic = None
     every = _split(recs)
@@ -109,14 +111,14 @@ def decide(records: list, now: float, *, latch_file: bool) -> Decision:
                 k = min(k, 1)                           # 60 min with no attempt: back to the 60 s rung
             if k <= len(C.LADDER_S):
                 wait_end = e + C.LADDER_S[k - 1]
-            elif len(attempts) >= C.CAP_ATTEMPTS:      # rung 4+: until the window allows (P7)
-                wait_end = attempts[-C.CAP_ATTEMPTS] + C.WINDOW_S
+            elif len(attempts) >= n:                    # rung 4+: until the window allows (P7)
+                wait_end = attempts[-n] + C.WINDOW_S
         elif eff == "fixed":
             wait_end = e + C.FIXED_WAIT_S
 
     window = [a for a in attempts if a > now - C.WINDOW_S]
     spacing = attempts[-1] + C.SPACING_S if attempts else 0.0
-    cap = attempts[-C.CAP_ATTEMPTS] + C.WINDOW_S if len(window) >= C.CAP_ATTEMPTS else 0.0
+    cap = attempts[-n] + C.WINDOW_S if len(window) >= n else 0.0
     next_allowed = max(now, spacing, cap, wait_end)
     allow = not latched and next_allowed <= now
     cls = "latched" if latched else ("ok" if allow else "budget_wait")
