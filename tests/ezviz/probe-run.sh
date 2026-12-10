@@ -60,6 +60,7 @@ case "$FORM" in extend|repeat) ;; *) usage ;; esac
 
 AUDIO=0; [ "${PROBE_AUDIO:-}" = 1 ] && AUDIO=1
 [ "$AUDIO" = 0 ] || [ "$WHICH" != both ] || die 2 "PROBE_AUDIO=1 takes one camera per run (cam1 or cam2), not both"   # W-25 m1
+[ "$AUDIO" = 0 ] || [ "${PROBE_HELPER:-}" != 1 ] || die 2 "PROBE_AUDIO=1 cannot be combined with PROBE_HELPER=1 (the helper mode has no audio counters)"   # Task 3b M6
 
 IDS=(); IPS=(); PW=()
 # shellcheck source=tests/hub/lib-cameras.sh
@@ -74,6 +75,7 @@ stop_probes() {   # I1: a signal ends the probes too (TERM: they close their ses
   local p
   for p in ${pids[@]+"${pids[@]}"}; do kill -TERM "$p" 2>/dev/null; done
   for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null; done
+  if [ "$AUDIO" = 1 ]; then cat "$TMPD/line.${names[0]:-none}" 2>/dev/null; fi   # M5: the final line carries the counters; keep it
 }
 trap 'rm -rf "$TMPD" "$XD"' EXIT
 trap 'stop_probes; exit 130' INT

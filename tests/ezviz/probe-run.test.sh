@@ -31,10 +31,12 @@ with open(out + "/files." + n, "w") as f:
     for name in sorted(os.listdir(camdir)):
         f.write("file %s %o\n" % (name, stat.S_IMODE(os.stat(camdir + "/" + name).st_mode)))
         f.write(open(camdir + "/" + name).read())
+if os.environ.get("STUB_EARLY"):                                                    # M5: the line is written before the long wait
+    print("probe %s: end=stop login_ok=1 audio={}" % n, flush=True)
 time.sleep(float(os.environ.get("STUB_SLEEP", "0.5")))
 with open(out + "/log", "a") as f:
     f.write("end " + n + "\n")
-print("probe %s: end=stop login_ok=1" % n)
+print("probe %s: end=%s login_ok=1" % (n, os.environ.get("STUB_END", "stop")))
 sys.exit(int(os.environ.get("STUB_RC", "0")))
 PYEOF
 # A stub venv.sh: records the W23_VENV it was given (UNSET when none) and prints the system python3 (fix wave 1, S4)
@@ -118,6 +120,31 @@ check "audio: names the decoding ffmpeg" 1 "$(grep -c '^probe-run: audio decode 
 check "audio: the probe's line is passed on" 1 "$(grep -c '^probe cam1: end=stop' "$T/a1.out")"
 run a2 PROBE_AUDIO=1 -- both 3 extend
 check "audio: both is refused (one camera per run, m1)" 2 "$(rc a2)"; check "audio: refused before any probe" 0 "$(find "$T/a2/out" -name 'argv.*' | wc -l)"
+
+# Task 3b M3: an end=auth_fail line with PROBE_AUDIO=1 exits 77 (the one-attempt guard), the line still printed
+run a3 PROBE_AUDIO=1 STUB_END=auth_fail -- cam1 3 extend
+check "audio: end=auth_fail exits 77 (m1 guard)" 77 "$(rc a3)"
+check "audio: the auth_fail line is still printed" 1 "$(grep -c '^probe cam1: end=auth_fail' "$T/a3.out")"
+run a4 PROBE_AUDIO=1 -- cam1 3 extend
+check "audio: end=stop does not exit 77" 0 "$(rc a4)"
+# Task 3b M6: --audio and --helper together are refused before any probe (the audio would be silently ignored)
+run a5 PROBE_AUDIO=1 PROBE_HELPER=1 -- cam1 3 extend
+check "audio+helper: refused (exit 2)" 2 "$(rc a5)"; check "audio+helper: refused before any probe" 0 "$(find "$T/a5/out" -name 'argv.*' | wc -l)"
+check "audio+helper: says why" 1 "$(grep -c 'PROBE_HELPER' "$T/a5.err")"
+check "audio+helper: no decode line printed" 0 "$(grep -c 'audio decode with' "$T/a5.out")"
+# Task 3b M5: Ctrl-C / TERM prints the line the probe had already written, then exits 130 / 143
+for sg in TERM:143 INT:130; do
+  name=${sg%%:*}; want=${sg##*:}; k=m5_$name
+  mkdir -p "$T/$k/out" "$T/$k/tmp"; mkenv "$T/$k/envd"
+  env TMPDIR="$T/$k/tmp" XDG_RUNTIME_DIR="$T/$k/tmp" STUB_SLEEP=60 STUB_EARLY=1 STUB_OUT="$T/$k/out" M7C_ENV_DIR="$T/$k/envd" \
+    PROBE_AUDIO=1 PROBE_PYTHON=python3 PROBE_FFMPEG=/bin/true python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' "$PR" cam1 1 extend > "$T/$k.out" 2> /dev/null &
+  kp=$!; for _ in $(seq 100); do [ -s "$T/$k/out/pid.cam1" ] && grep -q audio= "$T/$k/tmp"/*/line.cam1 2>/dev/null && break; sleep 0.05; done
+  kill -"$name" "$kp"; wait "$kp" 2> /dev/null; r=$?
+  check "audio $name: exit $want" "$want" "$r"
+  check "audio $name: the probe's line is printed" 1 "$(grep -c '^probe cam1: end=stop login_ok=1 audio={}' "$T/$k.out")"
+  check "audio $name: nothing left in the temp dir" 0 "$(find "$T/$k/tmp" -mindepth 1 | wc -l)"
+done
 
 # --- S4 (fix wave 1): the real probe never uses the shared default venv another checkout's test may retarget ---
 ( unset W23_VENV; run v1 PROBE_PYTHON= HOME="$T/v1/home" -- cam1 0.5 extend )

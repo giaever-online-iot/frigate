@@ -558,6 +558,58 @@ class AudioDiagTest(unittest.TestCase):
         self.assertEqual(r["chosen"]["clock"], "shared")
         self.assertEqual((r["idr"]["n"], r["idr"]["med_s"], r["idr"]["max_s"]), (9, 2.0, 2.0))
 
+    def _feed(self, d, rows, size=60):
+        """rows: (arrival t, rtp ts) per audio frame, after a 0x43 and an IDR."""
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        d.video(0.01, rtp_ts=0, idr=True)
+        for k, (t, ts) in enumerate(rows):
+            n = size(k) if callable(size) else size
+            d.packet(t, rtp_body(104, k + 2, ts, rfc3640(b"x" * n)), reasm_desc={})
+
+    def test_step_semantics(self):                                   # Task 3b M4: +-1 ms is rate // 1000 samples
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        # steps: 1024 on time | 1024 after a 0.2 s gap (jitter) | 1024 only 10 ms later (jitter) | 928 (other)
+        # | 1040 (within +-16 of 1024, on time) | 1041 (other: 17 off)
+        rows = [(0.1, 0), (0.164, 1024), (0.364, 2048), (0.374, 3072), (0.438, 4000), (0.502, 5040), (0.566, 6081)]
+        self._feed(d, rows)
+        r = d.result()
+        self.assertEqual(r["steps"], {"1024": 4, "other": 2, "jitter": 2})   # jitter is a subset of "1024"
+
+    def test_kbps_and_bitrate_from_the_unrounded_value(self):        # Task 3b M7: 32.04 kbit/s -> 40000, not 32000
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        self._feed(d, [(0.1 + k * 0.064, k * 1024) for k in range(100)], size=lambda k: 257 if k < 32 else 256)
+        r = d.result()
+        self.assertEqual(r["kbps"], 32.0)
+        self.assertEqual(r["chosen"]["bitrate"], 40000)
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        self._feed(d, [(0.1 + k * 0.064, k * 1024) for k in range(100)], size=256)
+        r = d.result()
+        self.assertEqual((r["kbps"], r["chosen"]["bitrate"]), (32.0, 32000))
+
+    def test_desc43_before_idr_is_zero_when_late_or_never(self):     # Task 3b M4
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        d.video(0.0, rtp_ts=0, idr=True)
+        d.packet(0.5, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        self.assertEqual(d.result()["desc43_before_idr"], 0)
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        d.video(0.0, rtp_ts=0, idr=True)
+        self.assertEqual(d.result()["desc43_before_idr"], 0)
+
+    def test_close_ends_the_decoder_on_an_exception_path(self):      # Task 3b M8
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "ffmpeg"
+            fake.write_text("#!/bin/sh\ncat > /dev/null\n")
+            fake.chmod(0o755)
+            d = probe.AudioDiag(str(fake))
+            self._feed(d, [(0.1, 0)])
+            proc = d.proc
+            self.assertTrue(proc)
+            self.assertIsNone(proc.poll())
+            d.close()
+            self.assertIsNotNone(proc.poll())
+            d.close()                                                # idempotent
+            self.assertEqual(d.result()["pkts"], 1)                  # result() after close() still works
+
 
 class ProbeCheckout(ProbeCase):
     """Fix wave 1, S4: the probe refuses an ezviz_source that is not its own checkout's, before the gate and any

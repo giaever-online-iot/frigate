@@ -193,7 +193,11 @@ class Diag:
 class AudioDiag:
     """The --audio counters (gate GB). packet(t, body, reasm_desc) once per body and video(t, rtp_ts, idr) once per video
     picture, t the seconds since the session start (monotonic); result() closes the decoder and gives the JSON object.
-    Nothing of an access unit is kept: sizes and times only, and the decoder's stdout is counted, never stored (D11)."""
+    Nothing of an access unit is kept: sizes and times only, and the decoder's stdout is counted, never stored (D11).
+    steps: "1024" counts every RTP step within +-(rate // 1000) samples of 1024, "other" every other step, and "jitter"
+    is a SEPARATE count, a subset of "1024": those steps whose arrival gap was over half a frame off nominal. One late
+    packet shows as two jitter counts (the long gap before it and the short one after it).
+    close() ends the decoder child and is idempotent; the caller runs it on every exit path, result() runs it too."""
 
     def __init__(self, ffmpeg):
         from ezviz_source import aac, annexb, output
@@ -260,12 +264,12 @@ class AudioDiag:
             step = (ts - self.last_ts) & 0xFFFFFFFF
             rate = self.route.meta[0] if self.route.meta else 16000
             nominal = aac.SAMPLES_PER_FRAME
-            if step != nominal:
-                self.steps["other"] += 1
-            elif abs((t - self.last_t) - nominal / rate) > nominal / rate / 2:
-                self.steps["jitter"] += 1                           # a 1024 step that arrived over half a frame off
-            else:
+            if abs(step - nominal) <= rate // 1000:                 # spec 5.2: a step is 1024 within +-1 ms of samples
                 self.steps[str(nominal)] += 1
+                if abs((t - self.last_t) - nominal / rate) > nominal / rate / 2:
+                    self.steps["jitter"] += 1                       # and it ARRIVED over half a frame off (a subset)
+            else:
+                self.steps["other"] += 1
         self.last_ts, self.last_t = ts, t
         if self.v is not None:                                      # 45a - 8v in 720 kHz units, the library's wrap, then
             wrap = ((45 * ts - 8 * self.v[0] + 2 ** 31) % 2 ** 32) - 2 ** 31      # the arrival term (m3)
@@ -285,25 +289,30 @@ class AudioDiag:
             if self.first["idr_s"] is None:
                 self.first["idr_s"] = t
 
-    def result(self) -> dict:
-        if self.proc:
+    def close(self) -> None:
+        proc, self.proc = self.proc, False                          # idempotent; later packets see no decoder
+        if proc:
             try:
-                self.proc.stdin.close()
+                proc.stdin.close()
             except OSError:
                 pass
             for th in self._threads:
                 th.join(30)
             try:
-                self.proc.wait(30)
+                proc.wait(30)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            self.proc.stdout.close()
-            self.proc.stderr.close()
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
+
+    def result(self) -> dict:
+        self.close()
         meta = self.route.meta
         rate, ch = meta if meta else (0, 0)
         n = len(self.sizes)
-        kbps = round(sum(self.sizes) * 8 / (n * self.aac.SAMPLES_PER_FRAME / (rate or 16000)) / 1000, 1) if n else 0.0
+        kbps_raw = sum(self.sizes) * 8 / (n * self.aac.SAMPLES_PER_FRAME / (rate or 16000)) / 1000 if n else 0.0
+        kbps = round(kbps_raw, 1)                                   # reported to one decimal; the bitrate uses the raw value
         med = lambda xs: round(statistics.median(xs)) if xs else None
         sk = self.skew
         window = lambda lo, hi: [v for t, v in sk if lo <= t <= hi]
@@ -329,7 +338,7 @@ class AudioDiag:
                 "idr": {"n": len(idr), "med_s": r3(statistics.median(idr)) if idr else None,
                         "max_s": r3(max(idr)) if idr else None},
                 "chosen": {"rate": rate, "ch": ch, "clock": "shared" if shared else "arrival",
-                           "bitrate": 1000 * min(64, max(32, math.ceil(kbps / 8) * 8))}}
+                           "bitrate": 1000 * min(64, max(32, math.ceil(kbps_raw / 8) * 8))}}
 
 
 def ts_stats(tss: list):
@@ -559,6 +568,9 @@ def _run(name, minutes, form, count, ffmpeg, work, diag=False, audio=False) -> i
         sys.stderr.write(f"probe {name}: exception {type(e).__name__}\n")
         cls = camera.classify(e, logged_in=S["phase"] != "P1")
         ev, code = cls, (C.EXIT_AUTH if cls == "auth_fail" else 75)
+    finally:
+        if ad is not None:
+            ad.close()                                    # M8: the decoder child ends on every exit path
     try:
         if sess is not None:
             sess.__exit__(None, None, None)
