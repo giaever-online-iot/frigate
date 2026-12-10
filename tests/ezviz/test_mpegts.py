@@ -265,6 +265,38 @@ class AudioPid(unittest.TestCase):
         self.assertEqual(ccs, [0, 1, 2, 3, 4])                              # 400 + 14 bytes of PES: three packets
         self.assertFalse(any(p["af"][:1] and p["af"][0] & 0x10 for p in packets(ts)))   # no PCR flag on audio
 
+    def test_audio_packet_boundaries(self):                                 # Task 7 review n1: real bytes
+        # PES = 14 header bytes + the ADTS frame; a packet carries 184 bytes
+        for adts_len, n_pk, af_head in ((170, 1, None), (169, 1, b"\x00"), (168, 1, b"\x01\x00"), (171, 2, None)):
+            frame = bytes((7 * i + 1) & 0xFF for i in range(adts_len))
+            m = TsMuxer(audio=True)
+            ts = m.mux_audio(frame, 1234) + m.mux_audio(frame, 5678)          # two frames: the counter continues
+            self.assertEqual(len(ts), 2 * n_pk * 188, adts_len)
+            pk = list(packets(ts))
+            self.assertEqual([p["cc"] for p in pk], list(range(2 * n_pk)), adts_len)
+            self.assertEqual([p["pusi"] for p in pk], ([True] + [False] * (n_pk - 1)) * 2, adts_len)
+            self.assertEqual([e["es"] for e in audio_pes(ts)[0]], [frame, frame], adts_len)    # reassembles to input
+            first = ts[:188]
+            if af_head is None and n_pk == 1:
+                self.assertEqual(first[3] >> 4, 1, adts_len)                    # payload only: no adaptation field
+            elif af_head is not None:
+                self.assertEqual(first[3] >> 4, 3, adts_len)
+                self.assertEqual(first[4:4 + len(af_head)], af_head, adts_len)  # length 0: one 0x00; length 1: 01 00
+                self.assertEqual(first[4 + len(af_head):4 + len(af_head) + 4], b"\x00\x00\x01\xC0", adts_len)
+            else:
+                self.assertEqual(first[3] >> 4, 1, adts_len)                    # 171: a full first packet ...
+                self.assertEqual(ts[188 + 3] >> 4, 3, adts_len)                 # ... and a stuffed second one
+
+    def test_video_pcr_is_still_written_with_audio_on(self):                # Task 7 review n3
+        m = TsMuxer(audio=True)
+        ts = m.mux(IDR(400), 90000, True) + m.mux_audio(SILENT, 90000)
+        v = [p for p in packets(ts) if p["pid"] == mpegts.VIDEO_PID][0]
+        self.assertTrue(v["af"][0] & 0x10 and v["af"][0] & 0x40)                # PCR flag + random access, as today
+        self.assertEqual(v["af"][1] << 25 | v["af"][2] << 17 | v["af"][3] << 9 | v["af"][4] << 1 | v["af"][5] >> 7,
+                         90000)
+        self.assertIn(mpegts.AUDIO_PID, {p["pid"] for p in packets(ts)})
+        self.assertFalse(any(p["af"][:1] and p["af"][0] & 0x10 for p in packets(ts) if p["pid"] == mpegts.AUDIO_PID))
+
     def test_ffprobe_sees_hevc_and_aac(self):
         fp = fixtures.real_ffprobe()
         tmp = fixtures.tmpdir(self)

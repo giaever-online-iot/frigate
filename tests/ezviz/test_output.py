@@ -3,6 +3,7 @@ import _path
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -10,10 +11,13 @@ import time
 import unittest
 from pathlib import Path
 
+import fakecam
 import fixtures
+from ezviz_source import audio, mpegts
 from ezviz_source import constants as C
 from ezviz_source import output
 from fixtures import alive
+from test_mpegts import audio_pes, pmt_entries
 
 
 def wait_gone(pid, limit):
@@ -239,6 +243,121 @@ class OutputTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertFalse(alive(o.pid))
         o.close(wait=0.3)  # idempotent
+
+
+IDR, TRAIL = b"\x00\x00\x00\x01\x26\x01\x80abc", b"\x00\x00\x00\x01\x02\x01\x80de"
+URL = "rtsp://127.0.0.1:8554/x"
+SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v", "-map",
+             "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac", "1",
+             "-max_interleave_delta", "500000", "-f", "rtsp", "-rtsp_transport", "tcp", URL]
+
+
+def track():
+    return audio.AudioTrack(16000, 1, "arrival", 1.0)
+
+
+class AudioOutput(unittest.TestCase):
+    setUp, tearDown, make, capture = OutputTest.setUp, OutputTest.tearDown, OutputTest.make, OutputTest.capture
+
+    def test_argv_rtp_audio(self):                                          # spec 5.4, D7, D13'
+        self.assertEqual(output.child_argv("/f", URL, "rtp", audio=True), SWITCH_ON)
+
+    def test_argv_never_spells_interleave_in_seconds(self):                 # spec I1, findings R5
+        self.assertNotIn("0.5s", output.child_argv("/f", URL, "rtp", audio=True))
+
+    def test_audio_needs_rtp_mode(self):
+        with self.assertRaises(ValueError):
+            output.child_argv("/f", URL, "wallclock", audio=True)
+
+    def test_switch_off_is_todays_stream(self):                             # spec 5.4, S3(e)
+        o = self.make(mode="rtp")
+        got = self.capture(o)
+        o.audio_meta((16000, 1))
+        o.write_au(IDR, True, 0)
+        o.write_audio(b"\x01" * 9, 0)
+        ts = b"".join(got)
+        self.assertIn(mpegts.PMT, ts)
+        self.assertEqual(audio_pes(ts)[0], [])
+        self.assertEqual(o.audio_status, "off")
+
+    def test_audio_written_after_first_idr_only(self):
+        o = self.make(mode="rtp", audio=track())
+        got = self.capture(o)
+        o.audio_meta((16000, 1))
+        o.write_audio(b"\x01" * 9, 0)                                        # before the first IDR: nothing
+        self.assertEqual(got, [])
+        o.write_au(IDR, True, 90000)
+        ts = b"".join(got)
+        self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100), (0x0F, 0x0101)])
+        self.assertEqual([e["pts"] for e in audio_pes(ts)[0]], [90000])      # silence from the IDR's PTS (A3 I4)
+        o.write_audio(b"\x01" * 9, 16000)
+        self.assertEqual([e["pts"] for e in audio_pes(b"".join(got))[0]], [90000, 95760])   # snapped (A3 m5)
+        self.assertEqual(o.audio_status, "on")
+
+    def test_silence_follows_each_au(self):                                  # no 0x43: audio=silent, same track
+        o = self.make(mode="rtp", audio=track())
+        got = self.capture(o)
+        o.write_au(IDR, True, 0)
+        for k in range(1, 26):
+            o.write_au(TRAIL, False, k * 3600)
+        self.assertEqual([e["pts"] for e in audio_pes(b"".join(got))[0]], [k * 5760 for k in range(16)])
+        self.assertEqual(o.audio_status, "silent")
+
+    def test_audio_write_stall_raises_output_stalled(self):                  # Review Focus 5
+        ready = Path(self.tmp) / "ff.ready"
+        o = self.make(fixtures.fake_ffmpeg(self.tmp, pipe_sz=4096, ready=ready, stop_read_after_s=0), mode="rtp",
+                      audio=track())
+        end = time.monotonic() + 10
+        while not ready.exists():
+            self.assertLess(time.monotonic(), end, "the fake ffmpeg never became ready")
+            time.sleep(0.02)
+        o.audio_meta((16000, 1))
+        o.write_au(IDR, True, 0)
+        res = {}
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                o.write_audio(bytes(8000), 1024)                              # one ~8.4 KB PES into a 4 KiB pipe
+                res["ok"] = time.monotonic() - t0
+            except BaseException as e:            # noqa: BLE001 - the test inspects it
+                res["exc"], res["t"] = e, time.monotonic() - t0
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        th.join(40)
+        self.assertIsInstance(res.get("exc"), output.OutputStalled, res)
+        self.assertGreaterEqual(res["t"], 19.5)
+        self.assertLessEqual(res["t"], 23.0)
+
+    def test_switch_on_argv_runs_on_real_ffmpeg(self):
+        """The exact switch-on argv pushes to an ffmpeg RTSP listener (A3 m11: CI has no go2rtc; Task 11 S1 runs the
+        argv through go2rtc 1.9.14, with the 0.5s mutant). Laptop: the snap's n8.1.1; CI: apt 8.0.1 (m8)."""
+        ff, fp, tmp = fixtures.real_ffmpeg(), fixtures.real_ffprobe(), Path(self.tmp)
+        clip = fixtures.make_es(ff, tmp / "clip.hevc", 4)
+        aus = fakecam.access_units(fakecam.split_nals(clip.read_bytes()))
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        url = "rtsp://127.0.0.1:%d/x" % port
+        rx = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-rtsp_flags", "listen", "-listen_timeout",
+                               "30", "-i", url, "-c", "copy", "-f", "mpegts", "-y", str(tmp / "got.ts")],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: rx.poll() is None and rx.kill())
+        self.addCleanup(rx.stderr.close)
+        time.sleep(1.0)
+        o = output.Output(ff, url, mode="rtp", audio=track())
+        self.outs.append(o)
+        o.audio_meta((16000, 1))
+        for k, a in enumerate(aus):
+            o.write_au(b"".join(b"\x00\x00\x00\x01" + n for n in a), any((n[0] >> 1) & 0x3F in (19, 20) for n in a),
+                       90000 + k * 3600)
+            time.sleep(0.04)
+        o._proc.stdin.close()                                                 # EOF: ffmpeg flushes and exits by itself
+        self.assertEqual(o._proc.wait(20), 0)
+        rx.wait(20)
+        p = subprocess.run([fp, "-v", "error", "-show_entries", "stream=codec_name,sample_rate,channels", "-of",
+                            "csv=p=0", str(tmp / "got.ts")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(sorted(set(p.stdout.split())), ["aac,16000,1", "hevc"], rx.stderr.read())
 
 
 if __name__ == "__main__":

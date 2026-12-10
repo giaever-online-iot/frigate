@@ -11,7 +11,9 @@ import subprocess
 import time
 
 from . import mpegts
-from .constants import OUTPUT_STALL_S, PUBLISH_HOLD_S, TIMESTAMP_MODE
+from .audio import AudioTrack
+from .constants import (AUDIO_BITRATE, AUDIO_CHANNELS, AUDIO_RATE, OUTPUT_STALL_S, PUBLISH_HOLD_S,
+                        TIMESTAMP_MODE)
 
 
 class FfmpegExited(Exception):
@@ -22,7 +24,14 @@ class OutputStalled(FfmpegExited):
     """ffmpeg is alive but has taken no byte for OUTPUT_STALL_S (W-27 D2)."""
 
 
-def child_argv(ffmpeg: str, url: str, mode: str) -> list:
+def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
+    if audio:                                              # W-25 §5.4, D7, D13': the switch-on argv, rtp mode only
+        if mode != "rtp":
+            raise ValueError("audio needs the rtp timestamp mode, not %s" % mode)
+        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v",
+                "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", str(AUDIO_BITRATE), "-ar", str(AUDIO_RATE),
+                "-ac", str(AUDIO_CHANNELS), "-max_interleave_delta", "500000",    # integer µs: ffmpeg reads "0.5s" as 0
+                "-f", "rtsp", "-rtsp_transport", "tcp", url]
     if mode == "rtp":
         src = ["-f", "mpegts", "-i", "pipe:0"]
     elif mode == "wallclock":
@@ -54,12 +63,16 @@ class Output:
     """Owns the ffmpeg child. PR_SET_PDEATHSIG fires when the FORKING THREAD exits, so construct Output on the
     main thread (P2: the login_ok hook runs on the main thread before the keepalive thread starts)."""
 
-    def __init__(self, ffmpeg: str, url: str, *, mode: str = TIMESTAMP_MODE, now=time.monotonic):
+    def __init__(self, ffmpeg: str, url: str, *, mode: str = TIMESTAMP_MODE, now=time.monotonic,
+                 audio: "AudioTrack | None" = None):
         self._now = now
+        self._audio = audio
+        self.meta = None                                     # the camera's 0x43 (rate, channels), set by audio_meta
         self._first_idr = None
         self._reported = False
-        argv = child_argv(ffmpeg, url, mode)                 # an unsupported mode raises before any spawn
-        self._clock, self._mux = (mpegts.RtpClock(), mpegts.TsMuxer()) if mode == "rtp" else (None, None)
+        argv = child_argv(ffmpeg, url, mode, audio is not None)   # an unsupported mode raises before any spawn
+        self._clock, self._mux = ((mpegts.RtpClock(), mpegts.TsMuxer(audio=audio is not None)) if mode == "rtp"
+                                  else (None, None))
         self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       env=child_env(), preexec_fn=_make_pdeathsig(os.getpid()), close_fds=True, bufsize=0)
@@ -78,9 +91,43 @@ class Output:
         first = self._first_idr is None
         if first and not is_idr:
             return
+        rebases = 0
         if self._mux is not None:
-            au = self._mux.mux(au, self._clock.pts(ts), is_idr)
-        view = memoryview(au)
+            rebases = self._clock.rebases
+            pts = self._clock.pts(ts)
+            au = self._mux.mux(au, pts, is_idr)
+        self._write(au)
+        if first:
+            self._first_idr = self._now()
+            if self._audio is not None:
+                self._audio.start(self.meta, pts)            # silence from this IDR's PTS (A3 I4)
+        if self._audio is not None:
+            self._write_frames(self._audio.on_video(pts, ts, self._clock.rebases != rebases))
+
+    def audio_meta(self, meta) -> None:
+        """The camera's 0x43 (rate, channels), or None. Before the first IDR it is only stored."""
+        self.meta = meta
+        if self._audio is not None and self._first_idr is not None:
+            self._audio.on_meta(meta)
+
+    def write_audio(self, au: bytes, rtp_ts: int) -> None:
+        """One raw AAC access unit. Nothing before the first IDR (and nothing without an audio track)."""
+        if self._audio is None or self._first_idr is None:
+            return
+        if self._proc.poll() is not None:
+            raise FfmpegExited("ffmpeg exited with %s" % self._proc.returncode)
+        self._write_frames(self._audio.on_audio(au, rtp_ts))
+
+    @property
+    def audio_status(self) -> str:
+        return "off" if self._audio is None else self._audio.status
+
+    def _write_frames(self, frames) -> None:
+        for adts, pts in frames:
+            self._write(self._mux.mux_audio(adts, pts))
+
+    def _write(self, data: bytes) -> None:
+        view = memoryview(data)
         deadline = time.monotonic() + OUTPUT_STALL_S
         while len(view):
             try:
@@ -97,8 +144,6 @@ class Output:
                 raise FfmpegExited("ffmpeg stdin accepted no bytes")
             view = view[n:]
             deadline = time.monotonic() + OUTPUT_STALL_S       # progress restarts the clock (D2)
-        if first:
-            self._first_idr = self._now()
 
     def published_due(self) -> bool:
         if self._reported or self._first_idr is None:
