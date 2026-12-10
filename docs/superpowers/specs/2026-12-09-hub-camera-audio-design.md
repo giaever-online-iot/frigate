@@ -1036,7 +1036,9 @@ spec back.
   - the interleave cap removed, or spelled `0.5s`;
   - the switch-off argv changed by one byte;
   - one ADTS header bit flipped (the differential test);
-  - the anchor off by one audio frame (S2);
+  - the anchor off by ~~one audio frame~~ *(rev 7a, controller ruling on S2m)* two audio frames, applied after the
+    never-backwards floor so the whole session's audio moves by exactly that much (S2; one frame lands inside S2's
+    100-ms bound, and the unit tests catch one frame; findings R9);
   - the backwards-PTS guard removed;
   - `NO_VIDEO_S` counting audio frames;
   - the PMT announcing audio with the switch off, or not announcing it in an `audio=silent` session;

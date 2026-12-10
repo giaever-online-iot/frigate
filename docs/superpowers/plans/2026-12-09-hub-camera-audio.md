@@ -2010,7 +2010,8 @@ fi
   `evidence - S3b: K1 lines` line, every line of it, is copied into the findings whatever it shows, for Task 13
   Part C)*, the gate
   S3(d) `PASS`, S3(e), and every mutant's verdict FAIL: S1m, S2m (now a discriminating mutant, since S2 itself
-  passes), S3bm, S3bm2, S3dm1-S3dm4. **If S3(d) fails with D15's bounds: STOP**, record the runs in
+  passes; *(rev 6a, controller ruling)* the anchor + 11520, 2 audio frames, after the never-backwards floor, spec §8,
+  findings R9), S3bm, S3bm2, S3dm1-S3dm4. **If S3(d) fails with D15's bounds: STOP**, record the runs in
   `docs/w25-findings.md`, report on the item; the spec goes back to review. Record the verdict lines in
   `docs/w25-findings.md` as a new section "R9. Gate S3(d) with spec revision 5" (the run's `evidence -` lines and
   the gate's lines, as R7 did). *(rev 5)* **If S3(b) has a K1 line anywhere but the handover, ~~or more than 1
