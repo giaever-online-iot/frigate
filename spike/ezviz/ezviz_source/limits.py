@@ -26,7 +26,7 @@ _USAGE = "usage: ezviz_source.limits write [1-60]"
 def parse(data: bytes) -> Limits:
     try:
         obj = json.loads(data)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return INVALID
     if not isinstance(obj, dict) or set(obj) != {_KEY}:
         return INVALID
@@ -78,7 +78,7 @@ def main(argv: list) -> int:
         print(_USAGE, file=sys.stderr)
         return 2
     if len(argv) == 2:
-        if not re.fullmatch(r"[1-9][0-9]*", argv[1]) or int(argv[1]) > C.MAX_LOGINS_PER_HOUR:
+        if not re.fullmatch(r"[1-9][0-9]?", argv[1]) or int(argv[1]) > C.MAX_LOGINS_PER_HOUR:
             print(_USAGE, file=sys.stderr)
             return 2
         value = int(argv[1])

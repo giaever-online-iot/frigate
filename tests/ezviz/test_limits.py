@@ -18,7 +18,8 @@ class TestParse(unittest.TestCase):
     def test_each_invalid_shape_is_3_invalid(self):            # D8, S2: true, 0, 61, a string, an extra key, not JSON
         for data in (b'{"logins_per_hour": true}', b'{"logins_per_hour": 0}', b'{"logins_per_hour": 61}',
                      b'{"logins_per_hour": "60"}', b'{"logins_per_hour": 60, "x": 1}', b'not json', b'',
-                     b'{"logins_per_hour": 60.0}', b'[60]', b'{"logins_per_hour": -1}'):
+                     b'{"logins_per_hour": 60.0}', b'[60]', b'{"logins_per_hour": -1}',
+                     b'[' * 100000):
             self.assertEqual(limits.parse(data), limits.Limits(3, "invalid"), data)
 
 
@@ -67,10 +68,17 @@ class TestWrite(unittest.TestCase):
 
     def test_write_fsyncs_file_and_dir_then_renames(self):
         p = tmpdir(self) / "limits.json"
-        with mock.patch.object(limits.os, "fsync", wraps=os.fsync) as fs, \
-             mock.patch.object(limits.os, "replace", wraps=os.replace) as rp:
+        calls = []
+        real_fsync, real_replace = os.fsync, os.replace
+        def fsync(fd):
+            calls.append(("fsync", os.path.isdir(f"/proc/self/fd/{fd}")))
+            return real_fsync(fd)
+        def replace(a, b):
+            calls.append(("replace", None))
+            return real_replace(a, b)
+        with mock.patch.object(limits.os, "fsync", fsync), mock.patch.object(limits.os, "replace", replace):
             limits.write(60, p)
-        self.assertEqual((fs.call_count, rp.call_count), (2, 1))
+        self.assertEqual(calls, [("fsync", False), ("replace", None), ("fsync", True)])
 
 
 class TestMain(unittest.TestCase):
@@ -82,12 +90,15 @@ class TestMain(unittest.TestCase):
         c = tmpdir(self)
         self.assertEqual(self.run_main(["write"], c).returncode, 0)
         self.assertEqual((c / "ezviz/limits.json").read_text(), '{"logins_per_hour": 60}\n')
+        self.assertEqual(((c / "ezviz/limits.json").stat().st_mode & 0o777, (c / "ezviz").stat().st_mode & 0o777),
+                         (0o600, 0o700))
         self.assertEqual(self.run_main(["write", "12"], c).returncode, 0)
         self.assertEqual((c / "ezviz/limits.json").read_text(), '{"logins_per_hour": 12}\n')
 
     def test_cli_bad_argument_is_2_and_writes_nothing(self):
         c = tmpdir(self)
-        for a in (["write", "0"], ["write", "010"], ["write", "x"], ["write", "1", "2"], []):
+        for a in (["write", "0"], ["write", "010"], ["write", "x"], ["write", "1", "2"], [],
+                  ["write", "1" * 4301]):
             p = self.run_main(a, c)
             self.assertEqual((p.returncode, p.stderr.strip()), (2, "usage: ezviz_source.limits write [1-60]"), a)
         self.assertFalse((c / "ezviz/limits.json").exists())
