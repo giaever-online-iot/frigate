@@ -4,9 +4,23 @@
 route for the audio payload, an audio clock and an audio track in the MPEG-TS it already writes, and its ffmpeg child
 re-encodes that track to AAC. The go2rtc generator and the configure hook get one per-camera switch. Frigate's
 per-camera recording settings decide where sound is kept. There is no new service, no new port, no change to go2rtc's
-or Frigate's code, and no change to the login budget, the locks or the ledger.
+or Frigate's code, and no change to the login budget or the locks. *(rev 5)* The ledger gets no new record; its
+`published` record gains one field, `audio` (D21).
 
-**Status:** for his approval, 2026-12-09, **revision 4**. Revision 4 takes the scoped re-review of `f53a8ee` (the
+**Status:** for re-approval, 2026-12-10, **revision 5**. Revision 4 (f113a58) was approved by him on 2026-12-09.
+
+*(rev 5)* **Why revision 5.** The build ran gate S3(d) on the built helper against the fake camera, and it failed on
+P2 and P3b in 2 of 2 runs (`docs/w25-findings.md` R7). The record output survived every restart, so R7's failure did
+not show. What failed was the restart outage: each helper restart left 5.6-7.6 s with no stream, mostly the helper
+ffmpeg's 5-s input probe, and today's video-only helper has the same outage. The build then measured four changes,
+A-D, on the laptop (findings R8), and the wish's controller ruled on them. Revision 5 writes those rulings down:
+S3(d)'s bounds come from the video-only baseline (D15); a 0.5-s input probe, K2, ships behind a real-camera check
+(D16); the push packs one AAC frame per RTP packet (D17), with the switch-off argv settled in D18; the timestamp check
+ignores a 2-s start-up window (D19); the interleave cap stays (D20); the ledger's `published` record carries the
+audio status (D21); and the gate's harness expects no audio when the switch is off (D22). Every changed or new passage
+is marked *(rev 5)*. A fresh reviewer re-approves this revision.
+
+Revision 4 took the scoped re-review of `f53a8ee` (the
 item's A2: `docs/superpowers/reviews/2026-12-09-w25-spec-rereview.md`, branch `review/w25-spec`, d731008,
 approve_with_changes): n1-n5 exactly as A2 words them, each marked *(rev 4)*, and nothing else.
 
@@ -207,6 +221,28 @@ Read against the library, this means:
   So a constant track set removes the hold, **but with audio the record output died at a helper restart in 2 of 2
   runs, and without audio in 0 of 1.** The harness restarts its timestamps at the same value each session; the real
   helper's clocks may behave differently. The cause is not isolated. This is R7, and gate S3(d) decides it (D14).
+- *(rev 5)* **Gate S3(d) in the build** (`docs/w25-findings.md` R6-R8; laptop, loopback, the snap's ffmpeg n8.1.1 and
+  go2rtc 1.9.14, the fake camera). [VERIFIED: run]
+  - On a synthetic source, today's `preset-rtsp-restream` input fails the gate **with or without audio** (0 of 3 runs
+    video only); `preset-rtsp-generic` (`-use_wallclock_as_timestamps 1`, D14 mitigation 2) passes it 7 of 7 with
+    audio (R6). The plan uses that preset for switch-on cameras.
+  - On the built helper with that preset, the record output survived all 5 restarts in 2 of 2 runs, `on` → `silent`
+    → `on` among them, with no muxer error. The gate failed on its outage bounds instead: each restart is 5.6-7.6 s
+    with no stream, so detect stalls 6.0-7.5 s and the segment holding the restart runs 15.0-16.5 s. **Today's
+    video-only helper shows the same numbers** (findings R8 A: 2 runs, 10 restarts, outage 5.77-7.59 s). Most of the
+    outage is the helper ffmpeg's input probe: it publishes about 6 s after its start (`launch` 5.8-6.3 s), and with
+    `-analyzeduration 500000` (K2) 1.2-1.9 s.
+  - ffmpeg's RTP muxer packs AAC into one packet for up to its default mux delay, 0.7 s. A consumer that stamps by
+    arrival (`preset-rtsp-generic`) then gets the audio in bursts of up to 11 frames: the click in a recording came
+    632 ms after its picture, and the record ffmpeg logged 649 `Non-monotonic DTS` lines in 80 s. `-muxdelay 0` packs
+    one frame per packet: 28-32 ms, and 22 lines, all at the session start (findings R8 B).
+  - The start-up lines come from the probe's backlog: after the probe, ffmpeg sends 35-55 video and 17-64 audio packets
+    within 0.3 s. A consumer that starts after the publish sees none (findings R8 C).
+  - With the switch on, detection is unharmed: 5.00 fps, no stall over 1 s, no frame dropped or duplicated, either
+    switch state; about 25 % of detect frames sample a neighbouring source frame (±40 ms) because arrival jitters to
+    a p95 of 65 ms. The interleave cap does not change that (findings R8 D).
+  - go2rtc 1.9.14 writes an exec child's stderr to its log only at `log: exec: debug`. The hub logs at info, so the
+    helper's `published audio=…` line never reaches the hub's log (findings R8). [VERIFIED: run]
 - **MSE (go2rtc's mp4 consumer) carries AAC** (`pkg/mp4/consumer.go:44, 134`). **WebRTC does not**: its MIME map
   has H264, H265, VP8, VP9, AV1, PCMU, PCMA, Opus and G722, and no AAC (`pkg/webrtc/helpers.go:255-275`) (rev 3, m7).
   [VERIFIED: source read]
@@ -331,8 +367,8 @@ camera ──IDMX/RTP──▶ library ──bodies──▶ Reassembler (video,
                                                                                      ▼
                                     TsMuxer: PAT/PMT [HEVC 0x0100 (+ ADTS 0x0101 in every switch-on session)]
                                                                                      ▼
-  ffmpeg -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy -c:a aac -b:a <R> -ar 16000 -ac 1
-         -max_interleave_delta 500000 -f rtsp ─▶ go2rtc                                    (rev 3, I1, I2)
+  ffmpeg -analyzeduration 500000 -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy -c:a aac -b:a <R> -ar 16000 -ac 1
+         -max_interleave_delta 500000 -muxdelay 0 -f rtsp ─▶ go2rtc          (rev 3, I1, I2; rev 5, D16, D17)
 ```
 
 ### 5.1 The audio route
@@ -402,7 +438,18 @@ frames before the first IDR are dropped, as video is.
   This argv is used for **every** session of a camera whose switch is on, because the child is spawned at
   `login_ok`, before any media (rev 2, B4). The plan picks `AUDIO_BITRATE` from GB's measured camera bitrate, at
   least that and at most 64 kbit/s.
-- **Switch off:** the argv is **byte for byte today's**, `-c copy -an` (rev 2, B4).
+- **Switch off:** ~~the argv is byte for byte today's~~ *(rev 5, D18)* the argv is today's, `-c copy -an`, plus the
+  two options below and nothing else. The exec line and the PMT stay byte for byte today's (rev 2, B4).
+- *(rev 5)* **Both switch states** get two more options:
+  - **`-analyzeduration 500000`** on the input, before `-f mpegts` (K2, D16): ffmpeg probes 0.5 s of the TS instead
+    of 5 s before it publishes. It is one line in `output.py` (`ANALYZE`), so dropping K2 is a one-line revert.
+  - **`-muxdelay 0`** on the output, right before `-f rtsp` (D17): one AAC frame per RTP packet.
+
+  The full switch-on argv is then `-hide_banner -loglevel error -analyzeduration 500000 -f mpegts -i pipe:0 -map 0:v
+  -map 0:a? -c:v copy -c:a aac -b:a <AUDIO_BITRATE> -ar <AUDIO_RATE> -ac <AUDIO_CHANNELS> -max_interleave_delta 500000
+  -muxdelay 0 -f rtsp -rtsp_transport tcp <url>`, and the switch-off argv `-hide_banner -loglevel error
+  -analyzeduration 500000 -f mpegts -i pipe:0 -c copy -an -muxdelay 0 -f rtsp -rtsp_transport tcp <url>`. The
+  `"wallclock"` timestamp mode, which gate GA did not choose and no camera uses, keeps its argv unchanged.
 
 ### 5.5 When a session has sound, and keeping the track fed
 
@@ -436,7 +483,10 @@ So the audio track never stops while a switch-on session runs, for any consumer 
 
 **What a constant track set does not settle.** go2rtc keeps a long-lived consumer across helper sessions (§2.4), and
 the spec reviewer measured Frigate's record output dying at a helper restart with audio on (2 of 2 runs), but not
-without audio (0 of 1). That is R7. Gate S3(d) decides it before any hub step (D14).
+without audio (0 of 1). That is R7. Gate S3(d) decides it before any hub step (D14). *(rev 5)* With
+`preset-rtsp-generic` as the camera's Frigate input, the built helper's restarts left the record output alive in
+2 of 2 runs (5 restarts each, `on` → `silent` → `on` among them); the outage each restart costs is D15's and D16's
+subject (§2.4).
 
 The W-27 watchdogs look at video only. `NO_VIDEO_S` counts access units, never audio frames or silence, so sound
 cannot hide a video stall.
@@ -450,7 +500,22 @@ cannot hide a video stall.
 - The end line adds counters when audio was on: `frames`, `silent`, `gaps`, `drops` by reason, `rebases`, and
   `skew_ms` (the last audio PTS minus the last video PTS).
 - No audio bytes, ever.
-- The ledger's records do not change: the ledger is the login budget's record (W-23 D3).
+- ~~The ledger's records do not change: the ledger is the login budget's record (W-23 D3).~~ *(rev 5, D21)* The
+  ledger gets no new record, and the records the login budget counts keep their fields. The `published` record gains
+  one field, **`audio`**, with the same value as the `published` line: `"on"`, `"silent"` or `"off"`, the status at
+  the first IDR as §5.5 defines it. Example: `{"t":1765370000.1,"ev":"published","dur":null,"audio":"on"}`. Its other
+  fields stay as they are. The hub's go2rtc logs at info and never shows the helper's stderr (§2.4), so this field is
+  the hub's evidence for `audio=on|silent|off`; there is no debug logging on the hub.
+  - **Who reads the ledger** (grep of the repository, 2026-12-10): the helper's own `ledger.parse` (it checks `t` and
+    `ev` only), `policy.decide` and `_split` (`ev`, `t`), `gate` (`ev`, `t`), `check` (through `parse` and `policy`),
+    `unlatch` (appends its own record), `tests/hub/ezviz-ledger.sh` (the hub's read-only reader, also used by the
+    W-23 soak: `ev`, `t` and the end records' `why`), `probe-run.sh --status` (`ev`, `t`), `restart_gate.ledger_starts`
+    (`ev == "attempt"`, `t`), and the test helpers of `serve-ezviz.test.sh`, `serve-ezviz-audio.test.sh` and
+    `fixtures.py` (event lists). None compares whole records, and every one ignores a key it does not know; W-27's
+    `why` on end records is the precedent. `trim` rewrites each kept record with all its keys. An older helper (a snap
+    revert) writes `published` without the field, and every reader above still reads it.
+  - `tests/hub/ezviz-ledger.sh` prints the field: the last `published` record's `audio` per camera, and the count of
+    each value since `--since` (D21). S6 and S10 read their evidence there.
 
 ### 5.7 The switch
 
@@ -530,6 +595,8 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
   - Revision 1 left the choice between the cap and silence open; R4 and B2 decide on both.
   - *(rev 3, I1:)* revision 2 spelled it `0.5s`, which ffmpeg refuses, so the switch-on helper would have had no
     video at all (`docs/w25-findings.md` R5). A §8 test now runs the real snap ffmpeg with the exact argv.
+  - *(rev 5, D20:)* the cap stays at 500000. Findings R8 D ran 500000, 100000 and 1 µs: detection was the same in
+    all three (5.00 fps, the same share of neighbouring source frames); only the < 5 ms video clumps changed.
 - **D8. No Opus transcode and no second stream in the snap's go2rtc.**
   *Why:*
   - Frigate's live view uses MSE, which carries AAC (§2.5).
@@ -550,7 +617,9 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
   the start.
   *Why:*
   - Default off makes the snap update itself change nothing (video only, as today), so the code deploy and the sound
-    going live are separate steps, with D10's order between them.
+    going live are separate steps, with D10's order between them. *(rev 5, D18:)* "Nothing" now means nothing in the
+    exec line, the PMT or the sound: the update does change the switch-off ffmpeg argv by two options, K2 and
+    `-muxdelay 0`, and only after GB's K2 check passed on both cameras (D16).
   - Per camera, because a later choice may differ per camera.
   - No restart triggered by the switch itself: a go2rtc restart costs one login per camera (W-23 §5), and the
     configure hook's restart logic for `rtsp.access` (W-16 D9) shows how much care an automatic restart needs. A
@@ -585,6 +654,8 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
     That is held back unless the hub measurement (S10) shows the encode too costly.
   - A side effect: the AAC that leaves the helper is always ffmpeg's own LC with a proper AudioSpecificConfig,
     whatever the camera's exact flavour.
+  - *(rev 5, D17:)* the RTP muxer packs that AAC one frame per packet (`-muxdelay 0`); by default it packed up to
+    0.7 s, which a consumer stamping by arrival turns into late, bunched audio.
 - **D13′. The encode's output is pinned: `-ar <AUDIO_RATE> -ac <AUDIO_CHANNELS>`, expected `-ar 16000 -ac 1`, the pair
   GB finds** (rev 3, I2).
   *Why:* go2rtc rebinds a long-lived consumer to the new session's track by codec, and a different rate or channel
@@ -610,6 +681,119 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
   - **If none passes, the spec comes back to review** with the measurements. No hub step runs before S3(d) passes.
   - *(rev 4, n1)* Gate GB, a measurement on his go, may run before S3(d); D14's "hub step" means the deploy, S6
     onward. (S3 needs GB's results: the fake camera's audio shape, `AUDIO_RATE`/`AUDIO_CHANNELS` and `AUDIO_CLOCK`.)
+  - *(rev 5)* **Where it stands.** The plan took mitigation 2 in its wall-clock form: a switch-on camera's Frigate
+    input is `preset-rtsp-generic` (findings R6: 7 of 7 on the synthetic source; today's restream input fails even
+    video only). On the built helper the record output survived every restart, and the gate failed only on its
+    outage bounds (findings R7), which the video-only helper misses too (findings R8 A). The bounds are now D15's.
+    S3(d) has not yet passed with them [UNVERIFIED → plan Task 11]: findings R7's and R8's numbers lie inside them,
+    but no gate run has used them. "No hub step before S3(d) passes" stands.
+- *(rev 5)* **D15. S3(d)'s outage bounds come from today's video-only helper: P3b, no detect stall over 10 s; P2, a
+  segment at least every 20 s (10 s segment + the keyframe interval + 8 s for one restart's outage: 20 s at the fake
+  camera's 2-s keyframe interval). They hold whether or not K2 ships.**
+  *Why:*
+  - Revision 4's bounds, 5 s and 12 s, were set on a synthetic source that restarts at once (findings R6). A helper
+    restart costs its start-up: the login, then the ffmpeg input probe.
+  - Today's video-only helper through the same gate (findings R8 A: `--input generic`, 2 runs, 10 restarts): outage
+    5.77-7.59 s, detect stalls 6.0-7.5 s, max segment gap 16.5 and 15.0 s; P1 and P3 pass. The old bounds fail
+    today's video, so they cannot be what the audio helper must meet.
+  - Margin: 10 s over the 7.5 s measured; 20 s over the 16.5 s measured. Neither bound comes near R7's failure, the
+    120-s record watchdog (D14).
+  - With K2 the measured numbers would allow 5 s and 14 s (findings R8 A). The bounds are not tightened to that, so
+    dropping K2 (D16) changes no bound.
+  - On the hub, P2 reads `10 + the camera's IDR interval + 8` s (GB's `idr.max_s`; plan H3).
+- *(rev 5)* **D16. K2: the helper ffmpeg's input gets `-analyzeduration 500000`, in both switch states (D18), behind
+  a real-camera check. Gate GB adds the K2 check (§7): per camera at least 10 helper sessions with the argv that
+  ships, with the switch on and off, each against §7's pass list; S10 repeats the check on the hub. Any failure drops
+  K2: `ANALYZE` in `output.py` becomes `[]`, one line, and D15's bounds stay.**
+  *Why:*
+  - Findings R8 A, K2 with `-muxdelay 0`, switch on, 4 gate runs: restart outage 1.15-2.63 s against 5.77-7.59 s;
+    P3b passes 4 of 4 (no stall over 5 s); the helper's launch 1.15-1.91 s against 5.8-6.3 s. The crushed audio at a
+    session start falls from about 4 s to 0.8 s (findings R8 C).
+  - On the fake camera, 23 sessions found `hevc 1920x1080 25 fps` and, switch on, `aac (LC) 16000 Hz mono` every
+    time, including audio 1 or 3 s late and a first IDR 1 s late; no "could not find codec parameters" line in any.
+    The helper writes nothing before the first IDR and silence from it, so late camera audio cannot reach the probe.
+  - What the fake cannot show is Risk R8 (§10): a slow or late first IDR, parameter sets missing from the first IDR,
+    the real cameras' audio timing, a short probe that misses a stream or reads a wrong frame rate. Hence a check on
+    both real cameras before the deploy, and again in the soak.
+  - **The 13.0-s first segment.** With K2, 3 of 4 gate runs failed revision 4's P2 on the first segment, 13.0 s
+    long, with no restart in it; gaps that hold a restart were at most 11.5 s; the video-only baseline's first gap
+    was 11.0-12.0 s (findings R8 A). Not explained; inside D15's 20 s. The plan explains it before the final review:
+    the same first-segment measurement on the video-only baseline without K2. If the baseline shows it too, it is a
+    Frigate start-up effect, not K2's.
+- *(rev 5)* **D17. The push packs one AAC frame per RTP packet: `-muxdelay 0`, right before `-f rtsp`.**
+  *Why:* findings R8 B, at the Frigate-shaped consumer (`preset-rtsp-generic`):
+  - S2's lip-sync in the recording: 632 and 632 ms before, 28 and 32 ms after (25-27 ms in later runs);
+  - S3(b)'s A3 m5 count: 649 lines before, 22 after, all at the session start;
+  - audio bursts: 11 frames every 0.72 s before, 1 frame every 64-80 ms after;
+  - the fresh go2rtc consumer is unchanged (60 ms), and so is video only (D18).
+  `-max_delay 0` does the same on n8.1.1; the runs used `-muxdelay`.
+- *(rev 5)* **D18. Both options go into both switch states. The switch-off argv is today's plus
+  `-analyzeduration 500000` and `-muxdelay 0`, nothing else; the switch-off exec line and PMT stay byte for byte
+  today's.** The controller's ruling did not say whether "switch off is byte for byte today's" holds for the argv;
+  this is my decision, and it is open for the reviewer.
+  *Why:*
+  - `-muxdelay 0` changes nothing measurable for video only. Findings R8 B, switch off, both argvs: the fresh
+    consumer 1500 frames at 25.00 fps, max gap 0.040 s, 0 stderr lines, either way; the Frigate-shaped recording
+    25.00 fps, inter-frame median 40.0 ms, p95 40.5 ms, max 72.9 ms (today) and 74.4 ms (with it), 0.0 % of frames
+    under 5 ms apart; the same 12 stderr lines. Findings R8 D's switch-off detect runs had it too: 5.00 fps, every
+    detect frame exactly every 5th source frame.
+  - K2 shortens the video-only restart as well: the 5.77-7.59 s outage of the baseline is the same probe, and the
+    switch-off K2 sessions on the fake launched in 1.40-1.73 s.
+  - The ruled K2 check runs "switch on and off" with the K2 argv. Its switch-off sessions test what ships only if
+    the switch-off argv carries K2.
+  - One input part and one output tail for both states: the switch adds only the audio options, and dropping K2 is
+    one line for both.
+  - **Cost:** §5.4's and B4's "switch off is byte for byte today's" no longer holds for the argv. The snap update
+    changes the video-only helper's ffmpeg argv (D9), after GB's K2 check passed. **S3(e)** checks the exec line and
+    the PMT byte for byte, and the argv against the pinned switch-off list (today's plus the two options in their
+    places). Rollback step 1 (§15) returns to that argv; W-23's argv comes back only with a snap revert.
+  - **The other way, for the reviewer:** keep the switch-off argv byte for byte today's. Then S3(e) and rollback
+    step 1 stay as revision 4 wrote them, video-only cameras keep the 5.8-7.6 s outage (D15's bounds accept it), and
+    the K2 check's switch-off sessions test an argv without K2.
+- *(rev 5)* **D19. K1: S3(b)'s A3 m5 timestamp check ignores each consumer's 2-s start-up window: a `Non-monotonic
+  DTS` line whose DTS (its `previous:` value) is under 2 s of its stream, and the segment muxer's one-time
+  `Timestamps are unset in a packet for stream 0` line.**
+  *Why:* findings R8 C.
+  - The start-up lines come from the probe's backlog: 35-55 video and 17-64 audio packets reach the consumer within
+    0.3 s. They are not the silence fill (4, 8, 7 lines with no audio gap) and not AAC before the first IDR (there is
+    none). A consumer that joins after the publish sees none.
+  - K1 brings the check to 0 in every run: 8 go2rtc runs, 3 direct runs, 12 detect runs. A 1-s window leaves 8 and 4
+    lines in two runs: too short.
+  - K3 (drop audio for 1 s after the first IDR) leaves 31-48 lines and puts a fresh consumer's audio 0.7-1.0 s early:
+    rejected.
+  - The unset line appears whenever a consumer catches the first IDR, **with the switch off too**, so without K1 the
+    check could not pass even for today's video.
+  - Lines after the window still count: without `-muxdelay 0` there are hundreds across the whole run (D17), and the
+    check fails on them.
+- *(rev 5)* **D20. No change to the interleave cap or to the video path for detection.**
+  *Why:* findings R8 D, Frigate-shaped detect output (`-r 5`), 3 runs per configuration, about 55 s judged each:
+  - detect 5.00 fps with the switch on and off (minimum 5-s window 4.8), no stall over 1 s, no dropped or duplicated
+    frame;
+  - with the switch on, about 25 % of detect frames sample a neighbouring source frame (±40 ms), because arrival
+    jitters to a p95 of 65 ms instead of 40 ms;
+  - `-max_interleave_delta` 500000, 100000 and 1 change the < 5 ms clumps (37 % to 0 %), but not that jitter nor
+    the detect pattern.
+  Not measured on Frigate's own detector (§13).
+- *(rev 5)* **D21. The sound status of each session is recorded in the ledger's `published` record, field `audio`:
+  `"on"`, `"silent"` or `"off"`, the status at the first IDR (§5.5, the `published` line's value).
+  `tests/hub/ezviz-ledger.sh` prints it. No debug logging on the hub.**
+  *Why:*
+  - go2rtc 1.9.14 logs an exec child's stderr only at `exec: debug`, and the hub logs at info (findings R8), so the
+    `published audio=…` line never reaches the hub's log. Debug logging would put every helper stderr line of every
+    session into the hub's journal; the controller ruled it out.
+  - The ledger already holds one `published` record per session, on the hub, and `ezviz-ledger.sh` reads it
+    read-only. The field carries the line's value, so the two cannot disagree.
+  - Every reader named in §5.6 reads `t`, `ev` and `why` only and ignores keys it does not know (W-27's `why` is the
+    precedent), so the added field breaks none of them; an older helper's record without it still reads.
+  - `ezviz-ledger.sh` gains two fields at the end of its line, `audio_last=` (the last `published` record's `audio`,
+    `-` without one) and `audio_since=` (the count of each value since `--since`), because the hub steps and the
+    W-23 soak already read their evidence there.
+- *(rev 5)* **D22. Gate S3(d)'s harness wants audio only when the helper says so: in exec mode, a run whose
+  `published` lines all say `audio=off` is judged without P0's order part and without P4.**
+  *Why:* findings R8 A, the video-only baseline: the exec mode always wanted audio, so P0's order and P4 failed by
+  construction, and the baseline that D15 and D16's first-segment comparison rest on could not get a verdict. A run
+  with no `published` line at all, or with any `on` or `silent` line, still wants audio, as before: a missing line
+  must never turn the audio checks off.
 
 ## 7. Gate GB: the audio capture (needs his go)
 
@@ -656,6 +840,48 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 
 **If it fails:** stop. The spec comes back to review with what GB found.
 
+### 7.1 The K2 check (rev 5, D16)
+
+**What it proves:** that ffmpeg's 0.5-s input probe reads each real camera's stream right, in every session, with
+the argv that ships (Risk R8).
+
+**How:** on the laptop, in the same go2rtc stop as GB's probe, after it.
+- The helper is the build's package, unchanged, run by the snap's `bin/ezviz-source` wrapper under the snap's go2rtc
+  1.9.14 on 127.0.0.1, with the generator's exec line for the switch state. Its ffmpeg is the snap's n8.1.1 behind a
+  small wrapper that turns the helper's `-loglevel error` into `-loglevel info` and keeps that stderr in a log: the
+  "diagnostic copy" of findings R8 A. Every other argument reaches ffmpeg unchanged, so the sessions run exactly the
+  argv that ships. Production keeps `-loglevel error` to `/dev/null`.
+- Its state is the laptop probe's state directory, so the helper's own gate and budget (`CAP_ATTEMPTS`, the spacing,
+  the ladder and the latch, all as built) decide when each session may log in, and GB's probe login counts toward it.
+  Nothing about the budget changes for the check.
+- **Per camera: at least 10 sessions, 5 with the switch on, then 5 with it off** *(my split: the ruling says "≥ 10,
+  switch on and off"; the audio risks need `on`, the video risks show in both)*. Each session is started by a consumer
+  and ends when the consumers leave (the helper's `stop`).
+- The ffmpeg log, the medias and the counts stay in memory or in a temporary directory that is removed; the output is
+  one line per session and no payload byte, address, serial or login (D11).
+
+**Pass, in every session of both cameras:**
+- the helper ffmpeg's `Input #0` lists `Video: hevc` at the size and frame rate of the reference, an ffprobe through
+  go2rtc in the same session with ffmpeg's default 5-s probe *(GB's probe records no picture size, so the reference
+  is the default probe of the same stream; the frame rate must also be the same in all sessions of the camera)*;
+- with the switch on, `Input #0` lists `Audio: aac (LC), <AUDIO_RATE> Hz, mono` (stereo if GB's pair is 2 channels);
+  with it off, no audio stream;
+- no `Could not find codec parameters`, `unspecified size` or `unspecified sample` line;
+- go2rtc's producer medias are exactly `video, recvonly, H265`, plus `audio, recvonly, MPEG4-GENERIC/<AUDIO_RATE>`
+  with the switch on;
+- the session's `published` record says `audio=off` with the switch off, and `audio=on` with it on (`audio=silent`
+  only for a camera whose GB line had `desc43_before_idr` 0);
+- a fresh consumer decodes at least 0.9 × the reference fps × 10 frames in the 10 s after its first frame.
+
+**Logins and time.** 10 helper logins per camera, on top of GB's 1, all from the laptop, all inside the built
+budget. At `CAP_ATTEMPTS` 3 the last one is allowed about 3 hours after the first (3 an hour); at 10 about 1 hour.
+go2rtc on the hub stays stopped all that time: no live view, detection or recording on either camera. His go names
+the cap and the time.
+
+**If any session fails:** K2 is dropped (D16): one line, then the build's laptop gate runs again; D15's bounds stay.
+The run goes into the findings with its session lines. GB's own verdict is separate: a K2 failure does not send the
+spec back.
+
 ## 8. Tests (laptop; CI for the ones without a snap file)
 
 - **`aac.py`:**
@@ -675,8 +901,19 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
   - the CRCs;
   - an ffprobe of the output shows HEVC + AAC with the right rate and channels.
 - **`Output`/`child_argv`:**
-  - switch off: byte for byte today's argv;
-  - switch on: the maps, the encode, the `-ar`/`-ac` pin and the cap.
+  - switch off: ~~byte for byte today's argv~~ *(rev 5, D18)* byte for byte the pinned list: today's plus
+    `-analyzeduration 500000` before `-f mpegts` and `-muxdelay 0` before `-f rtsp`;
+  - switch on: the maps, the encode, the `-ar`/`-ac` pin and the cap, *(rev 5)* and the same two options in the same
+    places;
+  - *(rev 5)* K2 is one line: both argvs take their input option from `ANALYZE` (D16).
+- *(rev 5)* **The ledger's `published` record:** its keys are exactly `t`, `ev`, `dur`, `audio`, and `audio` equals
+  the `published` line's status, `off`, `silent` and `on` each in a session that shows it, `silent` also when 0x43
+  came after the first IDR (D21). `ezviz-ledger.sh` prints `audio_last=` and `audio_since=`; an older record without
+  the field reads as `-`/`none`.
+- *(rev 5)* **The gate's harness:** P2's bound is `SEGMENT_S + keyint + 8` s and P3b's 10 s (D15); in exec mode a
+  run whose `published` lines all say `off` wants no audio, and a run with none still does (D22).
+- *(rev 5)* **K1:** S3(b)'s timestamp count drops exactly the lines of D19's window; a self-check feeds it a few
+  synthetic lines.
 - *(rev 3, I1, m8)* **The switch-on argv runs.** The test builds a two-track TS (HEVC + ADTS AAC at the pinned pair),
   runs **the snap's own ffmpeg binary** (as `serve-ezviz.test.sh` does, not the runner's apt ffmpeg 8.0.1) with
   exactly the argv `child_argv` returns, pushing to a loopback go2rtc 1.9.14, and fails on a non-zero exit or when an
@@ -693,22 +930,29 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
   - the backwards-PTS guard removed;
   - `NO_VIDEO_S` counting audio frames;
   - the PMT announcing audio with the switch off, or not announcing it in an `audio=silent` session;
-  - the `-ar`/`-ac` pin removed.
+  - the `-ar`/`-ac` pin removed;
+  - *(rev 5)* `-muxdelay 0` removed (S3(b)'s count, with K1, must fail on the lines after the window);
+  - *(rev 5)* a 12-s input probe in place of K2 (`-analyzeduration 12000000`): every restart's outage passes 10 s, so
+    S3(d) must fail on P3b and P2 (D15's bounds still catch a slow restart);
+  - *(rev 5)* P3b's bound raised to 20 s, or P2's outage term dropped or raised to 12 s (the harness's unit tests);
+  - *(rev 5)* the `published` record without `audio`, or with the current status instead of the status at the first
+    IDR;
+  - *(rev 5)* the harness wanting no audio when no `published` line was read (D22).
 
 ## 9. Acceptance steps
 
 | Step | Text | Who |
 |---|---|---|
 | S1 | Agent: on the laptop, the fake camera with audio runs through the built helper and go2rtc 1.9.14. go2rtc's producer for `cam1` lists a video media and an `audio, recvonly` MPEG4-GENERIC media. A decoding consumer gets ≥ 250 video frames and ≥ 140 audio frames in 10 s (rev 3, m6), with 0 decode errors. The fake camera saw exactly 1 login | agent |
-| S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose | agent |
-| S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and **Frigate's exact command shape**, one ffmpeg with the `preset-rtsp-restream` input, a `preset-record-generic-audio-copy` segment output and `-r <fps> -f rawvideo` to a pipe, in the order `_get_ffmpeg_cmd` builds them, connected through every helper restart (rev 2, B2; rev 3, I2). (a) Switch on, but no 0x43 is sent: `published audio=silent`, the PMT and the codec go2rtc lists are the same as in an `audio=on` session, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segments are complete. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every 12 s, and the detect pipe at ≥ 0.9 × its fps between restarts. If it fails, the plan's D14 mitigations are tried; if none passes, the spec comes back to review.** (e) Switch off: the exec line, the argv and the PMT are exactly today's video-only ones | agent |
-| S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. `AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it; tests compare them, as for TIMESTAMP_MODE | agent |
+| S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose. *(rev 5)* Measured at two consumers: a fresh go2rtc consumer, and a recorded segment of the Frigate-shaped command with `preset-rtsp-generic`; with `-muxdelay 0` the second measured 25-32 ms (D17) | agent |
+| S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and **Frigate's exact command shape**, one ffmpeg with the ~~`preset-rtsp-restream`~~ *(rev 5: `preset-rtsp-generic`, the input D14's mitigation gives a switch-on camera; findings R6)* input, a `preset-record-generic-audio-copy` segment output and `-r <fps> -f rawvideo` to a pipe, in the order `_get_ffmpeg_cmd` builds them, connected through every helper restart (rev 2, B2; rev 3, I2). (a) Switch on, but no 0x43 is sent: `published audio=silent`, the PMT and the codec go2rtc lists are the same as in an `audio=on` session, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segments are complete; *(rev 5)* neither consumer logs a timestamp warning outside D19's 2-s start-up window. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every ~~12 s~~ *(rev 5, D15)* 20 s (10 s + the 2-s keyframe interval + 8 s for a restart's outage), no detect stall over *(rev 5, D15)* 10 s, and the detect pipe at ≥ 0.9 × its fps between restarts. If it fails, the plan's D14 mitigations are tried; if none passes, the spec comes back to review.** (e) Switch off: the exec line and the PMT are exactly today's video-only ones, ~~and the argv~~ *(rev 5, D18)* and the argv is the pinned switch-off list, today's plus `-analyzeduration 500000` and `-muxdelay 0` in their places | agent |
+| S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. `AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it; tests compare them, as for TIMESTAMP_MODE. *(rev 5, D16)* The K2 check (§7.1) ran on both cameras: at least 10 sessions each, switch on and off, every session passing §7.1's list, the session lines in the findings; or K2 was dropped and the laptop gate ran again without it | agent |
 | S5 | Agent: the configure hook accepts `on`, `off` or unset for `ezviz.<name>.audio` and refuses anything else. The generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
-| S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off`, camera fps as before, 1 login each. *(rev 3, m4)* A 60-second `ffmpeg -f lavfi -i sine=r=16000:d=60 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `time` on the hub, with the snap's ffmpeg, bounds the encode cost the same day, at no camera login; (user + sys) / 60 s is reported as the per-camera fraction of one core *(rev 4, n2)*. Then, in this order: the record `output_args` **and** the retention set per Q4, **in one Frigate restart** (D10, rev 3, I5b); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>`; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
+| S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off` *(rev 5, D21: read in the ledger's `published` record through `ezviz-ledger.sh`, `audio_last=off`; the hub's go2rtc log does not carry the line)*, camera fps as before, 1 login each. *(rev 3, m4)* A 60-second `ffmpeg -f lavfi -i sine=r=16000:d=60 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `time` on the hub, with the snap's ffmpeg, bounds the encode cost the same day, at no camera login; (user + sys) / 60 s is reported as the per-camera fraction of one core *(rev 4, n2)*. Then, in this order: the record `output_args` **and** the retention set per Q4, **in one Frigate restart** (D10, rev 3, I5b); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>` *(rev 5: the ledger's `published` record says `audio` `on`, `ezviz-ledger.sh` `audio_last=on`)*; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
 | S7 | Agent: recordings follow Q4. A new segment of each camera lists one AAC stream in an ffprobe (stream counts only; nothing played or kept). The kept segments follow the Q4 retention: for option 1, a 10-minute window with no motion and no review item leaves no segment in storage | agent |
 | S8 | Him: in Frigate's live view of each camera, unmute. You hear the room, and it matches the picture. Clap in front of it: you should not notice the sound coming before or after the picture (S2 holds the fake camera to 100 ms; rev 3, m6) | his ears |
 | S9 | Him: in Home Assistant, open each camera and unmute. You hear it. *(rev 3, I3)* Before his check, the agent records HA's `go2rtc:` configuration (present or absent, and its target: HA's own or our go2rtc) and the Frigate integration's WebRTC option (off on the hub on 2026-12-09), and which of §2.6's paths (a), (b) or (c) that gives | his ears |
-| S10 | Agent: a 24-hour soak with sound on. W-23 S8's video and login bounds hold, except the recordings-coverage bound when Q4 drops 24/7 video. Per camera, `skew_ms` in the end lines stays within ±200 ms (rev 3, m6). The CPU of the helper, its ffmpeg, go2rtc and Frigate's record ffmpeg is measured against the W-23 soak numbers and reported (§2.7) | agent |
+| S10 | Agent: a 24-hour soak with sound on. W-23 S8's video and login bounds hold, except the recordings-coverage bound when Q4 drops 24/7 video. Per camera, `skew_ms` in the end lines stays within ±200 ms (rev 3, m6). The CPU of the helper, its ffmpeg, go2rtc and Frigate's record ffmpeg is measured against the W-23 soak numbers and reported (§2.7). *(rev 5, D16)* **The K2 check again, on the hub:** every helper session of the soak, at least 10 per camera with the switch on (with go2rtc restarts on purpose, inside the deployed cap and named in his go, only if the soak's own sessions fall short), each with: its `published` record `audio=on` (D21); go2rtc's producer medias exactly H265 + MPEG4-GENERIC/<AUDIO_RATE>; an ffprobe through the hub's go2rtc showing hevc at the camera's size and fps and `aac` at `<AUDIO_RATE>`/`<AUDIO_CHANNELS>`; Frigate's `camera_fps` for the camera at least 0.9 × its fps (§7.1's decode bound, read from Frigate's own count instead of a second HEVC decode on the hub). The hub's helper ffmpeg keeps logging at error to `/dev/null`, so the hub part cannot see a "could not find codec parameters" line; the consumer-side checks stand in for it. The switch-off sessions on the hub are S6's, one per camera, checked the same way without audio. Any failure: K2 is dropped in a new build (D16) | agent |
 
 ## 10. Risks
 
@@ -731,7 +975,21 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 - **R7. Frigate's record output dies at a helper restart with audio on** (rev 3, I2). Measured by the spec reviewer in
   2 of 2 runs with audio, 0 of 1 without (§2.4). In Frigate, no segments until the watchdog restarts that ffmpeg after
   about 120 s, and on the hub that also restarts detection (D14). Gate S3(d) decides it before any hub step; the plan
-  tries D14's mitigations against it; if none passes, the spec comes back to review.
+  tries D14's mitigations against it; if none passes, the spec comes back to review. *(rev 5)* With
+  `preset-rtsp-generic` the built helper's record output survived 5 of 5 restarts in 2 of 2 runs (findings R7);
+  S3(d) with D15's bounds is still to run (D14).
+- *(rev 5)* **R8. K2's short probe misreads a real camera** (D16; risks named in findings R8 A, none of them
+  showable on the fake camera):
+  - a slow or late first IDR after the login, or parameter sets that are not on the first IDR: 0.5 s of probing ends
+    before the video's parameters are known ("could not find codec parameters", no video, or a wrong size);
+  - the real cameras' audio timing: unknown until GB; the helper's silence from the first IDR makes late camera audio
+    harmless on the fake;
+  - a stream missing from what the probe saw: `-map 0:a?` then drops an audio stream that 0.5 s missed, which
+    changes the track set (D5′) for that session;
+  - wrong parameters from a short probe, such as the frame rate of a camera that varies it (night mode).
+
+  §7.1 checks each of these on both cameras before the deploy, S10 again in the soak; any failure drops K2 with one
+  line, and D15's bounds already accept the slower start without it.
 
 ## 11. Open questions
 
@@ -781,7 +1039,10 @@ every case.
 
 Two-way audio and the speaker (W-26). Frigate audio detection and its HA entities: a later wish if wanted, with R3's
 note. An Opus stream in our go2rtc (D8). Any change to the login budget, the ledger, the locks, the preload or its
-re-arm. The library itself. The audio scrubber of Q4 option 4: its own wish if he picks it.
+re-arm *(rev 5: the ledger gets no new record; its `published` record gains the `audio` field, D21)*. The library
+itself. The audio scrubber of Q4 option 4: its own wish if he picks it. *(rev 5)* Today's video-only restart outage
+for cameras whose Frigate input stays `preset-rtsp-restream`: that input fails S3(d) even video only (findings R6,
+R7's data run), and it is the follow-up the plan's Task 11 data run is kept for.
 
 ## 13. What I could not verify
 
@@ -795,6 +1056,15 @@ re-arm. The library itself. The audio scrubber of Q4 option 4: its own wish if h
 - *(rev 3)* Why the record output dies at a helper restart with audio on (R7), and whether any D14 mitigation stops
   it. This needs S3(d), in the plan.
 - *(rev 3)* The first PT-104 body's `00 10` and 280 bytes: relayed from the card, not recorded (I5a). GB records it.
+- *(rev 5)* Whether K2's 0.5-s probe reads the real cameras right (Risk R8). This needs §7.1, then S10.
+- *(rev 5)* Why the first segment ran 13.0 s in 3 of 4 gate runs with K2 (D16). The plan measures the video-only
+  baseline without K2 before the final review.
+- *(rev 5)* Whether S3(d) passes with D15's bounds: the measured numbers lie inside them, but no gate run has used
+  them yet (plan Task 11).
+- *(rev 5)* Where the 65-ms arrival jitter with the switch on comes from, and what it does to Frigate's own motion
+  detection (D20: measured on a Frigate-shaped detect pipe, not on Frigate).
+- *(rev 5)* Every rev 5 number is from loopback runs with the fake camera on the laptop's amd64 build; none is from
+  the hub or a real camera.
 
 ## 14. Builder check (rev 2)
 
@@ -808,7 +1078,8 @@ A fresh reviewer read revision 1 cold (2026-12-09) and asked five things. All ar
 - **B3.** Can ffmpeg stream-copy the ADTS track into RTSP? No: proven by run R1. D13 re-encodes; approach A' is held
   back.
 - **B4.** Is the switch-off argv exactly today's? Yes (§5.4). Every switch-on session uses the new argv, because the
-  child starts before the audio decision.
+  child starts before the audio decision. *(rev 5: no longer for the argv; D18 adds K2 and `-muxdelay 0` to the
+  switch-off argv. The exec line and the PMT still are today's.)*
 - **B5.** The fake camera's 6-byte 0x43 would be ignored by the library. GB records the real length, and the fake
   copies it (D12).
 
@@ -817,8 +1088,9 @@ A fresh reviewer read revision 1 cold (2026-12-09) and asked five things. All ar
 In this order. Each step stands on its own; stop at the step that gives what is wanted.
 
 1. **Live sound off:** `sudo snap set frigate ezviz.<name>.audio=off` per camera, then a go2rtc restart on purpose
-   (`sudo snap restart frigate.go2rtc`): **1 login per camera**. The helper's argv and PMT are then byte for byte the
-   video-only ones (§5.4, S3(e)).
+   (`sudo snap restart frigate.go2rtc`): **1 login per camera**. The helper's ~~argv and~~ PMT and exec line are then
+   byte for byte the video-only ones, *(rev 5, D18)* and its argv is the switch-off list: today's plus K2 and
+   `-muxdelay 0` (§5.4, S3(e)).
 2. **Recorded sound off:** `cameras.<cam>.ffmpeg.output_args.record: preset-record-generic` in Frigate's `config.yml`,
    then a Frigate restart. New segments have no sound. Segments already kept with sound stay until retention removes
    them, or until they are deleted by hand.
@@ -827,7 +1099,13 @@ In this order. Each step stands on its own; stop at the step that gives what is 
    not come back; 24/7 video starts again from the restart.
 4. **Code:** `sudo snap revert frigate` is safe with the key set: the older configure hook and generator ignore
    `ezviz.<name>.audio` (the hook only runs `unlatch` on `ezviz.*`, and `unlatch.run` ignores other sub-keys; spec
-   review finding 3). It costs the go2rtc restart a revert brings: 1 login per camera.
+   review finding 3). It costs the go2rtc restart a revert brings: 1 login per camera. *(rev 5)* The older helper
+   ignores the `audio` field in the ledger's `published` records (D21), and its own records simply lack it.
+5. *(rev 5, D16)* **K2 off, keeping everything else:** `ANALYZE = []` in `spike/ezviz/ezviz_source/output.py` (one
+   line; `test_argv_rtp`, `test_argv_rtp_audio` and `test_k2_is_one_line` change with it), the laptop gate S3(d) run
+   again with D15's bounds unchanged, then a new build and his deploy: the go2rtc restart the refresh brings costs 1
+   login per camera. Helper restarts then take about 6 s again, which D15 accepts. This is the step for a K2 failure
+   found after the deploy (S10); before the deploy, §7.1's failure drops K2 in the build itself.
 
 ## 16. Spec review of faaa26d and what revision 3 did (rev 3)
 
