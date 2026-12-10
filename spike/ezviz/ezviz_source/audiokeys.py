@@ -36,15 +36,20 @@ def enabled(cfg: dict) -> list:
 def _snapctl_get() -> dict:
     out = subprocess.run(["snapctl", "get", "-d", "ezviz"], capture_output=True, text=True)
     if out.returncode != 0:
-        # R11: snapctl exits non-zero when no ezviz key was ever set. That is an empty config, not a failure. The exact
-        # wording is confirmed on the real snap at S5; any other non-zero answer stays an error.
+        # R11: an unset ezviz key reads as no camera, in every shape: (1) rc 1 with stderr 'has no "ezviz" configuration
+        # option', (2) rc 0 with empty or blank stdout, (3) rc 0 with {}, (4) rc 0 with {"ezviz": {}} or {"ezviz": null}.
+        # S5 confirms the real snapctl wording and shape on the snap. Any other non-zero answer stays an error.
         if 'has no "ezviz" configuration option' in (out.stderr or ""):
             return {}
         raise RuntimeError("snapctl get failed")
+    if not out.stdout.strip():
+        return {}
     top = json.loads(out.stdout)
     if not isinstance(top, dict):
         raise ValueError("not an object")
-    cfg = top.get("ezviz") or {}
+    cfg = top.get("ezviz")
+    if cfg is None:
+        return {}
     if not isinstance(cfg, dict):
         raise ValueError("not an object")
     return cfg

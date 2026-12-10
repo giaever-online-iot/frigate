@@ -89,3 +89,30 @@ class CheckCli(unittest.TestCase):
         for cp in (UNSET, _cp(1, "", "x"), _cp(0, "[1]"), _cp(0, "garbage")):
             with self.subTest(cp=cp):
                 self.assertEqual(_main("check", cp), (0, ""))
+
+
+class UnsetShapes(unittest.TestCase):
+    """Every shape of an unset ezviz key reads as no camera (round 2)."""
+
+    def _both(self, cp):
+        self.assertEqual(_main("enabled", cp), (0, ""))
+        self.assertEqual(_main("check", cp), (0, ""))
+
+    def test_shape2_rc0_empty_stdout(self):
+        for out in ("", "  \n"):
+            with self.subTest(out=out):
+                self._both(_cp(0, out))
+
+    def test_shape3_rc0_empty_object(self):
+        self._both(_cp(0, "{}"))
+
+    def test_shape4_ezviz_empty_or_null(self):
+        for out in ('{"ezviz": {}}', '{"ezviz": null}'):
+            with self.subTest(out=out):
+                self._both(_cp(0, out))
+
+    def test_falsy_non_objects_are_errors(self):
+        for out in ('{"ezviz": 0}', '{"ezviz": false}', '{"ezviz": ""}', '{"ezviz": []}'):
+            with self.subTest(out=out):
+                self.assertEqual(_main("enabled", _cp(0, out))[0], 1)
+                self.assertEqual(_main("check", _cp(0, out)), (0, ""))
