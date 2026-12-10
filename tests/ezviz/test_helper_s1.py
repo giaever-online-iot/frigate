@@ -13,7 +13,7 @@ from unittest import mock
 
 import fixtures
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, Helper, HelperCase, evs, rec
-from ezviz_source import policy
+from ezviz_source import limits, policy
 
 
 class HelperS1(HelperCase):
@@ -64,7 +64,7 @@ class HelperS1(HelperCase):
         self.assertIn("ezviz-source cam1: net_fail", h.stderr)
         recs = h.ledger()
         self.assertEqual(evs(recs), ["attempt", "net_fail"])
-        d = policy.decide(recs, time.time(), latch_file=False)
+        d = policy.decide(recs, time.time(), latch_file=False, limits=limits.DEFAULT)
         self.assertEqual(d.attempts_in_window, 1)
         self.assertEqual(d.cls, "budget_wait")
 
@@ -147,10 +147,44 @@ class HelperS1(HelperCase):
             self.assertFalse((h.state / "cam1.session").exists(), why)     # no lock taken either
             self.assertEqual(h.stats()["connects"], 0, why)
 
+    def test_attempt_line_names_the_ceiling_in_effect(self):            # D10
+        h = Helper(self.tmp, "cam1", [], start=False)
+        (h.common / "ezviz").mkdir(parents=True, exist_ok=True)
+        (h.common / "ezviz" / "limits.json").write_text('{"logins_per_hour": 5}\n')
+        h.start()
+        h.wait_ev("published", 30)
+        h.term()
+        h.wait_exit(10)
+        self.assertIn("ezviz-source cam1: attempt attempt 1/5 in window", h.stderr)
+
+    def test_ceiling_3_file_is_honoured(self):                          # S3
+        now = time.time()
+        seed = [rec(now + d + dt, e) for d in (-1200, -800, -400)
+                for dt, e in ((0, "attempt"), (2, "login_ok"), (9, "published"), (20, "stop"))]
+        sub = self.tmp / "with"
+        fixtures.seed_ledger(sub, seed)
+        h = Helper(sub, "cam1", [], start=False)
+        (h.common / "ezviz").mkdir(parents=True, exist_ok=True)
+        (h.common / "ezviz" / "limits.json").write_text('{"logins_per_hour": 3}\n')
+        h.start()
+        h.wait_exit(15)
+        self.assertEqual(h.rc, 75, h.stderr)
+        self.assertIn("ezviz-source cam1: budget_wait", h.stderr)
+        self.assertEqual(h.stats()["connects"], 0)
+        self.assertEqual(evs(h.ledger()).count("attempt"), 3)
+        ctl = self.tmp / "without"                                      # control: no file, the same seed
+        fixtures.seed_ledger(ctl, seed)
+        c = Helper(ctl, "cam1", [])
+        c.wait_ev("login_ok", 30)
+        c.term()
+        c.wait_exit(10)
+
     def test_budget_wait_refusal_on_main_entry_fast_and_no_library_import(self):  # C17, N5
         now = time.time()
         fixtures.seed_ledger(self.tmp, [rec(now - 10, "attempt"), rec(now - 9, "net_fail", 1.0)])
         h = Helper(self.tmp, "cam1", None, start=False)
+        h.common.joinpath("ezviz").mkdir(parents=True, exist_ok=True)
+        (h.common / "ezviz" / "limits.json").write_text('{"logins_per_hour": 60}\n')   # the path includes the read
         argv = [_path.isolated_python(), "-I", "-B", "-X", "importtime", "-m", "ezviz_source.main", "cam1",
                 "rtsp://127.0.0.1:1/x"]
         times = []
@@ -175,7 +209,7 @@ class HelperS1(HelperCase):
                 rec(now - 600, "attempt"), rec(now - 599, "net_fail", 1.0)]
         fixtures.seed_ledger(self.tmp, seed)
         with self.assertRaises(TypeError):                               # control: this ledger does make decide raise
-            policy.decide(fixtures.read_ledger(self.tmp), now, latch_file=False)
+            policy.decide(fixtures.read_ledger(self.tmp), now, latch_file=False, limits=limits.DEFAULT)
         h = Helper(self.tmp, "cam1", [])
         h.wait_exit(15)
         self.assertEqual((h.rc, h.stderr), (75, "ezviz-source cam1: internal TypeError\n"))

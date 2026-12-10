@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from fixtures import Tree
-from ezviz_source import policy, unlatch
+from ezviz_source import limits, policy, unlatch
 
 NOW = time.time()
 
@@ -15,11 +15,8 @@ def rec(dt, ev):
     return json.dumps({"t": NOW + dt, "ev": ev, "dur": None}) + "\n"
 
 
-def row_full():
-    out = []
-    for dt in (-30000, -20000, -10000):
-        out += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "session_end")]
-    return out
+def auth_latched():
+    return [rec(-30000, "attempt"), rec(-29999, "auth_fail"), rec(-29999, "latch")]
 
 
 class TestUnlatch(unittest.TestCase):
@@ -27,7 +24,7 @@ class TestUnlatch(unittest.TestCase):
         self.t = Tree()
         self.env = mock.patch.dict(os.environ, {"SNAP_DATA": str(self.t.data), "SNAP_COMMON": str(self.t.common)})
         self.env.start()
-        self.t.seed(row_full())
+        self.t.seed(auth_latched())
         (self.t.state / "cam1.latch").touch()
 
     def tearDown(self):
@@ -63,13 +60,22 @@ class TestUnlatch(unittest.TestCase):
         (self.t.state / "cam1.latch").unlink()
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 1}}), "configure: ezviz cam1 unlatched\n")
         self.assertEqual(policy.decide([json.loads(x) for x in self.t.ledger().read_text().splitlines()],
-                                       time.time() + 7200, latch_file=False).cls, "ok")
+                                       time.time() + 7200, latch_file=False, limits=limits.DEFAULT).cls, "ok")
 
     def test_not_latched_prints_and_records_seen(self):
         (self.t.state / "cam1.latch").unlink()
         self.t.seed([rec(-100, "attempt"), rec(-90, "net_fail")])
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 5}}), "configure: ezviz cam1 not latched\n")
         self.assertTrue((self.t.state / "cam1.unlatch-seen").exists())
+
+    def test_three_p2_ends_and_no_file_is_not_latched(self):         # D2
+        (self.t.state / "cam1.latch").unlink()
+        lines = []
+        for dt in (-30000, -20000, -10000):
+            lines += [rec(dt, "attempt"), rec(dt + 2, "login_ok"), rec(dt + 9, "session_end")]
+        self.t.seed(lines)
+        self.assertEqual(self.run_unlatch({"cam1": {"unlatch": 5}}), "configure: ezviz cam1 not latched\n")
+        self.assertNotIn("unlatch", self.evs())
 
     def test_bad_value_ignored(self):
         self.assertEqual(self.run_unlatch({"cam1": {"unlatch": "x"}}), "configure: ezviz cam1 ignored (not an integer)\n")
@@ -78,7 +84,7 @@ class TestUnlatch(unittest.TestCase):
     def test_policy_after_unlatch_allows_when_budget_does(self):    # P6
         self.run_unlatch({"cam1": {"unlatch": 7}})
         recs = [json.loads(x) for x in self.t.ledger().read_text().splitlines()]
-        self.assertTrue(policy.decide(recs, time.time() + 1, latch_file=False).allow)
+        self.assertTrue(policy.decide(recs, time.time() + 1, latch_file=False, limits=limits.DEFAULT).allow)
 
     def test_damaged_ledger_untouched_when_no_new_value(self):      # R2-N10 note: ledger opened only for a NEW value
         bad = b"not json at all\n" + rec(-5, "attempt").encode()

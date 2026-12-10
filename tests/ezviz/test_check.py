@@ -55,6 +55,24 @@ class TestCheck(unittest.TestCase):
         t.ledger().write_text(rec(-10, "attempt") + "garbage\n" + rec(-5, "stop"))
         self.assertEqual(self.run_check(t)[:2], (1, "ezviz-check cam1: ledger_damaged"))
 
+    def test_three_p2_ends_are_ok(self):                              # D10
+        t = self.ready()
+        t.ledger().write_text("".join(rec(dt, "attempt") + rec(dt + 2, "login_ok") + rec(dt + 9, "session_end")
+                                      for dt in (-30000, -20000, -10000)))
+        self.assertEqual(self.run_check(t), (0, "ezviz-check cam1: ok", ""))
+
+    def test_auth_fail_without_latch_file_is_latched(self):
+        t = self.ready()
+        t.ledger().write_text(rec(-30000, "attempt") + rec(-29999, "auth_fail"))
+        self.assertEqual(self.run_check(t)[:2], (1, "ezviz-check cam1: latched"))
+
+    def test_latch_file_after_three_p2_ends_stays_latched(self):      # S2: the file, not the row, holds the latch
+        t = self.ready()
+        t.ledger().write_text("".join(rec(dt, "attempt") + rec(dt + 2, "login_ok") + rec(dt + 9, "session_end")
+                                      for dt in (-30000, -20000, -10000)) + rec(-9990, "latch"))
+        (t.state / "cam1.latch").touch()
+        self.assertEqual(self.run_check(t)[:2], (1, "ezviz-check cam1: latched"))
+
     def test_bad_name_is_usage(self):
         self.assertEqual(self.run_check(self.ready(), name="../x")[0], 2)
 
