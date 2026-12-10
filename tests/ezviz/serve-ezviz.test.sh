@@ -175,7 +175,7 @@ listed() { [ "$(api "$1" | lq has - "$2")" = 1 ]; }
 has_ev() { [ "$(lq count "$(ledger "$1" "$2")" "$3" "${4:--inf}")" -ge 1 ]; }
 
 # ceiling3 E: the W-33 ceiling of 3 logins an hour, as limits.json under $SNAP_COMMON/ezviz.
-ceiling3() { mkdir -p -m 700 "$1/common/ezviz"; printf '{"logins_per_hour": 3}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }
+ceiling3() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '{"logins_per_hour": 3}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }
 
 # mkenv ID MUTATION: a fake $SNAP, $SNAP_DATA and $SNAP_COMMON with private copies of the snap's scripts.
 #   MUTATION none | no_rearm (6m: go2rtc-run without the ezviz-rearm line) | no_api_override (9m: generator step 7

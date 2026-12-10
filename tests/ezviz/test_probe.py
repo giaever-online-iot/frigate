@@ -151,6 +151,17 @@ class Probe(ProbeCase):
         self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
         self.assertIn("budget_wait", p.stdout + p.stderr)
 
+    def test_probe_limits_write_failed_is_rc_75_and_leaves_nothing(self):   # M2: D12's refusal branch
+        ez = self.tmp / "common" / "ezviz"
+        ez.parent.mkdir(parents=True)
+        ez.write_text("not a directory")                  # the limits write's mkdir fails
+        p = self.probe(real_ffmpeg())
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(p.stderr.splitlines(), ["probe cam1: limits_write_failed"])
+        self.assertTrue(ez.is_file())                     # no state dir, so no ledger
+        self.assertEqual(list((self.tmp / "tmp").iterdir()), [])   # the work dir is gone
+
     def test_rtp_ts_stats(self):
         ff = real_ffmpeg()
         self.start_fake(ff)                                 # fakecam's TS_STEP is a constant 3600 per picture

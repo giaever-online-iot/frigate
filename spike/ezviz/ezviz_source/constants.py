@@ -8,7 +8,6 @@ cap assumes the hub is 4 x slower than the laptop at rendering the plan; S5 meas
 WINDOW_S = 3600
 SPACING_S = 60
 LADDER_S = (60, 300, 900)
-LADDER_RESET_PUBLISHED_S = 3600
 LADDER_RESET_IDLE_S = 3600
 FIXED_WAIT_S = 60
 DEFAULT_LOGINS_PER_HOUR = 60   # W-33 D6: the hourly login ceiling when limits.json is absent

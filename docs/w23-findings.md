@@ -125,7 +125,7 @@ decision starts empty, and the latch file still applies). `ezviz-check` prints `
 prints `ledger <name>: damaged`, so the state is visible.
 - **The operator rule:** move a damaged ledger only when its newest record is 3600 s or more old. Check first with
   `X exec 'tail -n 2 /var/snap/frigate/common/ezviz/state/<name>.ledger; date +%s'`. Otherwise the move forgets the
-  last hour's attempts (up to the hourly ceiling in effect more logins that hour) and the ladder.
+  last hour's attempts (as many more logins that hour as the ceiling in effect allows) and the ladder.
 
 **The hourly login ceiling (W-33).** `sudo snap set frigate ezviz.logins-per-hour=<1-60>`; unset means 60. Each
 camera may log in at most that many times in any rolling hour, video and (W-26) talk together. The configure hook
@@ -133,7 +133,7 @@ refuses any other value and writes the value in effect to `$SNAP_COMMON/ezviz/li
 its next decision: no restart and no login. `tests/hub/ezviz-ledger.sh` prints the ceiling in effect as its
 `limits` line. A wrong password still latches a camera at once. Logins that bring no video never latch: they wait
 60 s, 5 min and 15 min, then 15 min again. Any session that published resets the ladder to 60 s.
-- **Rollback 1** (fastest): `sudo snap set frigate ezviz.logins-per-hour=3`. This restores today's hourly number,
+- **Rollback 1** (fastest): `sudo snap set frigate ezviz.logins-per-hour=3`. This restores W-23's hourly number (3),
   not W-23's behaviour: the 15-min pacing stays, and no latch row comes back.
 - **Rollback 2:** rollback 1 first, so that a later refresh back to W-33 starts at 3. Then `sudo snap revert
   frigate`, which restarts go2rtc (one login per camera). A revert goes back to the whole previous revision: when
