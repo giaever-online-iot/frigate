@@ -52,11 +52,6 @@ def write_latch(state: Path, name: str) -> None:
         raise ledger.LedgerIOError(type(e).__name__) from None
 
 
-def _row_start(recs: list) -> float:
-    """t of the last published or unlatch record (where the current latch row starts), else -inf."""
-    return max((r["t"] for r in recs if r["ev"] in ("published", "unlatch")), default=float("-inf"))
-
-
 def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
     os.umask(0o077)
     state = paths.state_dir()
@@ -94,8 +89,10 @@ def admit(name: str, now=time.time, on_attempt=None) -> Admitted:
                 if on_attempt is not None:
                     on_attempt(t, lp)                  # the caller's phase becomes P1 inside the section
             recs = L.records()
-            if recs and recs[0]["t"] < t - C.TRIM_KEEP_S - 3600:
-                L.trim(t, min(t - C.WINDOW_S, _row_start(recs)))   # last operation under the lock
+            lu = ledger.last_unlatch_index(recs)
+            first = next((r for i, r in enumerate(recs) if i != lu), None)   # D15: the kept unlatch never triggers
+            if first is not None and first["t"] < t - C.TRIM_KEEP_S - 3600:
+                L.trim(t)                                  # last operation under the lock
                 # B1: no contact unless the file the path names now still ends in this attempt. A trim that raised
                 # left the old file (attempt included) and is refused below; this catches one that lost it silently.
                 # Read the PATH: trim() replaced the file, and L's fd still names the old inode.

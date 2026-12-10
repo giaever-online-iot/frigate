@@ -203,6 +203,21 @@ class TestGate(unittest.TestCase):
         self.assertEqual(events, ["attempt"])
         self.assertEqual((p.returncode, out), (0, ""))
 
+    def test_trim_trigger_skips_the_last_unlatch(self):          # rev 5 R1: no rewrite at every login
+        t = Tree()
+        old = -(7 * 86400 + 1800)
+        t.seed([rec(-30 * 86400, "unlatch")] + [rec(old + i, e) for i, e in enumerate(("attempt", "login_ok", "published", "stop"))])
+        ino = t.ledger().stat().st_ino
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))
+        self.assertEqual(self.evs(t), ["unlatch", "attempt", "login_ok", "published", "stop", "attempt"])
+        self.assertEqual(t.ledger().stat().st_ino, ino)          # not rewritten
+
+    def test_trim_keeps_the_last_unlatch(self):
+        t = Tree()
+        t.seed([rec(-30 * 86400, "unlatch"), rec(-9 * 86400, "attempt"), rec(-9 * 86400 + 1, "net_fail")])
+        self.assertEqual(run_gate(t)[:2], (0, "ADMITTED\n"))
+        self.assertEqual(self.evs(t), ["unlatch", "attempt"])
+
     # --- fix wave 1, B1: a trim that fails after the attempt refuses; the attempt stays on disk and counts ---
     def trim_fault(self, mode):
         t = Tree()
