@@ -7,7 +7,21 @@ per-camera recording settings decide where sound is kept. There is no new servic
 or Frigate's code, and no change to the login budget or the locks. *(rev 5)* The ledger gets no new record; its
 `published` record gains one field, `audio` (D21).
 
-**Status:** for re-approval, 2026-12-10, **revision 6**. Revision 4 (f113a58) was approved by him on 2026-12-09.
+**Status:** for re-approval, 2026-12-10, **revision 7**. Revision 4 (f113a58) was approved by him on 2026-12-09.
+
+*(rev 7)* **Why revision 7.** The same reviewer re-checked revision 6 and plan revision 5 (slot 7, 2026-12-10,
+`docs/superpowers/reviews/2026-12-10-w25-rev6-rereview.md` on `review/w25-rev5` at 60d7e05): spec revision 6
+(b78b22a) approve_with_changes, with three wording changes. Revision 7 takes exactly those, and the controller's
+ruling on N4:
+- **C1, the reviewer's own correction.** Revision 6 said an outage over 10 s ends Frigate's ffmpeg. That
+  over-generalised one run: the 10-s read timeout ends a consumer whose **first** open finds no producer, but mid-run
+  restart outages of 13 s did not end it. D15 says so; P3b's 10 s is D15's own measured choice, not Frigate's limit.
+- **N1.** The handover exception of D19 and S3(b) is bounded by its shape, not by a count of 1: a second run logged
+  4 lines there, one burst.
+- **N4, the controller's ruling.** A restart is classified by its end event: a `stop` end is a restart, any other end
+  is budget-delayed and judged on its own. D15's "well under 10 s" holds only for go2rtc-driven restarts.
+- **n5.** §13's K2 cost is now partly measured.
+Every changed passage is marked *(rev 7)*.
 
 *(rev 6)* **Why revision 6.** A fresh reviewer (slot 7, the re-review of revision 5 and plan revision 4 at ce31bb8,
 2026-12-10) ran the plan's code verbatim on the laptop. Verdicts: spec revision 5 (3164ddf) approve_with_changes;
@@ -724,15 +738,25 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
     [UNVERIFIED for the hub]. The hub's ledger already holds it: the W-23 soak's sessions, from each end record to
     the next `published` record. H3 takes the hub's outage from there and uses the larger of it and 8 s.
   - *(rev 6, m1)* Two hub cases the bound does not cover, and H3 reads apart: a restart the budget delays (the 60-s
-    spacing, the ladder) is longer by design, and its gap is judged against the delay the ledger shows; and with Q5
+    spacing, the ladder) is longer by design, and its gap is judged against the delay the ledger shows
+    *(rev 7, N4: H3 tells the two apart by the session's end event, not by a time cutoff. A session that ended with
+    `stop` (go2rtc stopped the helper) is a restart. Any other end (`session_end`, `net_fail`, `output_end`, …) is
+    budget-delayed and judged on its own: W-33's ladder makes the next login after such an end wait `LADDER_S[0]`,
+    60 s, by design)*; and with Q5
     option 1 (`continuous.days: 0`) segments without motion never reach storage, so H3 reads Frigate's segment
     cache (`FRIGATE_CACHE_DIR`, `/tmp/cache` in the snap's private tmp; docs/m2-findings.md), not storage.
-  - *(rev 6, I3)* **P3b's 10 s is also Frigate's own limit.** `preset-rtsp-generic` and `preset-rtsp-restream` both
-    give the input `-timeout 10000000`: an outage over 10 s makes Frigate's ffmpeg fail its read, exit, and be
-    restarted by Frigate's watchdog. The review's run of the 12-s probe mutant showed it: the Frigate-shaped consumer
+  - *(rev 6, I3)* ~~**P3b's 10 s is also Frigate's own limit.**~~ `preset-rtsp-generic` and `preset-rtsp-restream` both
+    give the input `-timeout 10000000`: ~~an outage over 10 s makes Frigate's ffmpeg fail its read, exit, and be
+    restarted by Frigate's watchdog.~~ *(rev 7, C1)* the 10-s read timeout ends a consumer whose first open finds no
+    producer; mid-run restart outages of 13 s did not end it (1 run, the fake camera; go2rtc keeps the consumer's
+    session: in the re-check's slow-restart run the Frigate-shaped consumer survived four outages of 13.0-13.5 s and
+    read 3.34-3.69 fps between them to the end of the run). P3b's 10 s is D15's own measured choice, not Frigate's
+    limit. The review's run of the 12-s probe mutant showed the first-open case: the Frigate-shaped consumer
     timed out at its first start (`Connection timed out`, `Error opening input`), and the gate said INVALID. So the
-    hub's real outage must stay well under 10 s, with or without K2, and the slow-restart mutant (§8) slows only
-    restarts, never the first start.
+    hub's real outage must stay well under 10 s, with or without K2 *(rev 7, N4: this holds only for go2rtc-driven
+    restarts, a session that ended with `stop`. The laptop gate's restarts are camera-side ends with `LADDER_S`
+    patched to (1, 1, 1); on the hub such a restart waits 60 s by W-33's design, and H3 judges it on its own)*, and
+    the slow-restart mutant (§8) slows only restarts, never the first start.
 - *(rev 5)* **D16. K2: the helper ffmpeg's input gets `-analyzeduration 500000`, in both switch states (D18), behind
   a real-camera check. Gate GB adds the K2 check (§7): per camera at least 10 helper sessions with the argv that
   ships, with the switch on and off, each against §7's pass list; S10 repeats the check on the hub. Any failure drops
@@ -822,8 +846,17 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
     of the last real frame, in the helper's own TS, then at each step downstream. If the cause is in the helper, it
     is fixed with a failing test first, and S3(b) wants 0 lines again. Only if the cause is outside the helper
     (for example the consumer's wall-clock time stamps) may S3(b) tolerate it, and only that line at that handover,
-    with the reason written in the plan. Until then S3(b) accepts at most 1 such line, at the Frigate-shaped consumer,
-    within the handover's window, as a backward step of at most one AAC frame; any other line fails as before.
+    with the reason written in the plan. Until then S3(b) accepts ~~at most 1 such line~~, at the Frigate-shaped consumer,
+    ~~within the handover's window, as a backward step of at most one AAC frame~~ *(rev 7, N1)* the handover's
+    shape: every such line within the 39-43 s window, on the audio stream, each a step back of at most one AAC frame,
+    and in total at most the fill's first burst, 16 lines (16 frames at 16 kHz: `HANDOVER_MAX=16`); any other line
+    fails as before.
+  - *(rev 7, N1)* **Why a shape and not a count.** In the re-check's second S3(b) run (K1 and `-muxdelay 0`, tapped),
+    the Frigate-shaped consumer logged 4 lines at 40.3 s, each a step back of at most 4 ticks, three of them with
+    the same `current:` value: packets stamped at one wall-clock instant, the fill's first second arriving at once
+    (§5.5). Handover lines so far with `generic`: 1, 0 and 4 in 3 runs; with `restream`, 0 in 1 run. A count of 1
+    failed this known-benign run; the shape still fails any other regression. The test's evidence line prints every
+    handover line, not the last 3.
 - *(rev 5)* **D20. No change to the interleave cap or to the video path for detection.**
   *Why:* findings R8 D, Frigate-shaped detect output (`-r 5`), 3 runs per configuration, about 55 s judged each:
   - detect 5.00 fps with the switch on and off (minimum 5-s window 4.8), no stall over 1 s, no dropped or duplicated
@@ -1030,7 +1063,9 @@ spec back.
 | S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose. *(rev 5)* Measured at two consumers: a fresh go2rtc consumer, and a recorded segment of the Frigate-shaped command with `preset-rtsp-generic`; with `-muxdelay 0` the second measured 25-32 ms (D17) | agent |
 | S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and **Frigate's exact command shape**, one ffmpeg with the ~~`preset-rtsp-restream`~~ *(rev 5: `preset-rtsp-generic`, the input D14's mitigation gives a switch-on camera; findings R6)* input, a `preset-record-generic-audio-copy` segment output and `-r <fps> -f rawvideo` to a pipe, in the order `_get_ffmpeg_cmd` builds them, connected through every helper restart (rev 2, B2; rev 3, I2). (a) Switch on, but no 0x43 is sent: `published audio=silent`, the PMT and the codec go2rtc lists are the same as in an `audio=on` session, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segments are complete; *(rev 5)* neither consumer logs a timestamp warning outside D19's 2-s start-up window *(rev 6, I6: except, until the plan has
 found its cause, at most 1 backward step of at most one AAC frame at the Frigate-shaped consumer where real audio
-hands over to the silence fill; D19)*. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every ~~12 s~~ *(rev 5, D15)* 20 s (10 s + the 2-s keyframe interval + 8 s for a restart's outage), no detect stall over *(rev 5, D15)* 10 s, and the detect pipe at ≥ 0.9 × its fps between restarts *(rev 6, m3: with the switch on, the verdict also names
+hands over to the silence fill; D19)* *(rev 7, N1: ~~at most 1 backward step~~ the handover's shape instead: every
+such line in the 39-43 s window, on the audio stream, each a step back of at most one AAC frame, at most 16 in all,
+the fill's first burst; D19)*. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every ~~12 s~~ *(rev 5, D15)* 20 s (10 s + the 2-s keyframe interval + 8 s for a restart's outage), no detect stall over *(rev 5, D15)* 10 s, and the detect pipe at ≥ 0.9 × its fps between restarts *(rev 6, m3: with the switch on, the verdict also names
 `on -> silent -> on` in P0 and has an `ok` P4 line, D22)*. If it fails, the plan's D14 mitigations are tried; if none passes, the spec comes back to review.** (e) Switch off: the exec line and the PMT are exactly today's video-only ones, ~~and the argv~~ *(rev 5, D18)* and the argv is the pinned switch-off list, today's plus `-analyzeduration 500000` and `-muxdelay 0` in their places | agent |
 | S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. `AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it; tests compare them, as for TIMESTAMP_MODE. *(rev 5, D16)* The K2 check (§7.1) ran on both cameras: at least 10 sessions each, switch on and off, every session passing §7.1's list, the session lines in the findings; or K2 was dropped and the laptop gate ran again without it | agent |
 | S5 | Agent: the configure hook accepts `on`, `off` or unset for `ezviz.<name>.audio` and refuses anything else. The generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
@@ -1146,11 +1181,15 @@ R7's data run), and it is the follow-up the plan's Task 11 data run is kept for.
 - *(rev 5)* Why the first segment ran 13.0 s in 3 of 4 gate runs with K2 (D16). The plan measures the video-only
   baseline without K2 before the final review. *(rev 6: its length, three sets of 6, D16's rule.)*
 - *(rev 6, I1)* W-33's merge into this branch; the K2 check's cost of about 25 minutes is the reviewer's reading of
-  W-33's code, not a run.
+  W-33's code, not a run. *(rev 7, n5: now partly measured. On the reviewer's merged copy, 3 sessions took 2 min 28 s
+  at `SPACING_S` 60 (fake camera, instant login), so 10 sessions take about 9-10 min per camera. GB's part and the
+  hub are not measured.)*
 - *(rev 5)* Whether S3(d) passes with D15's bounds: the measured numbers lie inside them, but no gate run has used
   them yet (plan Task 11). *(rev 6: the re-review's one run passed, P2 13.0 s, largest stall 3.0 s; the build's own
   run is still to come.)*
 - *(rev 6, I6)* The cause of the 2-tick backward step at the real-to-silence handover, and whether it repeats (1 run).
+  *(rev 7, N1: it repeats, as a burst: 1, 0 and 4 lines in 3 `generic` runs, 0 in 1 `restream` run; the cause is
+  still the plan's Task 13 Part C.)*
 - *(rev 6, m1)* The helper's restart outage on the hub, with and without K2 (D15's 8 s are the laptop's).
 - *(rev 5)* Where the 65-ms arrival jitter with the switch on comes from, and what it does to Frigate's own motion
   detection (D20: measured on a Frigate-shaped detect pipe, not on Frigate).
