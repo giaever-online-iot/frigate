@@ -250,6 +250,24 @@ class Track(unittest.TestCase):
         self.assertEqual([p for _, p in t.on_audio(b"\x03", 777777 + 1024)], [out[0][1] + FRAME])
         self.assertEqual(t.counters()["gaps"], 1)
 
+    def test_fill_after_real_audio_starts_one_frame_after_the_last_real_frame(self):   # rev 5, review I6
+        t, clk = make_track_clock()
+        t.start((16000, 1), 0); t.on_video(0, 0, False)
+        reals = []
+        for k in range(10):                                      # 10 real frames, one every 64 ms
+            reals += [p for _, p in t.on_audio(b"\x01", 1024 * k)]
+            clk.t += 0.064
+            v = round(clk.t * 90000)
+            self.assertEqual(t.on_video(v, v, False), [])        # real audio flowing: no fill
+        fill = []
+        for k in range(1, 51):                                   # 2 s of video, no audio: the gap opens after 1 s
+            clk.t += 0.04
+            v = round(clk.t * 90000)
+            fill += [p for _, p in t.on_video(v, v, False)]
+        self.assertEqual(fill[0], reals[-1] + FRAME)             # the handover: no overlap, no hole
+        self.assertEqual({b - a for a, b in zip(fill, fill[1:])}, {FRAME})
+        self.assertEqual({b - a for a, b in zip(reals, reals[1:])}, {FRAME})
+
     def test_never_backwards(self):                             # Review Focus 4
         t, clk = make_track_clock()
         t.start((16000, 1), 90000); t.on_video(90000, 0, False)

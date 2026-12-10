@@ -10,7 +10,7 @@
 # window (K1, spec D19); the push packs one AAC frame per RTP packet (`-muxdelay 0`, spec D17).
 # S3(b) allows, at the Frigate-shaped consumer's real-to-silence handover only, the burst's shape: K1 lines on the audio
 # stream in 39-43 s, each a step back of at most one AAC frame, at most HANDOVER_MAX (16, the fill's first burst) in
-# all, until plan Task 13 Part C has found its cause (spec D19).
+# all: plan Task 13 Part C found the cause outside our code, in the consumer's wall-clock stamps (spec D19; findings R11).
 #
 # No preload: the first consumer starts the helper. go2rtc has no GOP cache, so even that consumer can miss the first
 # IDR; S1, S3(a) and S3(c) count frames from the first decoded keyframe and want no decoder error after it (rate()).
@@ -33,7 +33,12 @@ REPO=$PWD; T=$(mktemp -d); : > "$T/pgs"; : > "$T/results"
 CODE=QZFAKECODEA   # the fixtures' canary login code (spec §4.5 markers), never a real one
 # rev 5, spec D19 (rev 7), review I6, re-check N1: the handover's shape at the Frigate-shaped consumer's real-to-silence
 # handover: every line on the audio stream, in 39-43 s, each at most one AAC frame back (t.py k1), and at most this many
-# in all: the fill's first burst, 16 frames at 16 kHz. Task 13 Part C sets 0, or keeps 16 with the reason written here.
+# in all: the fill's first burst, 16 frames at 16 kHz. Task 13 Part C (findings R11) keeps 16: the helper's TS
+# and the pushed stream step exactly one frame here; the consumer's wall-clock stamps (Frigate's
+# `preset-rtsp-generic`, chosen by D14 2b) make the step back. The silence fill writes the gap's first second at
+# once when the gap opens (spec §5.5), so its frames arrive together, which wall-clock stamping cannot spread.
+# (3 tapped runs: helper TS steps 5760 at the handover; 15 runs: the fresh consumer's DTS steps 1024 in 39-43 s;
+# 6 + 6 alternating runs: generic 6, 0, 4, 0, 0, 6 lines, the one-option cut without the wall clock 0 in all 6.)
 HANDOVER_MAX=16
 
 # shellcheck disable=SC2317  # cleanup runs from the EXIT trap
@@ -326,6 +331,13 @@ open(p, "w").write(s.replace(a, line + "\n" + a))' "$1/main.py" "$SLOW"
 # limits60 E: the W-33 ceiling at its top, 60 logins an hour, as limits.json under $SNAP_COMMON/ezviz (W-33 D7)
 limits60() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '{"logins_per_hour": 60}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }
 
+# tap E (rev 5, Task 13 Part C): the helper's ffmpeg child reads its stdin through tee; the TS goes to $E/helper.ts
+tap() {
+  local b=$1/snap/usr/lib/ffmpeg/8.0/bin
+  rm -f "$b/ffmpeg"
+  printf '#!/bin/sh\ntee -a %s | exec %s "$@"\n' "$1/helper.ts" "$FF" > "$b/ffmpeg"; chmod 755 "$b/ffmpeg"
+}
+
 # mkenv ID MUTATION: a fake $SNAP (the real ezviz-source wrapper, the snap's ffmpeg), $SNAP_DATA, $SNAP_COMMON.
 #   MUTATION none (the venv: the real package) | budget (S3(d): constants.py SPACING_S 1, LADDER_S (1, 1, 1), and a
 #   ceiling-60 limits.json, W-33) | budget+slowrestart (S3dm4) | interleave (S1m) | anchor (S2m) | nosilence (S3bm) | nomuxdelay (S3bm2): a PRIVATE package copy run by a python3.12 shim, as
@@ -501,11 +513,21 @@ scen_S3a() {
 
 # ---------------------------------------------------------------- S3(b) / S3bm: audio gaps, two consumers, 80 s
 scen_S3b() {
-  local id=$1 mut=$2 E=$T/$1 fpg pg fc v vf vg sg n ok bad gmax fmin wn wr wh fn fh gn gh k1ok pred info s c fps gap
+  local id=$1 mut=$2 E=$T/$1 fpg pg fc v vf vg sg n ok bad gmax fmin wn wr wh fn fh gn gh k1ok pred info s c fps gap d
   mkenv "$id" "$mut"; start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --audio-gap 0:20 --audio-gap 40:30
+  [ "${W25_TAP:-}" = 1 ] && tap "$E"
   # shellcheck disable=SC2059
   g2rcfg "$E" "$(printf "$ON_LINE" "$E/snap")"; start_g2r "$E"
-  mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$REPO/tests/ezviz")
+  local fdir=$REPO/tests/ezviz
+  if [ "${W25_FCMD_NOWALL:-}" = 1 ]; then   # rev 6 (re-check N2): S3dm1's one-option cut, for Task 13 Part C
+    mkdir -p "$E/rg"; cp "$REPO/tests/ezviz/restart_gate.py" "$E/rg/restart_gate.py"
+    sed -i 's/, "-use_wallclock_as_timestamps", "1"\],$/],/' "$E/rg/restart_gate.py"
+    d=$(diff "$REPO/tests/ezviz/restart_gate.py" "$E/rg/restart_gate.py")
+    check "$id: private restart_gate.py = the real one with only -use_wallclock_as_timestamps 1 cut from INPUTS[\"generic\"] (W25_FCMD_NOWALL) [$(printf '%s' "$d" | grep '^>' | tr -s ' ')]" \
+      "1 1 1" "$(printf '%s\n' "$d" | grep -c '^>') $(printf '%s\n' "$d" | grep -c '^<.*"-use_wallclock_as_timestamps", "1"\],$') $(printf '%s\n' "$d" | grep -c '^>.*"-timeout", "10000000"\],$')"
+    fdir=$E/rg
+  fi
+  mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$fdir")
   fpg=$(spawn "$E/pg.fr" /dev/null "$E/s3b.frigate.err" timeout 240 "${fc[@]}")
   sleep 0.3
   pg=$(consume "$E" s3b.fresh 80 warning)
@@ -654,7 +676,9 @@ scen_S3d() {
 # ---------------------------------------------------------------- run, in waves (load: each consumer decodes 1080p25)
 # W25_ONLY='<scen_ function> <args>' (rev 5): the setup, then only that one call; no waves, no count line. Exit 0 when
 # none of its checks failed. W25_KEEP=<dir>: copy the scenario's work dir ($T/<id>) there first (fake camera files
-# hold only the fixture's canary code).
+# hold only the fixture's canary code). For scen_S3b only (Task 13 Part C, default unset: no change): W25_TAP=1 tees
+# the helper's TS into $E/helper.ts (delete it after reading); W25_FCMD_NOWALL=1 runs the Frigate-shaped consumer
+# without -use_wallclock_as_timestamps 1 (S3dm1's one-option cut).
 if [ -n "${W25_ONLY:-}" ]; then
   read -r -a only <<< "$W25_ONLY"
   case "${only[0]}" in scen_*) ;; *) echo "W25_ONLY must name a scen_ function" >&2; exit 2 ;; esac

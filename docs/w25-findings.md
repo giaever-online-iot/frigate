@@ -451,6 +451,75 @@ whole session's audio, and every re-anchor, moves by exactly 2 frames from where
 - Consequence for S2: it measures the helper's offset at the consumers with a constant 60 ms (fresh) added, so the
   100-ms bound leaves 40 ms of helper error at the fresh consumer.
 
+## R11. The real-to-silence handover (plan Task 13 Part C, review I6, spec D19)
+
+**The line.** At the Frigate-shaped consumer (`restart_gate.frigate_cmd`, input `generic`), S3(b) sometimes logs
+`[aost#0:1/copy] Non-monotonic DTS` lines at about 40.3 s, where the fake's second audio gap (`--audio-gap 40:30`)
+starts and the helper hands over from real audio to the silence fill: steps back of 2-5 ticks at 16 kHz, in a burst.
+The fresh consumer never logs them.
+
+**Setup (2026-12-10, feat/w25-camera-audio at 470869b plus this part's test edits; laptop, each run alone through
+`W25_ONLY='scen_S3b S3b none'` under the suite lock; `audio.py`, `output.py` and the pinned argv unchanged).**
+
+*Step 1, `AudioTrack`.* `test_fill_after_real_audio_starts_one_frame_after_the_last_real_frame` (10 real frames, then 2 s
+of video without audio): the first fill frame is the last real frame + 5760, every step 5760. It passes on the real
+code (the arithmetic is exact: `nxt = last_pts + frame`) and fails on a scratch copy whose fill starts 2 ticks early,
+so it is kept as the pin.
+
+*Step 2, the helper's own TS.* `W25_TAP=1` tees the helper's MPEG-TS (its ffmpeg child's stdin) into a file; three runs.
+The helper's audio PTS steps that are not exactly 5760:
+
+| Run | Steps that are not 5760 | Handover lines (Frigate-shaped) |
+|---|---|---|
+| 1 | 19.904 s +7905 | 0 |
+| 2 | 19.904 s +7871; 69.911 s +5769 | 3 |
+| 3 | 19.904 s +7869; 69.911 s +5771 | 0 |
+
+Forward steps only: the snap at the first real frame after the 0-20 s gap and the re-anchor after the 40-70 s gap.
+None near the handover, also in run 2, the run with lines. In all three runs the last real frame has PTS 39.895 s and
+the next 16 audio frames (PTS 39.959-40.919 s, steps of exactly 5760) lie together in the TS, right after the video
+packet of 40.920 s: the fill's first second, written at once when the gap opens (spec §5.5, `AUDIO_GAP_S` 1 s).
+The TS files were deleted after reading; only numbers are recorded.
+
+*Step 3, the push.* The fresh consumer's framecrc (stream 1, `#tb 1: 1/16000`): in 39-43 s, 62 of 62 DTS steps are
+exactly 1024 in each of the 15 runs. The only steps that are not 1024 in the whole stream are forward ones at the
+same two places (19.968 s +1398..1405 in every run; 69.975 s +1025..1030 in 4 runs). The pushed stream (the helper's ffmpeg with the pinned argv, then
+go2rtc's relay) is clean at the handover.
+
+*Step 3, the consumer: one option.* `W25_FCMD_NOWALL=1` gives the Frigate-shaped consumer a private
+`restart_gate.py` that is the real one with only `-use_wallclock_as_timestamps 1` cut from `INPUTS["generic"]` (the
+test asserts that diff, as S3dm1 does). Twelve runs, alternating:
+
+| Run | Arm | Handover lines (K1 h) | Other K1 lines (fresh n+h, frigate n) | Raw lines | Frigate-shaped segments, max gap | Fresh 1024 steps in 39-43 s |
+|---|---|---|---|---|---|---|
+| 4 | cut | 0 | 0+0, 0 | 0 | 8, 0.040 s | 62/62 |
+| 5 | generic | 6 | 0+0, 0 | 7 | 7, 0.505 s | 62/62 |
+| 6 | cut | 0 | 0+0, 0 | 0 | 8, 0.040 s | 62/62 |
+| 7 | generic | 0 | 0+0, 0 | 4 | 8, 0.546 s | 62/62 |
+| 8 | cut | 0 | 0+0, 0 | 0 | 8, 0.040 s | 62/62 |
+| 9 | generic | 4 | 0+0, 0 | 5 | 7, 0.505 s | 62/62 |
+| 10 | cut | 0 | 0+0, 0 | 0 | 8, 0.040 s | 62/62 |
+| 11 | generic | 0 | 0+0, 0 | 2 | 8, 0.504 s | 62/62 |
+| 12 | cut | 0 | 0+0, 0 | 1 | 8, 0.040 s | 62/62 |
+| 13 | generic | 0 | 0+0, 0 | 1 | 8, 0.545 s | 62/62 |
+| 14 | cut | 0 | 0+0, 0 | 1 | 8, 0.040 s | 62/62 |
+| 15 | generic | 6 | 0+0, 0 | 7 | 7, 0.546 s | 62/62 |
+
+Every run: S3(b)'s checks `ok`, 0 FAIL. The raw lines that are not handover lines are K1's start-up window (the
+segment muxer's first `Timestamps are unset` line, and `previous: 1026, current: 1024` style lines in the first
+0.07 s at the generic consumer). The handover lines, in full: run 5 `644762->644760, 644763->644760, 644764->644760,
+644765->644761, 644766->644763, 644767->644763`; run 9 `644754->644752, 644755->644752, 644756->644754,
+644757->644754`; run 15 `644771->644769, 644772->644769, 644773->644769, 644774->644769, 644788->644786,
+644789->644786`; Step 2 run 2 `644736->644734, 644737->644734, 644738->644735` (at most 5 ticks back, 0.3 ms).
+
+**Verdict: outside our code.** The helper's TS and the pushed stream step exactly one frame here; the consumer's
+wall-clock stamps (Frigate's `preset-rtsp-generic`, chosen by D14 2b) make the step back. The silence fill writes
+the gap's first second at once when the gap opens (spec §5.5), so its frames arrive together, which wall-clock
+stamping cannot spread. With wall-clock stamps the lines showed in 4 of 9 runs (3, 6, 4, 6 lines); with only that
+option cut, in 0 of 6. `HANDOVER_MAX` stays 16 (the burst is 16 frames); the test's comment carries the reason.
+The cut arm's Frigate-shaped video is also steadier (max segment gap 0.040 s against 0.50-0.55 s), the same
+wall-clock effect on video.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
