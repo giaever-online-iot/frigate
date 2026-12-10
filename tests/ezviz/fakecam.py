@@ -505,6 +505,8 @@ def main(argv=None) -> int:
     ap.add_argument("--click-at", type=float,
                     help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
     a = ap.parse_args(argv)
+    if a.audio and not a.real_shape:                 # m7: the AAC body exists only in the real shape; say so, exit 2
+        ap.error("--audio needs --real-shape")
     gaps = [tuple(float(x) for x in g.split(":")) for g in a.audio_gap]
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

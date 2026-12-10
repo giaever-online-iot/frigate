@@ -21,6 +21,9 @@ class HelperW25(HelperCase):
         sink, dump = self.tmp / "ffmpeg.stdin", self.tmp / "ffmpeg.json"
         h = Helper(self.tmp, "cam1", fake_args, ffmpeg_knobs={"stdin": sink, "dump": dump}, extra_args=extra_args)
         h.wait_ev("published", 30)
+        # R9: main._published writes the ledger record inside signals.critical() and says `published audio=...` only
+        # after the section exits; a TERM sent in between fires first and the line is never written. Wait for it.
+        h.wait_stderr("published audio=", 10)
         h.term()
         h.wait_exit(10)
         argv = json.loads(dump.read_text())["argv"]

@@ -1,5 +1,7 @@
 """The loopback fake camera (W-23 T8), driven by the real pyEzvizApi 2.0.0 client and its built-in plan."""
 import _path
+import contextlib
+import io
 import json
 import shutil
 import signal
@@ -10,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fakecam
 import fixtures
@@ -118,10 +121,6 @@ class FakeCamTests(unittest.TestCase):
             s.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FakeCamAudio(unittest.TestCase):
     setUp, server = FakeCamTests.setUp, FakeCamTests.server               # not a subclass: no test runs twice
 
@@ -177,7 +176,8 @@ class FakeCamAudio(unittest.TestCase):
 
     def test_desc43_change_names_8000(self):
         _, pkts = self.bodies(5, desc43_change_at=2.0)
-        rates = [lib.idmx_aac_descriptor([p]) for p in pkts if p.payload_type == 112]
+        # only the second PT-112 packet of a keyframe's pair carries the 0x43; the read can stop between the two
+        rates = [r for r in (lib.idmx_aac_descriptor([p]) for p in pkts if p.payload_type == 112) if r is not None]
         self.assertIn((16000, 1), rates)
         self.assertEqual(rates[-1], (8000, 1))
 
@@ -187,6 +187,13 @@ class FakeCamAudio(unittest.TestCase):
         a = [p for p in pkts if p.payload_type == 104][0].timestamp
         self.assertEqual(v, 0)
         self.assertEqual(a, 0)
+        # m3: a later pair, sent at about the same instant (the last audio packet and the video packet sent just
+        # before it, at most one picture earlier): the audio RTP clock is the video's, rescaled to 16 kHz
+        last = max(i for i, p in enumerate(pkts) if p.payload_type == 104)
+        a = pkts[last].timestamp
+        v = [p for p in pkts[:last] if p.payload_type == 96][-1].timestamp
+        self.assertGreater(a, 16000)                                       # a later pair: past the first second
+        self.assertLessEqual(abs(a - round(v * 16000 / 90000)), 1024, (a, v))
         _, pkts = self.bodies(3)
         self.assertGreater([p for p in pkts if p.payload_type == 104][0].timestamp, 1 << 20)
 
@@ -198,6 +205,14 @@ class FakeCamAudio(unittest.TestCase):
         self.assertIn(b"\xd5" * 160, [p.payload for p in pkts if p.payload_type == 104])
         self.assertNotIn("audio_bodies", s.stats)
 
+    def test_audio_without_real_shape_is_a_usage_error(self):           # m7: not silently ignored
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err), \
+                mock.patch.object(fakecam, "Server", side_effect=AssertionError("Server reached: no usage error")):
+            fakecam.main(["--code", CODE, "--es", str(self.es), "--audio", str(self.es)])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--audio needs --real-shape", err.getvalue())
+
     def test_make_av_click_files_exist_and_decode(self):
         ff = fixtures.real_ffmpeg()
         fixtures.make_av_click(ff, self.tmp, 1.0)
@@ -206,3 +221,7 @@ class FakeCamAudio(unittest.TestCase):
             self.assertGreater(f.stat().st_size, 1000, name)
             r = subprocess.run([ff, "-v", "error", "-i", str(f), "-f", "null", "-"], capture_output=True, timeout=120)
             self.assertEqual((r.returncode, r.stderr), (0, b""), name)
+
+
+if __name__ == "__main__":
+    unittest.main()
