@@ -5,6 +5,7 @@ import unittest
 from ezviz_source import aac, audio
 
 FRAME = 5760                                           # 1024 samples at 16 kHz, in 90 kHz ticks
+SILENT_ADTS = aac.adts_header(4, 16000, 1) + aac.SILENT_AU[(16000, 1)]
 
 
 class Clk:
@@ -78,6 +79,142 @@ class Clock(unittest.TestCase):
     def test_shift_moves_the_pts(self):
         c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.shift(90)
         self.assertEqual(c.pts(0), 90)
+
+    # Task 5 review N1: one second in the 1/den units is TICKS * den, at every rate.
+    def test_shared_bound_at_16k_accepts_the_bound_and_falls_back_one_past(self):
+        c = audio.AudioClock(16000, "shared")                        # num 45, den 8: d = 45 * a - 8 * v
+        c.anchor(video_pts=0, video_rtp=0, video_t=0.0, audio_rtp=16000, now=7.0)       # d == 720000
+        self.assertEqual((c.fallbacks, c.pts(16000)), (0, 90000))
+        c = audio.AudioClock(16000, "shared")
+        c.anchor(video_pts=0, video_rtp=28, video_t=0.0, audio_rtp=16005, now=7.0)       # d == 720001
+        self.assertEqual((c.fallbacks, c.pts(16005)), (1, 7 * 90000))
+
+    def test_shared_bound_scales_with_the_rate(self):
+        c = audio.AudioClock(44100, "shared")                        # num 100, den 49: the bound is 90000 * 49
+        c.anchor(video_pts=0, video_rtp=0, video_t=0.0, audio_rtp=44100, now=7.0)       # d == 4410000
+        self.assertEqual((c.fallbacks, c.pts(44100)), (0, 90000))
+        c = audio.AudioClock(44100, "shared")
+        c.anchor(video_pts=0, video_rtp=51, video_t=0.0, audio_rtp=44125, now=7.0)       # d == 4410001
+        self.assertEqual(c.fallbacks, 1)
+
+    # Task 5 review N2: each step rule on its own.
+    def _stepped(self):
+        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.pts(0)
+        return c
+
+    def test_step_of_1000_samples_rebases(self):
+        c = self._stepped()
+        c.pts(1000)
+        self.assertEqual((c.rebases, c.needs_anchor), (1, True))
+
+    def test_step_under_the_lower_bound_rebases_even_when_near_a_frame_multiple(self):
+        c = self._stepped()                                          # 8 is within the jitter of 0 frames: only the bound rejects
+        c.pts(8)
+        self.assertEqual(c.rebases, 1)
+
+    def test_step_at_the_lower_bound_is_a_step(self):
+        c = self._stepped()
+        self.assertEqual(c.pts(1008), round(1008 * 90000 / 16000))
+        self.assertEqual(c.rebases, 0)
+
+    def test_step_off_a_frame_by_more_than_a_millisecond_rebases(self):
+        c = self._stepped()
+        c.pts(1024 + 17)
+        self.assertEqual(c.rebases, 1)
+
+    def test_whole_frame_steps_at_the_cap_are_steps_and_above_it_rebase(self):
+        from ezviz_source.constants import SOCKET_TIMEOUT_S
+        cap = int(SOCKET_TIMEOUT_S * 16000)
+        ok = cap // 1024 * 1024                                      # the largest whole-frame step at or under the cap
+        c = self._stepped()
+        c.pts(ok)
+        self.assertEqual(c.rebases, 0)
+        c = self._stepped()
+        c.pts(ok + 1024)
+        self.assertEqual(c.rebases, 1)
+
+    def test_shift_before_any_anchor_changes_nothing(self):
+        c = audio.AudioClock(16000, "arrival")
+        c.shift(12345)
+        self.assertIsNone(c.pts(0))
+        c.anchor(500, 0, 0.0, 0, 0.0)
+        self.assertEqual(c.pts(0), 500)
+
+    def test_anchor_after_a_rebase_clears_needs_anchor_and_sets_the_pts(self):
+        c = self._stepped()
+        c.pts(0x7000_0000)
+        self.assertTrue(c.needs_anchor)
+        c.anchor(1_000_000, 0, 0.0, 0x7000_0000, 0.0)
+        self.assertFalse(c.needs_anchor)
+        self.assertEqual([c.pts(0x7000_0000), c.pts(0x7000_0000 + 1024)], [1_000_000, 1_000_000 + FRAME])
+
+
+class Track(unittest.TestCase):
+    def test_on_when_meta_matches_at_the_first_idr(self):
+        t, _ = make_track_clock()
+        self.assertEqual(t.start((16000, 1), 90000), "on")
+
+    def test_unknown_format_has_no_silent_frame(self):
+        with self.assertRaises(KeyError):
+            audio.AudioTrack(8000, 1)
+
+    def test_late_or_other_0x43_is_silent_same_track(self):     # Review Focus 1
+        for meta in (None, (8000, 1), (16000, 2)):
+            t, _ = make_track_clock()
+            self.assertEqual(t.start(meta, 90000), "silent")
+            self.assertEqual(t.on_video(pts=90000, rtp_ts=0, rebased=False), [(SILENT_ADTS, 90000)])
+            self.assertEqual(t.on_audio(b"\x01" * 9, 0), [])
+            self.assertEqual(t.counters()["drops"], {"nometa": 1})
+
+    def test_late_matching_meta_turns_on(self):
+        t, _ = make_track_clock()
+        t.start(None, 0)
+        t.on_meta((16000, 1))
+        self.assertEqual((t.status, t.counters()["late_meta"]), ("on", 1))
+
+    def test_mutation_after_real_audio_is_silent_for_the_session(self):
+        t, _ = make_track_clock()
+        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
+        t.on_meta((8000, 1)); t.on_meta((16000, 1))
+        self.assertEqual((t.status, t.counters()["drops"]["mutation"]), ("silent", 1))
+
+    def test_silence_from_the_first_idr_until_real_audio(self):   # A3 I4: the silent track starts at the IDR's PTS
+        t, _ = make_track_clock()
+        t.start((16000, 1), 90000)
+        self.assertEqual([p for _, p in t.on_video(90000, 0, False)], [90000])
+        self.assertEqual([p for _, p in t.on_video(113040, 2070, False)], [95760, 101520, 107280, 113040])
+        self.assertEqual(t.on_video(116000, 2340, False), [])                  # never past the latest video PTS
+
+    def test_first_real_frame_after_silence_snaps_forward(self):   # A3 m5: no overlap with the last silent frame
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        t.on_video(90000, 0, False)                                            # silent frame at 90000
+        self.assertEqual(t.on_audio(b"\x01", 1000), [(aac.adts_header(1, 16000, 1) + b"\x01", 90000 + FRAME)])
+        clk.t += 0.064
+        self.assertEqual([p for _, p in t.on_audio(b"\x02", 2024)], [90000 + 2 * FRAME])
+        self.assertEqual(t.counters()["rebases"], 1)
+
+    def test_long_gap_fills_without_backlog(self):              # Review Focus 2
+        t, clk = make_track_clock()
+        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
+        for k in range(1, 25 * 120 + 1):                         # 120 s of video, no audio after the first frame
+            clk.t += 0.04
+            t.on_video(k * 3600, k * 3600, False)
+        c = t.counters()
+        self.assertAlmostEqual(c["silent"], 120 * 16000 / 1024, delta=20)
+        self.assertEqual(c["gaps"], 1)
+        self.assertLessEqual(abs(c["skew_ms"]), 64)
+
+    def test_never_backwards(self):                             # Review Focus 4
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000); t.on_video(90000, 0, False)
+        first = t.on_audio(b"\x01", 1000)
+        self.assertEqual(t.on_audio(b"\x02", 1000), [])          # the same timestamp again: late, dropped
+        clk.t -= 0.5                                             # an arrival anchor that would land 0.5 s earlier
+        t.on_video(90000, 0, True)                               # a video re-base: the audio re-anchors
+        again = t.on_audio(b"\x03", 99999)
+        self.assertGreater(again[0][1], first[0][1])
+        self.assertEqual(t.counters()["drops"]["late"], 1)
 
 
 if __name__ == "__main__":

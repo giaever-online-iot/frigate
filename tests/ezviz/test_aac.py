@@ -1,8 +1,10 @@
 # tests/ezviz/test_aac.py
 import _path  # noqa: F401
 import random
+import subprocess
 import unittest
 
+import fixtures
 from fixtures import desc43, rfc3640, rtp_body, tlvs
 from ezviz_source import aac
 from pyezvizapi.streaming.media import rtp as lib
@@ -95,3 +97,16 @@ class Route(unittest.TestCase):
         self.assertEqual(aac.aac_pts({15: 0x24}), frozenset({104}))
         self.assertEqual(aac.aac_pts({15: 0x24, 97: 0x0F}), frozenset({97}))
         self.assertEqual(aac.aac_pts({104: 0x24}), frozenset())             # 104 assigned to video: no AAC route
+
+
+class Silent(unittest.TestCase):
+    def test_pinned_frame_decodes_as_silence(self):
+        ff = fixtures.real_ffmpeg()
+        au = aac.SILENT_AU[(16000, 1)]
+        adts = (aac.adts_header(len(au), 16000, 1) + au) * 50
+        p = subprocess.run([ff, "-v", "error", "-f", "aac", "-i", "pipe:0", "-f", "s16le", "-ac", "1", "-"],
+                           input=adts, capture_output=True, timeout=30)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        self.assertEqual(len(p.stdout), 50 * 1024 * 2)
+        self.assertEqual(max(abs(int.from_bytes(p.stdout[i:i + 2], "little", signed=True))
+                             for i in range(0, len(p.stdout), 2)), 0)
