@@ -30,6 +30,10 @@ PRE="$F4" run b60 --
 check "the same ledger, no limits file: exit 0 (default 60)" 0 "$(rc b60)"
 PRE="$F4; mkdir -p $LJ; printf 'true\n' > $LJ/limits.json" run inv --
 check "the same ledger, invalid limits file: exit 1, ceiling 3" "1 1" "$(rc inv) $(O inv | grep -c '^limits logins_per_hour=3 source=invalid$')"
+PRE="$F4; mkdir -p $LJ; printf '{\"logins_per_hour\": 3}' > $LJ/limits.json" run nn --
+check "a limits file without a trailing newline: ceiling 3 from the file, exit 1" "1 1" "$(rc nn) $(O nn | grep -c '^limits logins_per_hour=3 source=file$')"
+PRE="$F4; mkdir -p $LJ; : > $LJ/limits.json" run em --
+check "an empty limits file: invalid, ceiling 3, exit 1" "1 1" "$(rc em) $(O em | grep -c '^limits logins_per_hour=3 source=invalid$')"
 PRE="$F4; mkdir -p $LJ; printf '== end\n' > $LJ/limits.json" run mh --
 check "a limits file that holds '== end': malformed answer, no counts, exit 1" "1 0" "$(rc mh) $(O mh | grep -c '^ledger ')"
 PRE="{ L 0 attempt; L 1 auth_fail; L 1 latch; } > $S/cam1.ledger; : > $S/cam1.latch" run c --
