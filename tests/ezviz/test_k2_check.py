@@ -1,0 +1,63 @@
+"""W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
+import _path  # noqa: F401
+import unittest
+
+import k2_check as k
+
+ON_LOG = """k2-argv -hide_banner -loglevel info -analyzeduration 500000 -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy
+Input #0, mpegts, from 'pipe:0':
+  Duration: N/A, start: 1.400000, bitrate: N/A
+  Program 1
+  Stream #0:0[0x100]: Video: hevc (Main) ([36][0][0][0] / 0x0024), yuv420p(tv), 1920x1080, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:1 -> #0:1 (aac (native) -> aac (native))
+Output #0, rtsp, to 'rtsp://127.0.0.1:1/cam1':
+  Stream #0:0: Video: hevc (Main), yuv420p(tv), 1920x1080, q=2-31, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1: Audio: aac (LC), 16000 Hz, mono, fltp, 32 kb/s
+"""
+OFF_LOG = ON_LOG.replace(
+    "  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s\n", "")
+MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
+REF = (1920, 1080, 25.0)
+
+
+def sess(log=ON_LOG, medias=MEDIAS_ON, published="on", frames10=250):
+    return {**k.input_streams(log), "medias": medias, "published": published, "frames10": frames10}
+
+
+class InputStreams(unittest.TestCase):
+    def test_switch_on_input(self):
+        self.assertEqual(k.input_streams(ON_LOG), {"video": (1920, 1080, 25.0), "audio": (16000, "mono"), "nocodec": 0})
+
+    def test_the_output_section_is_not_read(self):                        # OFF_LOG's output still lists audio
+        self.assertIsNone(k.input_streams(OFF_LOG)["audio"])
+
+    def test_codec_parameter_line(self):
+        log = ON_LOG + "[mpegts @ 0x1] Could not find codec parameters for stream 1 (Audio: aac)\n"
+        self.assertEqual(k.input_streams(log)["nocodec"], 1)
+
+
+class Judge(unittest.TestCase):
+    def test_a_good_session_on_and_off(self):
+        self.assertEqual(k.judge(sess(), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), [])
+
+    def test_each_failure_is_named(self):
+        self.assertEqual(k.judge(sess(OFF_LOG), "on", REF, ("on",)), ["audio"])             # the probe missed it
+        self.assertEqual(k.judge(sess(), "off", REF, ("off",)), ["audio", "medias", "published"])
+        self.assertEqual(k.judge(sess(), "on", (1280, 720, 25.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(), "on", (1920, 1080, 15.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(ON_LOG + "Could not find codec parameters\n"), "on", REF, ("on",)), ["nocodec"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on",)), ["published"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on", "silent")), [])
+        self.assertEqual(k.judge(sess(frames10=224), "on", REF, ("on",)), ["frames10"])      # < 0.9 x 25 x 10
+        self.assertEqual(k.judge(sess(), "on", None, ("on",)), ["no reference"])
+
+
+class Frames(unittest.TestCase):
+    def test_frames_in_the_10_s_after_the_first(self):
+        fc = "#tb 0: 1/25\n" + "".join("0, %d, %d, 1, 3110400, 0x0\n" % (i, i) for i in range(30, 430))
+        self.assertEqual(k.frames_in_10s(fc), 250)
+        self.assertEqual(k.frames_in_10s(""), 0)
