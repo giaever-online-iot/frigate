@@ -19,15 +19,16 @@ environment, so this script sets, in its own os.environ BEFORE it imports or cal
     SNAP_COMMON = <state-dir>                 -> paths.state_dir()  = <state-dir>/ezviz/state
     SNAP_DATA   = <tmp>/data                  -> paths.camera_dir() = <tmp>/data/ezviz/cameras, a symlink to <camdir>
                                                  (the smallest mapping that fits any <camdir> name)
-so `<state-dir>/ezviz/state/<name>.{ledger,session,latch}` are the helper's files and the D4 budget (3 attempts per
-3600 s, 60 s apart, the latch) applies to probe runs across runs. `probe-run.sh --status` reads that same place.
+so `<state-dir>/ezviz/state/<name>.{ledger,session,latch}` are the helper's files and the helper's budget at a
+ceiling of 3 (W-33 D12: the probe writes its own limits.json), 60 s apart, the auth latch applies to probe runs
+across runs. `probe-run.sh --status` reads that same place.
 
 Ledger: the probe writes what the helper writes for a session it ends itself: `attempt` (by the gate), `login_ok`
 (from the factory hook), `published` (D22: the first complete IDR access unit reached the framemd5 ffmpeg AND that
 ffmpeg is still alive C.PUBLISH_HOLD_S = 5 s later; output.Output's published_due() rule, mirrored here because
 Output owns an rtsp-publishing ffmpeg argv and a hevc framemd5 one does not fit it), then the end record. Without
-`published` every clean probe stop would be a P2 end (a rung and a latch-row entry) and the third would latch the
-camera. Ends follow the helper's SIG_EV: a clean end or SIGTERM/SIGINT in P3 is `stop`, in P2 `start_timeout`, in
+`published` every clean probe stop would be a P2 end, which is a rung (a wait before the next login); a P2 end never
+latches (W-33 D2). Ends follow the helper's SIG_EV: a clean end or SIGTERM/SIGINT in P3 is `stop`, in P2 `start_timeout`, in
 P1 `net_fail`; `auth_fail` adds its latch. `published=1` in the output line means the record was written;
 first_irap_s is the time from the start of the camera session to the first IDR AU written (0.000 when no IDR AU was written).
 
@@ -214,6 +215,12 @@ def main(argv: list) -> int:
     os.environ["SNAP_DATA"] = str(work / "data")
     os.environ["SNAP"] = str(work / "unused")
     try:
+        from ezviz_source import constants as C, limits, paths     # after the environment lines (C18)
+        try:                                                        # D12: the probe's own ceiling, before any gate
+            limits.write(C.W23_LOGINS_PER_HOUR, paths.limits_file())
+        except OSError:
+            sys.stderr.write(f"probe {name}: limits_write_failed\n")
+            return 75
         if helper:
             return _run_helper(name, minutes_f, ffmpeg, work)
         return _run(name, minutes_f, form, count_i, ffmpeg, work, diag)

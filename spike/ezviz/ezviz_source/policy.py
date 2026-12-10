@@ -1,13 +1,14 @@
 """T-END (spec §4.3) and the D4 login budget as pure functions. Stdlib only.
 
 A session starts at an "attempt" record; its login_ok, published and first end record belong to it.
-Phase: P1 no login_ok, P2 login_ok but no published, P3 published. The latch row and the ladder count
-only what lies after the last "unlatch" record (plan P6); the cap and the spacing count every "attempt"
-record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 1).
+Phase: P1 no login_ok, P2 login_ok but no published, P3 published. Only an auth_fail latches (W-33 D2: no latch row).
+The auth_fail check and the ladder count only what lies after the last "unlatch" record (plan P6); the ceiling and the
+spacing count every "attempt" record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 1).
 """
 from dataclasses import dataclass
 
 from . import constants as C
+from .limits import Limits
 
 
 @dataclass(frozen=True)
@@ -17,7 +18,7 @@ class Decision:
     next_allowed: float       # == now when allow
     attempts_in_window: int
     synthetic: object         # dict to append BEFORE acting (D21), or None
-    latch_now: bool           # latched by auth_fail or a full row, and no "latch" record since the last unlatch
+    latch_now: bool           # latched by auth_fail, and no "latch" record since the last unlatch
 
 
 def _split(records: list) -> list:
@@ -62,7 +63,8 @@ def _effect(s: dict) -> str:
     return "rung"                                      # E14-E16
 
 
-def decide(records: list, now: float, *, latch_file: bool) -> Decision:
+def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> Decision:
+    n = limits.logins_per_hour
     recs = list(records)
     synthetic = None
     every = _split(recs)
@@ -77,26 +79,20 @@ def decide(records: list, now: float, *, latch_file: bool) -> Decision:
     tail = recs[cut + 1:]
     sess = _split(tail)
 
-    row, auth = 0, False
-    for s in sess:
-        if s["published"] is not None:
-            row = 0                                     # E6
-        elif s["end"] is not None and _phase(s) == "P2":
-            row += 1                                    # E7-E11
-        if s["end"] is not None and s["end"]["ev"] == "auth_fail":
-            auth = True                                 # E2
-    latched = latch_file or auth or row >= C.LATCH_ROW
+    auth = any(s["end"] is not None and s["end"]["ev"] == "auth_fail" for s in sess)   # E2; D2: no latch row
+    latched = latch_file or auth
     latch_now = latched and not latch_file and not any(r["ev"] == "latch" for r in tail)
 
-    # Ladder (D4): a reset puts k back to 0 BEFORE the session's own end is counted, so the next rung
-    # after a reset waits LADDER_S[0] = 60 s ("resets TO 60 s", SF1).
+    # Ladder (D4, D3, D3b): a reset (60 min idle, or ANY published session, D3b) puts k back to 0 BEFORE
+    # the session's own end is counted, so the next rung after a reset waits LADDER_S[0] = 60 s ("resets
+    # TO 60 s", SF1). Every rung after the third waits LADDER_S[-1] (D3); the hourly ceiling is the cap.
     k, prev_a = 0, None
     for s in sess:
         if prev_a is not None and s["a"] - prev_a >= C.LADDER_RESET_IDLE_S:
             k = 0
         prev_a = s["a"]
-        if s["published"] is not None and s["end"]["t"] - s["published"] >= C.LADDER_RESET_PUBLISHED_S:
-            k = 0
+        if s["published"] is not None:
+            k = 0                                       # D3b: any published session resets the ladder
         if _effect(s) == "rung":
             k += 1
 
@@ -107,16 +103,13 @@ def decide(records: list, now: float, *, latch_file: bool) -> Decision:
         if eff == "rung":
             if attempts and now - attempts[-1] >= C.LADDER_RESET_IDLE_S:
                 k = min(k, 1)                           # 60 min with no attempt: back to the 60 s rung
-            if k <= len(C.LADDER_S):
-                wait_end = e + C.LADDER_S[k - 1]
-            elif len(attempts) >= C.CAP_ATTEMPTS:      # rung 4+: until the window allows (P7)
-                wait_end = attempts[-C.CAP_ATTEMPTS] + C.WINDOW_S
+            wait_end = e + C.LADDER_S[min(k, len(C.LADDER_S)) - 1]   # D3: repeats the last rung
         elif eff == "fixed":
             wait_end = e + C.FIXED_WAIT_S
 
     window = [a for a in attempts if a > now - C.WINDOW_S]
     spacing = attempts[-1] + C.SPACING_S if attempts else 0.0
-    cap = attempts[-C.CAP_ATTEMPTS] + C.WINDOW_S if len(window) >= C.CAP_ATTEMPTS else 0.0
+    cap = attempts[-n] + C.WINDOW_S if len(window) >= n else 0.0
     next_allowed = max(now, spacing, cap, wait_end)
     allow = not latched and next_allowed <= now
     cls = "latched" if latched else ("ok" if allow else "budget_wait")

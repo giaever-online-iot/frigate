@@ -13,7 +13,7 @@ import sys
 import time
 
 from . import constants as C
-from . import ledger, paths, policy
+from . import ledger, limits, paths, policy
 
 
 def _snapctl_get() -> dict:
@@ -49,7 +49,8 @@ def run(cfg: dict, now=time.time) -> int:
             pass
         latch = state / f"{name}.latch"
         with ledger.Ledger(state / f"{name}.ledger") as L:
-            latched = latch.exists() or policy.decide(L.records(), now(), latch_file=False).cls == "latched"
+            latched = latch.exists() or policy.decide(L.records(), now(), latch_file=False,
+                                                  limits=limits.load()).cls == "latched"
             if latched:
                 if latch.exists():
                     latch.unlink()
