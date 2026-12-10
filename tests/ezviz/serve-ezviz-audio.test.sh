@@ -362,6 +362,10 @@ mkenv() {
     budget) sed -i -e 's/^SPACING_S = 60$/SPACING_S = 1/' -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
             limits60 "$E"
             want="> SPACING_S = 1|> LADDER_S = (1, 1, 1)|" ;;
+    budget+noK2) sed -i -e 's/^SPACING_S = 60$/SPACING_S = 1/' -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+            limits60 "$E"
+            sed -i 's/^ANALYZE = \["-analyzeduration", "500000"\]$/ANALYZE = []/' "$P/output.py"
+            want='> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> ANALYZE = []|' ;;
     interleave) sed -i 's/"-max_interleave_delta", "500000"/"-max_interleave_delta", "0.5s"/' "$P/output.py"
             want=$(grep -- '"-max_interleave_delta", "500000"' spike/ezviz/ezviz_source/output.py | sed 's/"500000"/"0.5s"/; s/^/> /; s/$/|/') ;;
     # anchor (S2m): the audio anchor + 11520 ticks (2 audio frames) AFTER the never-backwards floor, so the whole session's
@@ -671,6 +675,27 @@ scen_S3d() {
   esac
   local lf; lf=$(stop_group "$(cat "$E/pg.fake")")
   check "$id: teardown, groups empty (fake; restart_gate killed its own groups) [left in the gate's groups: $(pgrep -fc -- "$E/tmp")]" "0 0" "$lf $(pgrep -fc -- "$E/tmp")"
+}
+
+# scen_first ID MUT SWITCH (plan Task 14 Step 0; only through W25_ONLY): one gate-shaped run of 40 s against the fake,
+# and the first segment's LENGTH (segs.txt line 2 - line 1) as an evidence line. MUT: budget (K2) | budget+noK2.
+scen_first() {
+  local id=$1 mut=$2 sw=$3 E=$T/$1 arg="" len rc
+  mkenv "$id" "$mut"
+  [ "$sw" = on ] && arg=" audio"
+  start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --close-after-s 25 --desc43-sessions 1,0,1,1,1
+  mkdir -p "$E/tmp"
+  # shellcheck disable=SC2016  # $0 and $@ belong to the inner sh
+  spawn "$E/pg.gate" "$E/gate.out" "$E/gate.err" sh -c '"$@"; echo "$?" > "$0"' "$E/gate.rc" \
+    env TMPDIR="$E/tmp" SNAP="$E/snap" SNAP_DATA="$E/data" SNAP_COMMON="$E/common" "$PY" -I "$REPO/tests/ezviz/restart_gate.py" \
+    --source exec --exec "$E/snap/bin/ezviz-source cam1 {output}$arg" --starts-ledger "$(ledger "$E")" --input generic \
+    --record full --keyint-s 2 --run-s 40 --keep > /dev/null
+  wait_gone "$(cat "$E/pg.gate")" 200
+  len=$(awk 'NR == 1 {a = $1} NR == 2 {printf "%.1f", $1 - a}' "$E"/tmp/w25-gate-*/segs.txt 2>/dev/null)
+  echo "evidence - first-segment $id mut=$mut switch=$sw length=${len:--}"
+  check "$id: two segments seen, so the first one's length is measured" 1 "$([ -n "$len" ] && echo 1 || echo 0)"
+  local lf; lf=$(stop_group "$(cat "$E/pg.fake")")
+  check "$id: teardown, groups empty" "0 0" "$lf $(pgrep -fc -- "$E/tmp")"
 }
 
 # ---------------------------------------------------------------- run, in waves (load: each consumer decodes 1080p25)

@@ -451,6 +451,32 @@ whole session's audio, and every re-anchor, moves by exactly 2 frames from where
 - Consequence for S2: it measures the helper's offset at the consumers with a constant 60 ms (fresh) added, so the
   100-ms bound leaves 40 ms of helper error at the fresh consumer.
 
+## R10. The first segment (plan Task 14 Step 0, spec D16 rev 6, review I7)
+
+**What is measured.** The first record segment's **length**: `segs.txt` line 2 minus line 1, from one gate-shaped run of
+40 s (`restart_gate.py --source exec --input generic --record full --keyint-s 2 --run-s 40`) against the fake camera
+(`--real-shape --audio`, `--close-after-s 25`, `--desc43-sessions 1,0,1,1,1`), through `W25_ONLY='scen_first <id> <mut>
+<switch>'`. Three sets of six, interleaved F1n, F2k, F3a for k = 1..6, one run each at a time under the suite lock, all on
+2026-12-10 / 11 on the laptop, `feat/w25-camera-audio` at ed20796 plus the runner. `n` counts the runs whose first
+segment is over 12.0 s. The rule (a)-(d) was written in the plan before the first run; no bound and no argv changed.
+- Set 1 (`F1n`, `budget+noK2`): video only, K2 off (`ANALYZE = []` in a private copy of `output.py`).
+- Set 2 (`F2k`, `budget`): video only, K2.
+- Set 3 (`F3a`, `budget` with ` audio`): sound on, K2.
+
+| Run | 1 | 2 | 3 | 4 | 5 | 6 | n (> 12.0 s) | min | median | max |
+|---|---|---|---|---|---|---|---|---|---|---|
+| F1n (video, no K2) | 11.0 | 11.0 | 11.0 | 11.0 | 11.0 | 10.5 | n1 = 0 | 10.5 | 11.0 | 11.0 |
+| F2k (video, K2) | 10.5 | 13.0 | 10.5 | 10.5 | 11.0 | 12.5 | n2 = 2 | 10.5 | 10.75 | 13.0 |
+| F3a (sound, K2) | 13.0 | 13.5 | 11.0 | 13.0 | 13.0 | 13.5 | n3 = 5 | 11.0 | 13.0 | 13.5 |
+
+All 18 runs: both checks `ok` (two segments seen; teardown with no group left).
+
+**Branch (b).** `n2 - n1 = 2 >= 2`: K2 makes a first segment over 12 s clearly more frequent (0/6 without K2, 2/6 with
+it), so it is **K2's effect**. K2 stays inside D15's 20 s (the longest, 13.5 s, is in set 3). Branch (c) also holds
+(`n3 - n1 = 5`), and the sound-on set is the worst: 5 of 6 over 12.0 s, median 13.0 s. The effect is a named risk for
+the K2 check (Task 4 Step 5c's findings entry) and goes into spec Risk R8's list at the next spec revision; it is
+reported to the controller before the final review.
+
 ## R11. The real-to-silence handover (plan Task 13 Part C, review I6, spec D19)
 
 **The line.** At the Frigate-shaped consumer (`restart_gate.frigate_cmd`, input `generic`), S3(b) sometimes logs
