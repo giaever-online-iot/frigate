@@ -16,7 +16,7 @@ ADTS_HEADER_SIZE = 7                    # rtp.py:30
 ADTS_MAX = 0x1FFF                       # rtp.py:31 (IDMX_AAC_ADTS_MAX_FRAME_LENGTH)
 EXT_PROFILE_AUDIO = 0x4000              # rtp.py:625 (_idmx_audio_extension_is_aac)
 # One AAC-LC frame of digital silence per (rate, channels), the raw AU without an ADTS header. Synthetic: ffmpeg n8.1.1
-# `anullsrc=r=16000:cl=mono -c:a aac -b:a 32k`, a steady-state frame (the encoder's first three differ); the decode test
+# `anullsrc=r=16000:cl=mono -c:a aac -b:a 32k`, a steady-state frame (only frame 0, the 21-byte priming frame, differs); the decode test
 # in tests/ezviz/test_aac.py pins it.
 SILENT_AU = {(16000, 1): bytes.fromhex("01182007")}
 

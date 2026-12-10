@@ -110,10 +110,11 @@ class AudioTrack:
         if self.status == "silent" and meta == self._meta:
             self.status = "on"
             self._late_meta += 1
-        elif self.status == "on" and meta != self._meta and self._real:
-            self.status = "silent"
-            self._mutated = True
-            self._drops["mutation"] += 1
+        elif self.status == "on" and meta != self._meta:
+            self.status = "silent"                 # never write audio under a header that no longer matches (§5.5)
+            if self._real:                         # real audio had begun: silent for the session
+                self._mutated = True
+                self._drops["mutation"] += 1
 
     def on_video(self, pts: int, rtp_ts: int, rebased: bool):
         now = self._now()

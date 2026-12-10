@@ -197,13 +197,52 @@ class Track(unittest.TestCase):
     def test_long_gap_fills_without_backlog(self):              # Review Focus 2
         t, clk = make_track_clock()
         t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
+        widest = 0
         for k in range(1, 25 * 120 + 1):                         # 120 s of video, no audio after the first frame
             clk.t += 0.04
-            t.on_video(k * 3600, k * 3600, False)
+            widest = max(widest, len(t.on_video(k * 3600, k * 3600, False)))
+        self.assertLessEqual(widest, 17)                         # gap_s (1 s) worth of frames plus one: no backlog burst
         c = t.counters()
         self.assertAlmostEqual(c["silent"], 120 * 16000 / 1024, delta=20)
         self.assertEqual(c["gaps"], 1)
         self.assertLessEqual(abs(c["skew_ms"]), 64)
+
+    def test_0x43_change_before_the_first_real_frame_goes_silent(self):      # review I1: no wrong-format audio
+        t, _ = make_track_clock()
+        t.start((16000, 1), 0); t.on_video(0, 0, False)
+        t.on_meta((8000, 1))
+        self.assertEqual(t.status, "silent")
+        self.assertEqual(t.on_audio(b"\x01", 0), [])
+        self.assertEqual(t.counters()["drops"], {"nometa": 1})
+        t.on_meta((16000, 1))                                    # not session-final before real audio: matching turns it on
+        self.assertEqual((t.status, t.counters()["late_meta"]), ("on", 1))
+
+    def test_silent_to_on_to_other_before_real_audio_is_silent(self):
+        t, _ = make_track_clock()
+        t.start(None, 0); t.on_video(0, 0, False)
+        t.on_meta((16000, 1)); t.on_meta((16000, 2))
+        self.assertEqual(t.status, "silent")
+        self.assertEqual(t.on_audio(b"\x01", 0), [])
+        self.assertEqual(t.counters()["drops"], {"nometa": 1})
+
+    def test_real_audio_resumes_after_a_gap_re_anchored_without_overlap(self):     # review m1
+        t, clk = make_track_clock()
+        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
+        fill = []
+        for k in range(1, 51):                                   # 2 s of video, no audio: the gap opens after 1 s
+            clk.t += 0.04
+            fill += t.on_video(k * 3600, k * 3600, False)
+        self.assertEqual(t.counters()["gaps"], 1)
+        last_silent = fill[-1][1]
+        out = t.on_audio(b"\x02", 777777)                        # resumed audio, an unrelated RTP clock
+        self.assertEqual(len(out), 1)
+        self.assertGreaterEqual(out[0][1], last_silent + FRAME)  # re-anchored on the latest video, no overlap
+        self.assertLess(out[0][1], last_silent + 4 * FRAME)
+        for k in range(51, 56):                                  # 0.2 s more of video: the fill has stopped
+            clk.t += 0.04
+            self.assertEqual(t.on_video(k * 3600, k * 3600, False), [])
+        self.assertEqual([p for _, p in t.on_audio(b"\x03", 777777 + 1024)], [out[0][1] + FRAME])
+        self.assertEqual(t.counters()["gaps"], 1)
 
     def test_never_backwards(self):                             # Review Focus 4
         t, clk = make_track_clock()
