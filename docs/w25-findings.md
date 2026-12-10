@@ -362,9 +362,10 @@ S3b: K1 lines: fresh 0+0, frigate 0, at the handover 0; previous: 1026, current:
 S3b: fresh: 1950 video frames, 25.00 fps, max gap 0.040 s; Frigate-shaped: 8 complete segments judged, ffprobe-clean 8, min fps 24.88, max gap 0.547 s; timestamp warnings 0 after K1's window, 0 at the handover (2 raw); helper end: ezviz-source cam1: stop audio frames=518 silent=781 gaps=1 drops=shape:0,size:0,nometa:0,late:0,mutation:0 rebases=1 skew_ms=16 late_meta=0 errors=0
 ```
 
-K1 lines at both consumers: 0 after the 2-s window, 0 at the handover; the raw count is 2 (the one `Non-monotonic
-DTS` line, `previous: 1026, current: 1024`, 0.064 s into the audio stream at 16 kHz, and one other line inside the
-window; K1 excused both). The re-check's burst at 40.3 s did not occur in this run; `HANDOVER_MAX` stays 16 for Task
+K1 lines at both consumers: 0 after the 2-s window, 0 at the handover; the raw count is 2 (one is the `Non-monotonic
+DTS` line printed above, `previous: 1026, current: 1024`, 0.064 s into the audio stream at 16 kHz; the second line
+cannot be named, because that run's log was not kept, and a rerun of S3(b) alone logged 0 raw lines; K1 excused both
+in the full run). The re-check's burst at 40.3 s did not occur in this run; `HANDOVER_MAX` stays 16 for Task
 13 Part C.
 
 **The gate S3(d) on the real helper (PASS, exit 0):**
@@ -403,19 +404,37 @@ P2 failed here too (max gap 22.0 s); the plan treats it as information. The run 
 real helper's, the consumer got frames, 3 restarts.
 
 **Mutants (all in the same run):** S1m, S3bm, S3bm2 (MUXDELAY = [], 629 K1 lines after the window), S3dm1, S3dm2,
-S3dm3 (INVALID, exit 2), S3dm4: verdict FAIL as wanted. **S2m: the mutant passes S2's check, so its check is red.**
+S3dm3 (INVALID, exit 2), S3dm4: verdict FAIL as wanted. **S2m with `+ 5760` passed S2's check (red); with `+ 11520` it is caught, below.**
 
-**S2m (the arrival anchor + 5760).** Two runs (the whole suite, then `W25_ONLY='scen_S2 S2m anchor'`), same result:
+**S2m (the arrival anchor).** The `+ 5760` mutant (64 ms nominal) **passed S2's check** in the full run and in a rerun
+alone, so its check was red (fresh 84 ms and Frigate-shaped 73 and 69 ms, against S2's 60 and 27-32 ms).
+The first draft of this paragraph assumed a full 64-ms shift; the numbers say the shift was smaller, so it was measured
+at the helper's own output (controller ruling, fix round 1). A scratch `tee` shim in front of the snap's ffmpeg
+captured the helper's MPEG-TS (the bytes it writes to its child's stdin); the first white frame and the first click
+were measured in that file with the test's own signalstats/astats filters and `t offset`, in the same `W25_ONLY` runs
+as the two consumers (the TS file was deleted afterwards; only the numbers are recorded):
 
-```
-S2m: fresh consumer: white frame 4.0 s, click 4.083625 s, audio-video 84 ms; Frigate-shaped (generic) recorded segment 1: white 3.943222 s, click 4.015875 s, 73 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/155/233; AUDIO_CLOCK=arrival
-evidence - S2m (alone): fresh consumer: white frame 4.0 s, click 4.083875 s, audio-video 84 ms; Frigate-shaped (generic) recorded segment 1: white 3.983089 s, click 4.051875 s, 69 ms
-```
+| Anchor | Helper TS (ms) | Fresh consumer (ms) | Frigate-shaped (ms) |
+|---|---|---|---|
+| none (S2) | 0 | 60 | 27 |
+| + 5760 (64 ms nominal) | 24 | 84 | 65 (earlier runs 73, 69) |
+| + 11520 (128 ms nominal) | 88 | 148 | 146 (another run 152) |
 
-5760 ticks at 90 kHz is 64 ms. S2 itself measures 60 ms (fresh) and 25-32 ms (Frigate-shaped, findings R8 B), so the
-mutant lands at 84 and 69-73 ms, inside the 100-ms bound. Task 11's plan calls S2m "now a discriminating mutant, since
-S2 itself passes"; with this bound and this offset it is not. Nothing was changed to make it pass: a mutant of at
-least about 40 ms more (for example `+ 9600`, 107 ms) would be one the check catches. For the controller to decide.
+- go2rtc and the fresh consumer do not re-align anything: the fresh consumer reads the helper's offset plus a constant
+  60 ms in all three cases (probably the AAC decoder's 1024-sample priming, 64 ms at 16 kHz, in the measurement). The
+  Frigate-shaped consumer follows the same offsets with its own jitter (27 to 65 to 146).
+- **The helper itself shows less than nominal**: +24 ms for + 5760 and +88 ms for + 11520, that is nominal minus a
+  constant 40 ms (one video frame at 25 fps) both times. The step from + 5760 to + 11520 is the nominal 64 ms. Cause of
+  the missing 40 ms: **not established**. The helper's end lines differ between the runs (`rebases=0` and `skew_ms=104`
+  with no mutant; `rebases=1` and `skew_ms=16` with + 11520; `silent=1` in both), which points at the anchor/silence-fill
+  interplay in `audio.py` (`needs_anchor` is set again after each silence fill), but no run isolates it.
+- Consequence for S2: the 100-ms bound is measured at the consumers, which add a constant 60 ms in the fresh case, so a
+  mutant must move the helper by more than about 40 ms to be caught there; the `+ 5760` mutant moved it by 24 ms.
+- **The test's S2m is now the anchor off by 2 audio frames, `+ 11520` (128 ms nominal; 88 ms at the helper).**
+  `W25_ONLY='scen_S2 S2m anchor'`: `ok - S2m: S2's own verdict is FAIL with the arrival anchor + 11520 (2 audio frames)`
+  (fresh 148 ms, Frigate-shaped 152 ms; two earlier runs 148 and 146 ms), against S2 itself (fresh 60 ms, Frigate-shaped
+  27 ms). The mutant's effective shift is still below its nominal one, for the reason above.
+
 
 ## What these runs do not show
 
