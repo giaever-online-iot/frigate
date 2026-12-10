@@ -343,6 +343,80 @@ The production config logs at info, so the hub's go2rtc log carries no `publishe
 - For H-step evidence of `audio=on|silent|off`: either raise go2rtc's exec log to debug for the H-step, or have the
   ledger's `published` record carry the audio status (a code change). The spec should name which.
 
+## R9. Gate S3(d) with spec revision 5 (plan Task 11, Steps 6-10)
+
+**Setup (2026-12-10, feat/w25-camera-audio at 0ea5dfa, Task 12a's argv with K2 and `-muxdelay 0`, plus the Task 11
+Steps 6-9 edits; laptop, under the suite lock).** The gate's bounds are spec D15's (`STALL_MAX_S = 10`,
+`RESTART_OUTAGE_S = 8`, P2 bound 10 + 2 + 8 = 20 s); S3(b)'s timestamp count is K1's (`t.py k1`, `HANDOVER_MAX=16`).
+`test_restart_gate.py`: 4 expected failures before the code, all 24 tests green after, all six bound mutants red on
+the test the plan names. `restart-gate.test.sh` (synthetic source): `ok - restart-gate.test` (max segment gap 11.0 s,
+P3b none).
+
+**Whole suite, one run:** `serve-ezviz-audio.test: 52 ok, 1 FAIL in 547 s of scenarios`; `check count: all 52 checks
+ran [ran=52]`. Every check is `ok` except **S2m** (below). Neither of Step 10's STOP rules fired.
+
+**S3(b) K1 lines (the evidence line, in full):**
+
+```
+S3b: K1 lines: fresh 0+0, frigate 0, at the handover 0; previous: 1026, current: 1024;
+S3b: fresh: 1950 video frames, 25.00 fps, max gap 0.040 s; Frigate-shaped: 8 complete segments judged, ffprobe-clean 8, min fps 24.88, max gap 0.547 s; timestamp warnings 0 after K1's window, 0 at the handover (2 raw); helper end: ezviz-source cam1: stop audio frames=518 silent=781 gaps=1 drops=shape:0,size:0,nometa:0,late:0,mutation:0 rebases=1 skew_ms=16 late_meta=0 errors=0
+```
+
+K1 lines at both consumers: 0 after the 2-s window, 0 at the handover; the raw count is 2 (the one `Non-monotonic
+DTS` line, `previous: 1026, current: 1024`, 0.064 s into the audio stream at 16 kHz, and one other line inside the
+window; K1 excused both). The re-check's burst at 40.3 s did not occur in this run; `HANDOVER_MAX` stays 16 for Task
+13 Part C.
+
+**The gate S3(d) on the real helper (PASS, exit 0):**
+
+```
+restart-gate: ok   P0 >= 3 restarts, on -> silent -> on (5 restarts, sessions on,silent,on,on,on,on)
+restart-gate: ok   P1 no muxer error (0 lines)
+restart-gate: ok   P2 a segment every <= 20 s (15 segments, max gap 13.0 s)
+restart-gate: ok   P3 detect 0.9-1.5 x 5 fps between restarts (6-23 s 5.03 fps; 31-49 s 5.00 fps; 57-76 s 4.97 fps; 84-102 s 5.00 fps; 110-127 s 5.00 fps; 135-150 s 5.00 fps)
+restart-gate: ok   P4 the last complete segment has audio (streams: video audio)
+restart-gate: ok   P3b no detect stall over 10 s (none)
+restart-gate: ok   info detect stalls > 1 s (1 s for 3.0 s, 79 s for 2.5 s, 53 s for 2.5 s, 26 s for 2.5 s)
+restart-gate: ok   info restarts at (0.2, 26.9, 53.5, 80.1, 105.7, 131.4)
+restart-gate: PASS source=exec sessions=- input=generic record=full continuous=0 restarts=5
+published lines in go2rtc's log: on silent on on on on 
+ledger: attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published stop
+```
+
+**S3dm4 (every restart 12 s slower, the first start not): FAIL on P3b, exit 1, as the plan expects:**
+
+```
+restart-gate: ok   P0 >= 3 restarts, on -> silent -> on (3 restarts, sessions on,silent,on,on)
+restart-gate: ok   P1 no muxer error (0 lines)
+restart-gate: FAIL P2 a segment every <= 20 s (14 segments, max gap 22.0 s)
+restart-gate: FAIL P3 detect 0.9-1.5 x 5 fps between restarts (6-34 s 3.63 fps; 42-72 s 3.72 fps; 80-109 s 3.66 fps; 117-150 s 3.31 fps)
+restart-gate: ok   P4 the last complete segment has audio (streams: video audio)
+restart-gate: FAIL P3b no detect stall over 10 s (26 s for 13.5 s, 64 s for 13.5 s, 102 s for 13.0 s, 139 s for 10.5 s)
+restart-gate: ok   info detect stalls > 1 s (26 s for 13.5 s, 64 s for 13.5 s, 102 s for 13.0 s, 139 s for 10.5 s)
+restart-gate: ok   info restarts at (0.1, 37.9, 75.5, 113.2)
+restart-gate: FAIL source=exec sessions=- input=generic record=full continuous=0 restarts=3
+published lines in go2rtc's log: on silent on on 
+ledger: attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published session_end attempt login_ok published session_end
+```
+
+P2 failed here too (max gap 22.0 s); the plan treats it as information. The run was valid: first start as fast as the
+real helper's, the consumer got frames, 3 restarts.
+
+**Mutants (all in the same run):** S1m, S3bm, S3bm2 (MUXDELAY = [], 629 K1 lines after the window), S3dm1, S3dm2,
+S3dm3 (INVALID, exit 2), S3dm4: verdict FAIL as wanted. **S2m: the mutant passes S2's check, so its check is red.**
+
+**S2m (the arrival anchor + 5760).** Two runs (the whole suite, then `W25_ONLY='scen_S2 S2m anchor'`), same result:
+
+```
+S2m: fresh consumer: white frame 4.0 s, click 4.083625 s, audio-video 84 ms; Frigate-shaped (generic) recorded segment 1: white 3.943222 s, click 4.015875 s, 73 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/155/233; AUDIO_CLOCK=arrival
+evidence - S2m (alone): fresh consumer: white frame 4.0 s, click 4.083875 s, audio-video 84 ms; Frigate-shaped (generic) recorded segment 1: white 3.983089 s, click 4.051875 s, 69 ms
+```
+
+5760 ticks at 90 kHz is 64 ms. S2 itself measures 60 ms (fresh) and 25-32 ms (Frigate-shaped, findings R8 B), so the
+mutant lands at 84 and 69-73 ms, inside the 100-ms bound. Task 11's plan calls S2m "now a discriminating mutant, since
+S2 itself passes"; with this bound and this offset it is not. Nothing was changed to make it pass: a mutant of at
+least about 40 ms more (for example `+ 9600`, 107 ms) would be one the check catches. For the controller to decide.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer

@@ -5,12 +5,14 @@
 #   switch in Task 12, so here the line is written by hand, and S3(e) runs the generator's own switch-off line) -> the
 #   real ezviz-source wrapper on the W-23 venv -> tests/ezviz/fakecam.py on 127.0.0.1 with --real-shape --audio.
 #
-# EXPECTED TO FAIL TODAY (2026-12-10), pending a spec change; the checks and bounds are the plan's, unchanged:
-#   S3(d) on P2 (a segment every <= 12 s) and P3b (no detect stall over 5 s): each helper restart is a 5.6-7.1 s
-#     outage (docs/w25-findings.md R7);
-#   S3(b) on the A3 m5 check (no timestamp warning): the Frigate-shaped consumer logs hundreds of `Non-monotonic DTS`
-#     lines for the audio copy, which arrives in bursts of 11 frames every 0.70 s (findings R7);
-#   S2 on its Frigate-shaped half (the recorded click is 0-0.7 s late, same bursts).
+# S3(d)'s bounds are spec D15's (a segment at least every 20 s, no detect stall over 10 s: one helper restart,
+# measured on the video-only helper, findings R8 A); S3(b)'s timestamp count leaves out each consumer's 2-s start-up
+# window (K1, spec D19); the push packs one AAC frame per RTP packet (`-muxdelay 0`, spec D17).
+# S3(b) allows, at the Frigate-shaped consumer's real-to-silence handover only, the burst's shape: K1 lines on the audio
+# stream in 39-43 s, each a step back of at most one AAC frame, at most HANDOVER_MAX (16, the fill's first burst) in
+# all, until plan Task 13 Part C has found its cause (spec D19).
+# KNOWN RED (2026-12-10, findings R9): S2m. Its mutant (anchor + 5760 ticks = 64 ms) lands at 84 / 69-73 ms, inside S2's
+#   100-ms bound, so S2's own verdict passes; every other check is ok (52 ok, 1 FAIL).
 #
 # No preload: the first consumer starts the helper. go2rtc has no GOP cache, so even that consumer can miss the first
 # IDR; S1, S3(a) and S3(c) count frames from the first decoded keyframe and want no decoder error after it (rate()).
@@ -20,7 +22,9 @@
 # Mutants (plan Task 11 Step 3), each on a PRIVATE copy made with sed, each asserting the real check's verdict is FAIL:
 #   S1m -max_interleave_delta 0.5s (output.py); S2m the arrival anchor + 5760 (audio.py); S3bm on_video returns []
 #   (no silence, audio.py); S3dm1 the wall-clock option cut from restart_gate.INPUTS["generic"]; S3dm2 the fake with
-#   --desc43-sessions 1,1,1,1,1 (no silent session); S3dm3 --starts-ledger an empty file (exit 2, INVALID).
+#   --desc43-sessions 1,1,1,1,1 (no silent session); S3dm3 --starts-ledger an empty file (exit 2, INVALID);
+#   S3bm2 a private copy with MUXDELAY = [] (K1's window still catches it); S3dm4 every helper RESTART 12 s slower
+#   (a private main.py sleeps before the gate when its ledger already holds a published record).
 # Processes: every process runs in a session/process group this test created (restart_gate.py makes its own groups and
 # kills them by PGID; its work dir is under this test's temp dir via TMPDIR); cleanup kills ours by PGID and the last
 # checks assert that no process names the temp dir and that every check ran.
@@ -29,6 +33,10 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 REPO=$PWD; T=$(mktemp -d); : > "$T/pgs"; : > "$T/results"
 CODE=QZFAKECODEA   # the fixtures' canary login code (spec §4.5 markers), never a real one
+# rev 5, spec D19 (rev 7), review I6, re-check N1: the handover's shape at the Frigate-shaped consumer's real-to-silence
+# handover: every line on the audio stream, in 39-43 s, each at most one AAC frame back (t.py k1), and at most this many
+# in all: the fill's first burst, 16 frames at 16 kHz. Task 13 Part C sets 0, or keeps 16 with the reason written here.
+HANDOVER_MAX=16
 
 # shellcheck disable=SC2317  # cleanup runs from the EXIT trap
 cleanup() {
@@ -83,7 +91,52 @@ echo "info - AUDIO_CLOCK=$CLOCK"
 
 # --- small tools ----------------------------------------------------------------------------------------------------
 cat > "$T/t.py" <<'EOF'
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
+from fractions import Fraction
+# K1 (spec D19): the A3 m5 count without each consumer's 2-s start-up window
+K1_WARN = re.compile(r"non monotonically|non-monotonic|backward|timestamp|queue input", re.I)
+K1_NM = re.compile(r"\[([av])ost#0:(\d+)/[^\]]*\] Non-monotonic DTS; previous: (-?\d+), current: (-?\d+);")   # file #0
+K1_HANDOVER = (39.0, 43.0)       # rev 5, spec D19 (rev 6): the fake's real-to-silence handover (--audio-gap 40:30)
+K1_FRAME = Fraction(1024, 16000)  # rev 5: one AAC frame at the fake's 16 kHz, in seconds
+K1_UNSET = "Timestamps are unset in a packet"
+def time_bases(fp, src):
+    """{output stream index: time base}: from an .mp4 segment by ffprobe, else from a framecrc file's `#tb` lines."""
+    if not os.path.exists(src):
+        return {}
+    if src.endswith(".mp4"):
+        out = subprocess.run([fp, "-v", "error", "-show_entries", "stream=index,time_base", "-of", "csv=p=0", src],
+                             capture_output=True, text=True, timeout=60).stdout
+        return {int(i): Fraction(tb) for i, tb in (ln.split(",") for ln in out.split())}
+    tbs = {}
+    for ln in open(src, errors="replace"):
+        m = re.match(r"#tb (\d+): (\d+)/(\d+)", ln)
+        if m:
+            tbs[int(m.group(1))] = Fraction(int(m.group(2)), int(m.group(3)))
+    return tbs
+def k1(fp, err, src):
+    """A3 m5's lines in <err>, less K1's window: a Non-monotonic DTS line whose `previous:` DTS is under 2 s of its
+    stream, and the first `Timestamps are unset` line. Only output file #0 is excused (both consumers record there:
+    the fresh consumer's framecrc, the Frigate-shaped one's segments; its detect output is #1, whose time bases the
+    segment does not give). A stream whose time base is unknown is excused nothing.
+    rev 5 (spec D19, rev 6; review I6): returns "n h". h counts the lines of the measured exception, an audio line
+    whose `previous:` lies in K1_HANDOVER and whose step back is at most one AAC frame; n counts every other line."""
+    tbs, n, h, unset_seen = time_bases(fp, src), 0, 0, False
+    for ln in open(err, errors="replace"):
+        if not K1_WARN.search(ln):
+            continue
+        m = K1_NM.search(ln)
+        if m and int(m.group(2)) in tbs:
+            tb, prev, cur = tbs[int(m.group(2))], int(m.group(3)), int(m.group(4))
+            if prev * tb < 2:
+                continue
+            if m.group(1) == "a" and K1_HANDOVER[0] <= prev * tb <= K1_HANDOVER[1] and 0 < (prev - cur) * tb <= K1_FRAME:
+                h += 1
+                continue
+        if K1_UNSET in ln and not unset_seen:
+            unset_seen = True
+            continue
+        n += 1
+    return "%d %d" % (n, h)
 def recs(p):
     try:
         data = open(p, "rb").read()
@@ -173,6 +226,8 @@ elif cmd == "offset":       # offset V.txt A.txt: the first white frame, the fir
     tv = first(args[0], "lavfi.signalstats.YAVG", 200)
     ta = first(args[1], "lavfi.astats.Overall.Peak_level", -6)
     print("%s %s %s" % (tv, ta, "none" if tv is None or ta is None else "%.0f" % ((ta - tv) * 1000)))
+elif cmd == "k1":           # k1 FFPROBE ERR SRC: "n h" (see k1() above)
+    print(k1(args[0], args[1], args[2]))
 elif cmd == "fcmd":         # fcmd FF URL SEGDIR: restart_gate.frigate_cmd(ff, url, "generic", segdir), NUL-separated
     sys.path.insert(0, args[3])
     import restart_gate
@@ -212,6 +267,15 @@ elif cmd == "gen":          # gen YAML: the cam1 exec line and its preload (the 
     print("%s|%s" % ((d.get("streams") or {}).get("cam1"), (d.get("preload") or {}).get("cam1")))
 EOF
 t() { "$PY" -I "$T/t.py" "$@"; }
+printf '%s\n' '[aost#0:1/copy] Non-monotonic DTS; previous: 1026, current: 1000; changing to 1027.' \
+  '[aost#0:1/copy] Non-monotonic DTS; previous: 40000, current: 39000; changing to 40001.' \
+  '[segment @ 0x1] Timestamps are unset in a packet for stream 0.' \
+  '[segment @ 0x1] Timestamps are unset in a packet for stream 0.' \
+  '[aost#0:1/copy] Non-monotonic DTS; previous: 644782, current: 644780; changing to 644783.' \
+  '[aost#0:1/copy] Non-monotonic DTS; previous: 645000, current: 640000; changing to 645001.' > "$T/k1.err"
+printf '#tb 0: 1/90000\n#tb 1: 1/16000\n' > "$T/k1.fc"
+check "K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count" \
+  "3 1" "$(t k1 "$FP" "$T/k1.err" "$T/k1.fc")"
 now() { date +%s.%N; }
 port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 wait_until() { local end=$((SECONDS + $1)); shift; while [ "$SECONDS" -lt "$end" ]; do "$@" && return 0; sleep 0.2; done; "$@"; }
@@ -248,9 +312,22 @@ VPAT="signalstats,metadata=print:key=lavfi.signalstats.YAVG:file="
 APAT="asetnsamples=n=160,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level:file="
 ON_LINE='exec:%s/bin/ezviz-source cam1 {output} audio#killsignal=15#killtimeout=5'      # plan Task 12's switch-on line
 
+# slowrestart P (rev 5, review I3): a private main.py that sleeps 12 s before the gate when its ledger already holds
+# a published record, so every RESTART is slow and the first start is not (a slow first start trips the Frigate-shaped
+# consumer's 10-s -timeout and makes the run INVALID, spec D15). One added line, before `h = Helper(...)`.
+SLOW='    lp0 = paths.state_dir() / (argv[0] + ".ledger"); time.sleep(12 if lp0.exists() and any(r["ev"] == "published" for r in ledger.read_path(lp0)) else 0)   # S3dm4 (rev 5, I3)'
+slowrestart() {
+  "$PY" -I -c 'import sys
+p, line = sys.argv[1], sys.argv[2]
+s = open(p).read()
+a = "    h = Helper(argv[0], argv[1], len(argv) == 3)\n"
+assert s.count(a) == 1, "anchor"
+open(p, "w").write(s.replace(a, line + "\n" + a))' "$1/main.py" "$SLOW"
+}
+
 # mkenv ID MUTATION: a fake $SNAP (the real ezviz-source wrapper, the snap's ffmpeg), $SNAP_DATA, $SNAP_COMMON.
 #   MUTATION none (the venv: the real package) | budget (S3(d): constants.py CAP_ATTEMPTS 100, SPACING_S 1, LADDER_S
-#   (1, 1, 1)) | interleave (S1m) | anchor (S2m) | nosilence (S3bm): a PRIVATE package copy run by a python3.12 shim, as
+#   (1, 1, 1)) | budget+slowrestart (S3dm4) | interleave (S1m) | anchor (S2m) | nosilence (S3bm) | nomuxdelay (S3bm2): a PRIVATE package copy run by a python3.12 shim, as
 #   serve-ezviz.test.sh's 12m does. The diff against spike/ezviz/ezviz_source is asserted to be exactly the named lines.
 mkenv() {
   local E=$T/$1 mut=$2 s d want
@@ -264,6 +341,11 @@ mkenv() {
   mkdir -p "$s/opt/ezviz-py/bin" "$E/pkg"; cp -r spike/ezviz/ezviz_source "$E/pkg/"
   local P=$E/pkg/ezviz_source
   case "$mut" in
+    nomuxdelay) sed -i 's/^MUXDELAY = \["-muxdelay", "0"\]$/MUXDELAY = []/' "$P/output.py"; want='> MUXDELAY = []|' ;;
+    budget+slowrestart) sed -i -e 's/^CAP_ATTEMPTS = 3$/CAP_ATTEMPTS = 100/' -e 's/^SPACING_S = 60$/SPACING_S = 1/' \
+              -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+            slowrestart "$P"
+            want="> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> $SLOW|" ;;
     budget) sed -i -e 's/^CAP_ATTEMPTS = 3$/CAP_ATTEMPTS = 100/' -e 's/^SPACING_S = 60$/SPACING_S = 1/' \
               -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
             want="> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|" ;;
@@ -415,7 +497,7 @@ scen_S3a() {
 
 # ---------------------------------------------------------------- S3(b) / S3bm: audio gaps, two consumers, 80 s
 scen_S3b() {
-  local id=$1 mut=$2 E=$T/$1 fpg pg fc v vf vg sg n ok bad gmax fmin wn pred info s c fps gap
+  local id=$1 mut=$2 E=$T/$1 fpg pg fc v vf vg sg n ok bad gmax fmin wn wr wh fn fh gn gh k1ok pred info s c fps gap
   mkenv "$id" "$mut"; start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --audio-gap 0:20 --audio-gap 40:30
   # shellcheck disable=SC2059
   g2rcfg "$E" "$(printf "$ON_LINE" "$E/snap")"; start_g2r "$E"
@@ -434,17 +516,23 @@ scen_S3b() {
     gmax=$(awk -v a="$gmax" -v b="$gap" 'BEGIN { print (b > a) ? b : a }'); fmin=$(awk -v a="$fmin" -v b="$fps" 'BEGIN { print (b < a) ? b : a }')
     [ "$c" = 1 ] || bad="$bad $(basename "$s")"
   done
-  wn=$(grep -Eic 'non monotonically|non-monotonic|backward|timestamp|queue input' "$E/s3b.fresh.err" "$E/s3b.frigate.err" | awk -F: '{s+=$NF} END {print s+0}')
+  wr=$(grep -Eic 'non monotonically|non-monotonic|backward|timestamp|queue input' "$E/s3b.fresh.err" "$E/s3b.frigate.err" | awk -F: '{s+=$NF} END {print s+0}')
+  read -r fn fh <<< "$(t k1 "$FP" "$E/s3b.fresh.err" "$E/s3b.fresh.fc")"           # rev 5: "n h" (I6)
+  read -r gn gh <<< "$(t k1 "$FP" "$E/s3b.frigate.err" "$(find "$E/segs" -name '*.mp4' | sort | head -n 1)")"
+  k1ok=1; for x in "$fn" "$fh" "$gn" "$gh"; do [[ "$x" =~ ^[0-9]+$ ]] || k1ok=0; done   # rev 6 (n1): a crashed `t k1` fails closed
+  if [ "$k1ok" = 1 ]; then wn=$((fn + fh + gn)); wh=$gh; else wn=k1_error; wh=k1_error; fi   # the allowance is the Frigate-shaped consumer's only
+  echo "evidence - $id: K1 lines: fresh $fn+$fh, frigate $gn, at the handover $wh; $(grep -h 'Non-monotonic DTS' "$E/s3b.frigate.err" | grep -o 'previous: [0-9]*, current: [0-9]*' | tr '\n' ';')"   # rev 6 (n3): every line, no tail
   sg=$(awk -v a="$gmax" 'BEGIN { print (a <= 1.0) ? 1 : 0 }')
   pred=$([ "$(awk -v f="$vf" 'BEGIN { print (f >= 20) ? 1 : 0 }')" = 1 ] && [ "$(awk -v g="$vg" 'BEGIN { print (g <= 1.0) ? 1 : 0 }')" = 1 ] \
          && [ "$n" -ge 5 ] && [ "$ok" = "$n" ] && [ "$(awk -v f="$fmin" 'BEGIN { print (f >= 20) ? 1 : 0 }')" = 1 ] && [ "$sg" = 1 ] && echo 1 || echo 0)
-  info="fresh: $v video frames, $vf fps, max gap $vg s; Frigate-shaped: $n complete segments judged, ffprobe-clean $ok, min fps $fmin, max gap $gmax s${bad:+, incomplete:$bad}; timestamp warnings $wn; helper end: $(grep -o 'ezviz-source cam1: [a-z_]* audio frames=.*' "$E/g.log" | head -1)"
+  info="fresh: $v video frames, $vf fps, max gap $vg s; Frigate-shaped: $n complete segments judged, ffprobe-clean $ok, min fps $fmin, max gap $gmax s${bad:+, incomplete:$bad}; timestamp warnings $wn after K1's window, $wh at the handover ($wr raw); helper end: $(grep -o 'ezviz-source cam1: [a-z_]* audio frames=.*' "$E/g.log" | head -1)"
   echo "evidence - $id: $info"
   if [ "$mut" = none ]; then
     check "S3(b): no audio 0-20 s and 40-70 s: both consumers >= 20 fps, no video gap over 1 s, segments complete [$info]" 1 "$pred"
-    check "S3(b): no timestamp warning at either consumer (A3 m5)" 0 "$wn"
+    check "S3(b): no timestamp warning after K1's 2-s window at either consumer; at the Frigate-shaped consumer's real-to-silence handover only the burst's shape (audio, 39-43 s, each at most one AAC frame back, at most $HANDOVER_MAX) (A3 m5, spec D19 rev 7) [$wr raw; handover $wh]" \
+      "0 1" "$wn $([ "$k1ok" = 1 ] && [ "$wh" -le "$HANDOVER_MAX" ] && echo 1 || echo 0)"
   else
-    check "S3bm: S3(b)'s own verdict (with the A3 m5 warning count) is FAIL when on_video returns [] (no silence) [$info]" 0 "$([ "$pred" = 1 ] && [ "$wn" = 0 ] && echo 1 || echo 0)"
+    check "$id: S3(b)'s own verdict (with K1's A3 m5 count) is FAIL with the $mut mutant [$info]" 0 "$(if [ "$k1ok" != 1 ]; then echo k1_error; elif [ "$pred" = 1 ] && [ "$wn" = 0 ] && [ "$wh" -le "$HANDOVER_MAX" ]; then echo 1; else echo 0; fi)"
   fi
   teardown "$E" "$id"
 }
@@ -505,10 +593,10 @@ scen_S3e() {
 }
 
 # ---------------------------------------------------------------- S3(d): the GATE (D14) on the real helper
-# MODE: gate | nowallclock (S3dm1) | nosilent (S3dm2) | emptyledger (S3dm3)
+# MODE: gate | nowallclock (S3dm1) | nosilent (S3dm2) | emptyledger (S3dm3) | slowrestart (S3dm4)
 scen_S3d() {
   local id=$1 mode=$2 E=$T/$1 rg=$REPO/tests/ezviz/restart_gate.py sess=1,0,1,1,1 led rc out pred d
-  mkenv "$id" budget
+  if [ "$mode" = slowrestart ]; then mkenv "$id" budget+slowrestart; else mkenv "$id" budget; fi
   [ "$mode" = nosilent ] && sess=1,1,1,1,1
   start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --close-after-s 25 --desc43-sessions "$sess"
   led=$(ledger "$E")
@@ -545,12 +633,26 @@ scen_S3d() {
     emptyledger)
       check "S3dm3: --starts-ledger an empty file -> exit 2, INVALID (never a pass) [rc=$rc; $(printf '%s\n' "$out" | cut -c1-140 | tr '\n' '|')]" \
         "1 0 2" "$(printf '%s\n' "$out" | grep -c '^restart-gate: INVALID') $(printf '%s\n' "$out" | grep -c 'PASS') $rc" ;;
+    slowrestart)
+      check "S3dm4 (spec D15; rev 5 I3): every restart 12 s slower, the first start not -> restart-gate: FAIL with P3b failed, exit 1 [rc=$rc; P2 (information): $(printf '%s\n' "$out" | grep -E ' P2 ' | cut -c1-110); $(printf '%s\n' "$out" | grep -E ' P3b ' | cut -c1-110)]" \
+        "1 1 1" "$(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL P3b ') $(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL source=exec') $rc" ;;
   esac
   local lf; lf=$(stop_group "$(cat "$E/pg.fake")")
   check "$id: teardown, groups empty (fake; restart_gate killed its own groups) [left in the gate's groups: $(pgrep -fc -- "$E/tmp")]" "0 0" "$lf $(pgrep -fc -- "$E/tmp")"
 }
 
 # ---------------------------------------------------------------- run, in waves (load: each consumer decodes 1080p25)
+# W25_ONLY='<scen_ function> <args>' (rev 5): the setup, then only that one call; no waves, no count line. Exit 0 when
+# none of its checks failed. W25_KEEP=<dir>: copy the scenario's work dir ($T/<id>) there first (fake camera files
+# hold only the fixture's canary code).
+if [ -n "${W25_ONLY:-}" ]; then
+  read -r -a only <<< "$W25_ONLY"
+  case "${only[0]}" in scen_*) ;; *) echo "W25_ONLY must name a scen_ function" >&2; exit 2 ;; esac
+  "${only[@]}"
+  if [ -n "${W25_KEEP:-}" ]; then mkdir -p "$W25_KEEP" && cp -r "$T/${only[1]}" "$W25_KEEP/"; fi
+  ! grep -q '^FAIL' "$T/results"
+  exit
+fi
 TS=$SECONDS
 scen_S1 S1 none > "$T/out.S1" 2>&1 & p1=$!
 scen_S1 S1m interleave > "$T/out.S1m" 2>&1 & p2=$!
@@ -565,21 +667,23 @@ check "S3(a): the producer medias equal S1's [S1: $(cat "$T/S1/medias" 2>/dev/nu
   1 "$([ -s "$T/S1/medias" ] && cmp -s "$T/S1/medias" "$T/S3a/medias" && echo 1 || echo 0)"
 scen_S3b S3b none > "$T/out.S3b" 2>&1 & p1=$!
 scen_S3b S3bm nosilence > "$T/out.S3bm" 2>&1 & p2=$!
-wait "$p1" "$p2"; cat "$T/out.S3b" "$T/out.S3bm"
+scen_S3b S3bm2 nomuxdelay > "$T/out.S3bm2" 2>&1 & p3=$!
+wait "$p1" "$p2" "$p3"; cat "$T/out.S3b" "$T/out.S3bm" "$T/out.S3bm2"
 scen_S3d S3d gate > "$T/out.S3d" 2>&1; cat "$T/out.S3d"
 scen_S3d S3dm1 nowallclock > "$T/out.S3dm1" 2>&1 & p1=$!
 scen_S3d S3dm2 nosilent > "$T/out.S3dm2" 2>&1 & p2=$!
 scen_S3d S3dm3 emptyledger > "$T/out.S3dm3" 2>&1 & p3=$!
-wait "$p1" "$p2" "$p3"; cat "$T/out.S3dm1" "$T/out.S3dm2" "$T/out.S3dm3"
+scen_S3d S3dm4 slowrestart > "$T/out.S3dm4" 2>&1 & p4=$!
+wait "$p1" "$p2" "$p3" "$p4"; cat "$T/out.S3dm1" "$T/out.S3dm2" "$T/out.S3dm3" "$T/out.S3dm4"
 
 # --- nothing of ours is left: no process names the test's temp dir ---------------------------------------------------
 while read -r pg; do kill -KILL -- "-$pg" 2>/dev/null; done < "$T/pgs"; sleep 0.5
 check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -- "$T")"
-# Every check must have run. Before this one: setup 3; S1 3 (2 + teardown); S1m 4 (package, 2, teardown); S2 2;
+# Every check must have run. Before this one: setup 3; K1 self-check 1; S1 3 (2 + teardown); S1m 4 (package, 2, teardown); S2 2;
 # S2m 3; S3a 2; S3c 2; S3e 5 (generator, argv, teardown, PMT, teardown); S3(a) medias 1; S3b 3 (2 + teardown);
-# S3bm 3 (package, verdict, teardown); S3d 3 (package, gate, teardown); S3dm1 4 (package, restart_gate diff,
-# verdict, teardown); S3dm2 3; S3dm3 3; cleanup 1.
-EXPECTED=$((3 + 3 + 4 + 2 + 3 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 4 + 3 + 3 + 1))
+# S3bm 3 (package, verdict, teardown); S3bm2 3 (same); S3d 3 (package, gate, teardown); S3dm1 4 (package, restart_gate diff,
+# verdict, teardown); S3dm2 3; S3dm3 3; S3dm4 3 (package, verdict, teardown); cleanup 1.
+EXPECTED=$((3 + 1 + 3 + 4 + 2 + 3 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 3 + 4 + 3 + 3 + 3 + 1))
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
