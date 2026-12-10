@@ -139,6 +139,18 @@ class Probe(ProbeCase):
         self.assertEqual(json.loads(self.stats.read_text())["connects"], 0)
         self.assertEqual((self.tmp / "common/ezviz/state/cam1.ledger").read_text(), before)   # a refusal writes nothing
 
+    def test_probe_writes_ceiling_3_and_its_gate_honours_it(self):     # D12, S3
+        ff = real_ffmpeg()
+        self.start_fake(ff)
+        for _ in range(3):
+            self.assertEqual(self.probe(ff, "0.2").returncode, 0)
+            fixtures.shift_ledger(self.tmp, 120)                         # past the 60 s spacing, still in the hour
+        lf = self.tmp / "common/ezviz/limits.json"
+        self.assertEqual((lf.read_text(), lf.stat().st_mode & 0o777), ('{"logins_per_hour": 3}\n', 0o600))
+        p = self.probe(ff, "0.2")                                        # the 4th inside the hour
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn("budget_wait", p.stdout + p.stderr)
+
     def test_rtp_ts_stats(self):
         ff = real_ffmpeg()
         self.start_fake(ff)                                 # fakecam's TS_STEP is a constant 3600 per picture
