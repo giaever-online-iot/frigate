@@ -1224,9 +1224,14 @@ Expected:
   `snap/hooks/configure:59-62`, the first refresh from a pre-W-16 revision may give one extra go2rtc restart, so one
   extra login. Record it as that;
 - W-16's hub check, the read-only probe of W-16's spec §E3 (`docs/superpowers/specs/2026-11-12-go2rtc-rtsp-restream-
-  exposure-design.md`): loopback `GET :5000/api/config` gives 4 ffmpeg inputs, all `rtsp://127.0.0.1:8554/…` (counts
-  only, no URL printed); loopback `GET :5000/api/stats` gives `camera_fps` > 0 for cam1 (and for cam2 once
+  exposure-design.md`): loopback `GET :5000/api/config`: every ffmpeg input is `rtsp://127.0.0.1:8554/…` and none
+  is elsewhere. Record the count as a number; do not compare it with a fixed value. The hub's config comes from
+  `tests/hub/make-config.sh:126-138`, which gives 2 or 3 inputs, not the 4 of W-16's earlier host (plan re-check R1).
+  Print counts only, no URL. Loopback `GET :5000/api/stats` gives `camera_fps` > 0 for cam1 (and for cam2 once
   unlatched); `X exec 'snap get frigate rtsp.access'` reports the key unset.
+
+A failed S5 check goes to him with rollback 1 first (`snap set frigate ezviz.logins-per-hour=3`), on his go and after
+an AM-821 post; rollback 2 (`snap revert`) also takes W-16 back (plan re-check R2).
 
 If he decides to unlatch cam2, that is a separate go and a separate AM-821 post:
 `X exec 'snap set frigate ezviz.cam2.unlatch=$(date +%s)'`. Then `ezviz-check cam2: ok`.
