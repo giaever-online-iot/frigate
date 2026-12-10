@@ -15,8 +15,8 @@
 # No preload: the first consumer starts the helper. go2rtc has no GOP cache, so even that consumer can miss the first
 # IDR; S1, S3(a) and S3(c) count frames from the first decoded keyframe and want no decoder error after it (rate()).
 # S3(d) is the gate (D14), on the real helper: tests/ezviz/restart_gate.py --source exec with a private package copy
-# whose constants.py differs in exactly three lines (CAP_ATTEMPTS 100, SPACING_S 1, LADDER_S (1, 1, 1)), so N >= 3
-# helper restarts fit the login budget; the test asserts that diff.
+# whose constants.py differs in exactly two lines (SPACING_S 1, LADDER_S (1, 1, 1)) and whose state holds a ceiling-60
+# limits.json (W-33), so N >= 3 helper restarts fit the login budget; the test asserts that diff.
 # Mutants (plan Task 11 Step 3), each on a PRIVATE copy made with sed, each asserting the real check's verdict is FAIL:
 #   S1m -max_interleave_delta 0.5s (output.py); S2m the audio anchor + 11520 after the never-backwards floor (2 audio frames, audio.py); S3bm on_video returns []
 #   (no silence, audio.py); S3dm1 the wall-clock option cut from restart_gate.INPUTS["generic"]; S3dm2 the fake with
@@ -323,9 +323,12 @@ assert s.count(a) == 1, "anchor"
 open(p, "w").write(s.replace(a, line + "\n" + a))' "$1/main.py" "$SLOW"
 }
 
+# limits60 E: the W-33 ceiling at its top, 60 logins an hour, as limits.json under $SNAP_COMMON/ezviz (W-33 D7)
+limits60() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '{"logins_per_hour": 60}\n' > "$1/common/ezviz/limits.json"; chmod 600 "$1/common/ezviz/limits.json"; }
+
 # mkenv ID MUTATION: a fake $SNAP (the real ezviz-source wrapper, the snap's ffmpeg), $SNAP_DATA, $SNAP_COMMON.
-#   MUTATION none (the venv: the real package) | budget (S3(d): constants.py CAP_ATTEMPTS 100, SPACING_S 1, LADDER_S
-#   (1, 1, 1)) | budget+slowrestart (S3dm4) | interleave (S1m) | anchor (S2m) | nosilence (S3bm) | nomuxdelay (S3bm2): a PRIVATE package copy run by a python3.12 shim, as
+#   MUTATION none (the venv: the real package) | budget (S3(d): constants.py SPACING_S 1, LADDER_S (1, 1, 1), and a
+#   ceiling-60 limits.json, W-33) | budget+slowrestart (S3dm4) | interleave (S1m) | anchor (S2m) | nosilence (S3bm) | nomuxdelay (S3bm2): a PRIVATE package copy run by a python3.12 shim, as
 #   serve-ezviz.test.sh's 12m does. The diff against spike/ezviz/ezviz_source is asserted to be exactly the named lines.
 mkenv() {
   local E=$T/$1 mut=$2 s d want
@@ -340,13 +343,13 @@ mkenv() {
   local P=$E/pkg/ezviz_source
   case "$mut" in
     nomuxdelay) sed -i 's/^MUXDELAY = \["-muxdelay", "0"\]$/MUXDELAY = []/' "$P/output.py"; want='> MUXDELAY = []|' ;;
-    budget+slowrestart) sed -i -e 's/^CAP_ATTEMPTS = 3$/CAP_ATTEMPTS = 100/' -e 's/^SPACING_S = 60$/SPACING_S = 1/' \
-              -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+    budget+slowrestart) sed -i -e 's/^SPACING_S = 60$/SPACING_S = 1/' -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+            limits60 "$E"
             slowrestart "$P"
-            want="> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> $SLOW|" ;;
-    budget) sed -i -e 's/^CAP_ATTEMPTS = 3$/CAP_ATTEMPTS = 100/' -e 's/^SPACING_S = 60$/SPACING_S = 1/' \
-              -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
-            want="> CAP_ATTEMPTS = 100|> SPACING_S = 1|> LADDER_S = (1, 1, 1)|" ;;
+            want="> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> $SLOW|" ;;
+    budget) sed -i -e 's/^SPACING_S = 60$/SPACING_S = 1/' -e 's/^LADDER_S = (60, 300, 900)$/LADDER_S = (1, 1, 1)/' "$P/constants.py"
+            limits60 "$E"
+            want="> SPACING_S = 1|> LADDER_S = (1, 1, 1)|" ;;
     interleave) sed -i 's/"-max_interleave_delta", "500000"/"-max_interleave_delta", "0.5s"/' "$P/output.py"
             want=$(grep -- '"-max_interleave_delta", "500000"' spike/ezviz/ezviz_source/output.py | sed 's/"500000"/"0.5s"/; s/^/> /; s/$/|/') ;;
     # anchor (S2m): the audio anchor + 11520 ticks (2 audio frames) AFTER the never-backwards floor, so the whole session's
