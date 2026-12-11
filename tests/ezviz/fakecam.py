@@ -31,6 +31,7 @@ from Crypto.Util.asn1 import DerSequence
 LOGIN_FAMILY = 0x5A000000          # hcnetsdk/api.py L502
 CONTROL_FAMILY = 0x63000000        # hcnetsdk/constants.py L208 (1660944384)
 CMD_MEDIA, CMD_KEEPALIVE = 0x30000, 0x30006
+CMD_LOGOUT = 0x10100                             # W-34 D8: the library's LAN logout (sd_session.py)
 PREFIX_LEN, USER_LEN = 20, 48      # 8+4+8: authentication.py L334-339, api.py L504-506, wire_crypto.py L157-161
 SERIAL = b"TESTCAM-0001"           # made-up; R2 body[4:48] (discovery.py L441)
 SSRC = b"\x55\x66\x77\x88"
@@ -189,7 +190,7 @@ class Server:
                  stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
-                 bad_aac_every: int = 0, desc43_sessions=()):
+                 bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -210,8 +211,10 @@ class Server:
         self.audio_shared, self.audio_gaps = audio_shared, [tuple(g) for g in audio_gaps]
         self.no_desc43, self.desc43_change_at, self.bad_aac_every = no_desc43, desc43_change_at, bad_aac_every
         self.desc43_sessions = list(desc43_sessions)  # W-25 Task 11: media session n sends the 0x43 iff entry n is 1
+        self.logout_mode = logout_mode                # W-34 D8/D11: ack (field_8 1), nak (field_8 0), silent, close
+        self.slow_steps_s = slow_steps_s              # W-34 D14: a pause before each bare control reply
         self._stats = {"connects": 0, "logins_ok": 0, "logins_rejected": 0, "keepalives": 0, "media_sessions": 0,
-                       "attempt_on_disk_at_accept": [], "no_video_at": None}
+                       "attempt_on_disk_at_accept": [], "no_video_at": None, "logouts": 0}
         if self.audio_aus:                            # only then, so the reject test's exact key list stays
             self._stats.update(audio_bodies=0, audio_after_no_video=0)
         self._lock = threading.Lock()
@@ -358,10 +361,23 @@ class Server:
                 known = body[4:8] in self._sessions
             if fields[0] != CONTROL_FAMILY or not known:
                 return
+            if fields[2] == CMD_LOGOUT:              # W-34 D8: counted on arrival, whatever the reply
+                self._event("logouts")
+                if self.logout_mode == "silent":
+                    return self._hold(sock)
+                if self.logout_mode == "close":
+                    return None
+                if self.logout_mode == "ack":
+                    with self._lock:
+                        self._sessions.discard(body[4:8])   # the camera forgets the session
+                sock.sendall(frame(field_8=1 if self.logout_mode == "ack" else 0))
+                return None
             if self.silent_after_login:
                 return self._hold(sock)
             if fields[2] == CMD_MEDIA:
                 return self._media(sock)
+            if self.slow_steps_s:
+                self._stop.wait(self.slow_steps_s)   # W-34 D14: a slow-but-alive camera
             sock.sendall(frame())                    # a bare 16-byte header
             fields, body = read_frame(sock)
 
@@ -488,7 +504,7 @@ def desc43_sessions(v: str) -> list:
     return out
 
 
-def main(argv=None) -> int:
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--code", required=True)
@@ -519,9 +535,20 @@ def main(argv=None) -> int:
                     help="with --audio: per media session, send the 0x43 (1) or not (0); past the list, its last value")
     ap.add_argument("--click-at", type=float,
                     help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
+    lo = ap.add_mutually_exclusive_group()           # W-34 D8/D11: the reply to a logout frame
+    lo.add_argument("--logout-nak", dest="logout_mode", action="store_const", const="nak")
+    lo.add_argument("--logout-silent", dest="logout_mode", action="store_const", const="silent")
+    lo.add_argument("--logout-close", dest="logout_mode", action="store_const", const="close")
+    ap.set_defaults(logout_mode="ack")
+    ap.add_argument("--slow-steps-s", type=float, default=0.0, help="W-34 D14: a pause before each bare control reply")
     a = ap.parse_args(argv)
     if a.audio and not a.real_shape:                 # m7: the AAC body exists only in the real shape; say so, exit 2
         ap.error("--audio needs --real-shape")
+    return a
+
+
+def main(argv=None) -> int:
+    a = parse_args(argv)
     gaps = [tuple(float(x) for x in g.split(":")) for g in a.audio_gap]
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -532,7 +559,7 @@ def main(argv=None) -> int:
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                  no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
-                 desc43_sessions=a.desc43_sessions)
+                 desc43_sessions=a.desc43_sessions, logout_mode=a.logout_mode, slow_steps_s=a.slow_steps_s)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")
