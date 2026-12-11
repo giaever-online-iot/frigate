@@ -1,6 +1,6 @@
 """Item A's long-session probe (W-23 T12, plan P15, controller ruling C18). TEST TOOLING: never part of the snap.
 
-    probe.py [--diag] [--helper] <state-dir> <camdir> <name> <minutes> <form> <count> <ffmpeg>
+    probe.py [--diag] [--audio] [--helper] <state-dir> <camdir> <name> <minutes> <form> <count> <ffmpeg>
 
 --helper (round 9): the PRODUCTION path instead of the probe's own reader. The real helper (`python -I -B -m
 ezviz_source.main <name> rtsp://127.0.0.1:1/<name>`, as go2rtc's exec runs it; its own gate and ledger, in <state-dir>)
@@ -50,9 +50,18 @@ p99_dev = 99th percentile of |step - mode|.
   first     the first 20 bodies: [length, header size, payload type, TLV ids in the RTP extension, first 2 payload
             bytes as hex] (None where that stage was not reached)
 No payload beyond 2 bytes per packet for 20 packets, no video, nothing that names a camera.
+
+--audio (W-25 gate GB; counters only, D11): the same ONE line, followed by ` audio=` and compact JSON (no spaces) from
+AudioDiag: the PT-104 route's counts (pkts, ext4000, bad), the 0x43 descriptor, AU sizes, RTP steps, the bitrate, the
+first-seen times, the 720 kHz audio/video skew and the clock it chooses, a decode check (the ADTS frames into
+`<ffmpeg> -f aac ... -f framecrc -`, only the CRC LINES counted, in memory) and the camera's IDR interval. No audio
+byte is written to a file, a log or the line (D11).
 """
 import importlib.util
 import json
+import math
+import statistics
+import threading
 import os
 import re
 import shlex
@@ -98,7 +107,7 @@ def child_import_error(python: str) -> str:
 
 
 def _usage():
-    sys.stderr.write("probe: usage: probe.py [--diag] [--helper] <state-dir> <camdir> <name> <minutes> <form> <count> "
+    sys.stderr.write("probe: usage: probe.py [--diag] [--audio] [--helper] <state-dir> <camdir> <name> <minutes> <form> <count> "
                      "<ffmpeg>\n")
     os._exit(EXIT_USAGE)
 
@@ -182,6 +191,160 @@ class Diag:
                 "first": self.first}
 
 
+class AudioDiag:
+    """The --audio counters (gate GB). packet(t, body, reasm_desc) once per body and video(t, rtp_ts, idr) once per video
+    picture, t the seconds since the session start (monotonic); result() closes the decoder and gives the JSON object.
+    Nothing of an access unit is kept: sizes and times only, and the decoder's stdout is counted, never stored (D11).
+    steps: "1024" counts every RTP step within +-(rate // 1000) samples of 1024, "other" every other step, and "jitter"
+    is a SEPARATE count, a subset of "1024": those steps whose arrival gap was over half a frame off nominal. One late
+    packet shows as two jitter counts (the long gap before it and the short one after it).
+    close() ends the decoder child and is idempotent; the caller runs it on every exit path, result() runs it too."""
+
+    def __init__(self, ffmpeg):
+        from ezviz_source import aac, annexb, output
+        self.aac, self.ax, self.output, self.ffmpeg = aac, annexb, output, ffmpeg
+        self.route = aac.AacRoute()
+        self.pkts, self.sizes, self.steps = 0, [], Counter()
+        self.d43_n, self.d43_len = 0, 0
+        self.first = {"desc43_s": None, "aac_s": None, "idr_s": None}
+        self.last_ts = self.last_t = None
+        self.v = None                                               # (rtp_ts, t) of the latest video picture
+        self.skew = []                                              # (t, skew720) per audio frame after a picture
+        self.idr_ts = []
+        self.proc, self.frames, self.errors, self._threads = None, 0, 0, []
+
+    @staticmethod
+    def _desc_len(ext: bytes) -> int:
+        """The length byte of the first 0x43 TLV that is at least 10 bytes (the one aac.descriptor reads)."""
+        o = 0
+        while o + 2 <= len(ext) and o + ext[o + 1] + 2 <= len(ext):
+            if ext[o] == 0x43 and ext[o + 1] >= 10:
+                return ext[o + 1]
+            o += ext[o + 1] + 2
+        return 0
+
+    def _start_decoder(self) -> bool:
+        try:
+            self.proc = subprocess.Popen([self.ffmpeg, "-v", "error", "-f", "aac", "-i", "pipe:0", "-f", "framecrc", "-"],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         env=self.output.child_env(), close_fds=True, bufsize=0)
+        except OSError:
+            self.proc = False
+            return False
+
+        def count(stream, rows):
+            n = 0
+            for line in stream:
+                if line.strip() and (rows is None or not line.startswith(b"#")):
+                    n += 1
+            setattr(self, "frames" if rows else "errors", n)
+        self._threads = [threading.Thread(target=count, args=(self.proc.stdout, True), daemon=True),
+                         threading.Thread(target=count, args=(self.proc.stderr, None), daemon=True)]
+        for th in self._threads:
+            th.start()
+        return True
+
+    def packet(self, t: float, body: bytes, reasm_desc: dict) -> None:
+        ax, aac = self.ax, self.aac
+        got = ax._frame_of(body)
+        pkt = ax._rtp_of(got[0]) if got else None
+        if pkt is not None and pkt.has_ext and aac.descriptor(pkt.ext) is not None:
+            self.d43_n += 1
+            self.d43_len = self.d43_len or self._desc_len(pkt.ext)
+            if self.first["desc43_s"] is None:
+                self.first["desc43_s"] = t
+        res = self.route.push(body, reasm_desc)
+        if res is None:
+            return
+        au, ts = res
+        self.pkts += 1
+        self.sizes.append(len(au))
+        if self.first["aac_s"] is None:
+            self.first["aac_s"] = t
+        if self.last_ts is not None:
+            step = (ts - self.last_ts) & 0xFFFFFFFF
+            rate = self.route.meta[0] if self.route.meta else 16000
+            nominal = aac.SAMPLES_PER_FRAME
+            if abs(step - nominal) <= rate // 1000:                 # spec 5.2: a step is 1024 within +-1 ms of samples
+                self.steps[str(nominal)] += 1
+                if abs((t - self.last_t) - nominal / rate) > nominal / rate / 2:
+                    self.steps["jitter"] += 1                       # and it ARRIVED over half a frame off (a subset)
+            else:
+                self.steps["other"] += 1
+        self.last_ts, self.last_t = ts, t
+        if self.v is not None:                                      # 45a - 8v in 720 kHz units, the library's wrap, then
+            wrap = ((45 * ts - 8 * self.v[0] + 2 ** 31) % 2 ** 32) - 2 ** 31      # the arrival term (m3)
+            self.skew.append((t, round(wrap - 720000 * (t - self.v[1]))))
+        if self.route.meta is not None and self.proc is None:
+            self._start_decoder()
+        if self.route.meta is not None and self.proc:
+            try:
+                self.proc.stdin.write(aac.adts_header(len(au), *self.route.meta) + au)
+            except (BrokenPipeError, ValueError, OSError):
+                self.proc = False
+
+    def video(self, t: float, rtp_ts: int, idr: bool) -> None:
+        self.v = (rtp_ts, t)
+        if idr:
+            self.idr_ts.append(rtp_ts)
+            if self.first["idr_s"] is None:
+                self.first["idr_s"] = t
+
+    def close(self) -> None:
+        proc, self.proc = self.proc, False                          # idempotent; later packets see no decoder
+        if proc:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            for th in self._threads:
+                th.join(30)
+            try:
+                proc.wait(30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
+
+    def result(self) -> dict:
+        self.close()
+        meta = self.route.meta
+        rate, ch = meta if meta else (0, 0)
+        n = len(self.sizes)
+        kbps_raw = sum(self.sizes) * 8 / (n * self.aac.SAMPLES_PER_FRAME / (rate or 16000)) / 1000 if n else 0.0
+        kbps = round(kbps_raw, 1)                                   # reported to one decimal; the bitrate uses the raw value
+        med = lambda xs: round(statistics.median(xs)) if xs else None
+        sk = self.skew
+        window = lambda lo, hi: [v for t, v in sk if lo <= t <= hi]
+        first_med = med(window(sk[0][0], sk[0][0] + 10)) if sk else None
+        last_med = med(window(sk[-1][0] - 10, sk[-1][0])) if sk else None
+        # The literal 16000 is intended (W-25 branch review m4): the skew above is `45 * ts`, 720000 / 16000 = 45, so it
+        # is in 720 kHz units only for a 16 kHz audio clock. Any other measured rate makes that skew meaningless, so
+        # `shared` stays off and the clock choice falls to "arrival", the spec's fail-safe.
+        shared = (sk != [] and abs(sk[0][1]) <= 720000 and abs(last_med - first_med) <= 14400 and rate == 16000)
+        idr = [((b - a) & 0xFFFFFFFF) / 90000 for a, b in zip(self.idr_ts, self.idr_ts[1:])]
+        f = self.first
+        r3 = lambda x: None if x is None else round(x, 3)
+        return {"pkts": self.pkts, "ext4000": self.route.ext_4000,
+                "desc43": {"len": self.d43_len, "rate": rate, "ch": ch, "n": self.d43_n},
+                "bad": {"shape": self.route.drops["shape"], "size": self.route.drops["size"]},
+                "au": {"min": min(self.sizes, default=0), "med": med(self.sizes) or 0, "max": max(self.sizes, default=0)},
+                "steps": {"1024": self.steps["1024"], "other": self.steps["other"], "jitter": self.steps["jitter"]},
+                "kbps": kbps,
+                "first": {"desc43_s": r3(f["desc43_s"]), "aac_s": r3(f["aac_s"]), "idr_s": r3(f["idr_s"])},
+                "desc43_before_idr": int(f["desc43_s"] is not None and f["idr_s"] is not None
+                                         and f["desc43_s"] <= f["idr_s"]),
+                "skew720": {"first": sk[0][1] if sk else None, "last": sk[-1][1] if sk else None,
+                            "first_med": first_med, "last_med": last_med},
+                "decode": {"errors": self.errors, "s": round(self.frames * self.aac.SAMPLES_PER_FRAME / rate, 3)
+                           if rate else 0.0, "frames": self.frames},
+                "idr": {"n": len(idr), "med_s": r3(statistics.median(idr)) if idr else None,
+                        "max_s": r3(max(idr)) if idr else None},
+                "chosen": {"rate": rate, "ch": ch, "clock": "shared" if shared else "arrival",
+                           "bitrate": 1000 * min(64, max(32, math.ceil(kbps_raw / 8) * 8))}}
+
+
 def ts_stats(tss: list):
     steps = [(b - a) & 0xFFFFFFFF for a, b in zip(tss, tss[1:])]
     if not steps:
@@ -194,10 +357,10 @@ def ts_stats(tss: list):
 
 def main(argv: list) -> int:
     flags = []
-    while argv and argv[0] in ("--diag", "--helper") and argv[0] not in flags:
+    while argv and argv[0] in ("--diag", "--audio", "--helper") and argv[0] not in flags:
         flags.append(argv[0])
         argv = argv[1:]
-    diag, helper = "--diag" in flags, "--helper" in flags
+    diag, audio, helper = "--diag" in flags, "--audio" in flags, "--helper" in flags
     if len(argv) != 7:
         _usage()
     state_dir, camdir, name, minutes, form, count, ffmpeg = argv
@@ -223,7 +386,7 @@ def main(argv: list) -> int:
             return 75
         if helper:
             return _run_helper(name, minutes_f, ffmpeg, work)
-        return _run(name, minutes_f, form, count_i, ffmpeg, work, diag)
+        return _run(name, minutes_f, form, count_i, ffmpeg, work, diag, audio)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -294,7 +457,7 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
     return 0 if rc == 0 else 75
 
 
-def _run(name, minutes, form, count, ffmpeg, work, diag=False) -> int:
+def _run(name, minutes, form, count, ffmpeg, work, diag=False, audio=False) -> int:
     from ezviz_source import annexb, camera, gate, ledger, output, paths, signals
     from ezviz_source import constants as C
 
@@ -349,6 +512,8 @@ def _run(name, minutes, form, count, ffmpeg, work, diag=False) -> int:
     cam, ev, code = adm.cam, "session_end", 75
     sess = reasm = None
     dg = Diag(annexb) if diag else None
+    ad = AudioDiag(ffmpeg) if audio else None
+    pend = None                                       # the latest video picture, held until its IDR flag is known
     try:
         sess = camera.CameraSession(cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S, on_login_ok=on_login_ok)
         reasm, aus = annexb.Reassembler(), annexb.AccessUnits()
@@ -371,8 +536,17 @@ def _run(name, minutes, form, count, ffmpeg, work, diag=False) -> int:
                 pkt = annexb._rtp_of(got[0]) if got else None
                 nals = reasm.push(body)
                 # video only: the PT the reassembler routes as HEVC after this push (the promoted PT 96 included)
+                now = time.monotonic()
                 if pkt is not None and reasm._is_hevc_route(pkt.pt) and (not tss or tss[-1] != pkt.ts):
                     tss.append(pkt.ts)
+                    if ad is not None:
+                        if pend is not None:
+                            ad.video(*pend)
+                        pend = [now - t_start, pkt.ts, False]
+                if pend is not None and any(annexb._nal_type(nal[4:]) in (19, 20) for nal in nals):
+                    pend[2] = True
+                if ad is not None:
+                    ad.packet(now - t_start, body, reasm.descriptors())
                 now = time.monotonic()
                 if dg is not None:
                     dg.packet(now - t_start, body, reasm, nals)
@@ -404,6 +578,9 @@ def _run(name, minutes, form, count, ffmpeg, work, diag=False) -> int:
         sys.stderr.write(f"probe {name}: exception {type(e).__name__}\n")
         cls = camera.classify(e, logged_in=S["phase"] != "P1")
         ev, code = cls, (C.EXIT_AUTH if cls == "auth_fail" else 75)
+    finally:
+        if ad is not None:
+            ad.close()                                    # M8: the decoder child ends on every exit path
     try:
         if sess is not None:
             sess.__exit__(None, None, None)
@@ -436,12 +613,15 @@ def _run(name, minutes, form, count, ffmpeg, work, diag=False) -> int:
     derr = len([ln for ln in errfile.read_text(errors="replace").splitlines() if ln.strip()]) if errfile.exists() else 0
     mono, mode, dev = ts_stats(tss)
     t_end = time.time()
+    if ad is not None and pend is not None:
+        ad.video(*pend)
     print(f"probe {name}: end={ev} login_ok={S['login_ok']} published={S['published']} "
           f"session_s={t_end - S['t0']:.3f} first_irap_s={S['first_irap']:.3f} render_s={S['render']:.3f} "
           f"keepalive_sent={S['ka_sent']} keepalive_failed={S['ka_failed']} frames={frames} decode_errors={derr} "
           f"rtp_ts_monotonic={mono:.4f} rtp_ts_step_mode={mode} rtp_ts_step_p99_dev={dev} "
           f"pts_seen={sorted(reasm.pts_seen()) if reasm else []}"
-          + (" diag=" + json.dumps(dg.result(reasm), separators=(",", ":")) if dg is not None else ""), flush=True)
+          + (" diag=" + json.dumps(dg.result(reasm), separators=(",", ":")) if dg is not None else "")
+          + (" audio=" + json.dumps(ad.result(), separators=(",", ":")) if ad is not None else ""), flush=True)
     return code
 
 

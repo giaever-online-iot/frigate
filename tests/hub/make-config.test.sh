@@ -271,6 +271,36 @@ run e15 MC_P10=garble --;  check "P10: a garbled answer fails closed: exit 10" 1
 run e16 MC_P10=fail --;    check "P10: a failing probe fails closed: exit 10" 10 "$(rc e16)"; hasnt "P10 failed: nothing written" "m7c-new" "$T/e16/st/cmds"
 run e5 M7C_SOURCE=ezviz M7C_RETAIN_DAYS=3 --; check "retain 3 applied to all three (ezviz)" "3 3 3" "$(y e5 '[.record.continuous.days, .record.alerts.retain.days, .record.detections.retain.days] | map(tostring) | join(" ")')"
 has   "retain 3: built line says so" "continuous.days 3, alerts/detections retain.days 3" "$(O e5)"
+# W-25 Task 13 (spec 5.8, D10, D14 2b); A3 m8: both values come from the private env file, never from the shell.
+W25IN='[.cameras.cam1.ffmpeg.output_args.record, .cameras.cam1.ffmpeg.inputs[0].input_args, .cameras.cam2.ffmpeg.output_args.record, .cameras.cam2.ffmpeg.inputs[0].input_args] | map(tostring) | join(" ")'
+run w0 M7C_SOURCE=ezviz --
+check "w25 unset: every camera records without sound (preset-record-generic), restream input on both (I2)" "preset-record-generic preset-rtsp-restream preset-record-generic preset-rtsp-restream" "$(y w0 "$W25IN")"
+check "w25 unset: continuous.days 1, no motion key" "1 null" "$(y w0 '[.record.continuous.days, .record.motion.days] | map(tostring) | join(" ")')"
+PRE='printf "M7C_RECORD_AUDIO=cam1\n" >> "$T/$n/envd/env"' run wa1 M7C_SOURCE=ezviz --   # wa1: the name w1 is taken (line 139)
+check "w25 cam1: exit 0" 0 "$(rc wa1)"
+check "w25 cam1: audio-copy + generic on cam1, cam2 preset-record-generic + restream (I2)" "preset-record-generic-audio-copy preset-rtsp-generic preset-record-generic preset-rtsp-restream" "$(y wa1 "$W25IN")"
+check "w25 cam1: cam2's block is the unset one" "$(y w0 '.cameras.cam2' | sha256sum)" "$(y wa1 '.cameras.cam2' | sha256sum)"
+PRE='printf "M7C_RECORD_AUDIO=\"cam1 cam2\"\r\nM7C_RETENTION=q5\r\n" >> "$T/$n/envd/env"' run w2 M7C_SOURCE=ezviz --
+check "w25 both + q5: exit 0" 0 "$(rc w2)"
+check "w25 both: audio-copy + generic on both" "preset-record-generic-audio-copy preset-rtsp-generic preset-record-generic-audio-copy preset-rtsp-generic" "$(y w2 "$W25IN")"
+check "w25 q5: continuous 0, motion 1, alerts and detections 1" "0 1 1 1" "$(y w2 '[.record.continuous.days, .record.motion.days, .record.alerts.retain.days, .record.detections.retain.days] | map(tostring) | join(" ")')"
+has   "w25 q5: the built line says so" "record audio: cam1 cam2, retention q5" "$(O w2)"
+run w3 M7C_SOURCE=ezviz M7C_RECORD_AUDIO=cam1 M7C_RETENTION=q5 --
+check "w25 m8: the shell's variables are not read" "$(y w0 '.cameras, .record' | sha256sum)" "$(y w3 '.cameras, .record' | sha256sum)"
+PRE='printf "M7C_RETENTION=x\n" >> "$T/$n/envd/env"' run w4 M7C_SOURCE=ezviz --
+check "w25 retention x: exit 2" 2 "$(rc w4)"; hasnt "w25 retention x: nothing written" "m7c-new" "$T/w4/st/cmds"
+PRE='printf "M7C_RECORD_AUDIO=cam3\n" >> "$T/$n/envd/env"' run w5 M7C_SOURCE=ezviz --
+check "w25 unknown camera: exit 2" 2 "$(rc w5)"; hasnt "w25 unknown camera: nothing written" "m7c-new" "$T/w5/st/cmds"
+# W-25 branch review item 21: the list is read without globbing; a name twice is refused (controller's ruling).
+mkdir -p "$T/wg-cwd"; : > "$T/wg-cwd/cam1"; : > "$T/wg-cwd/cam2"
+( M=$PWD/$M; cd "$T/wg-cwd" && PRE='printf "M7C_RECORD_AUDIO=*\n" >> "$T/$n/envd/env"' run wg1 M7C_SOURCE=ezviz -- )
+check "w25 glob '*' in the list is not expanded (cwd holds cam1 and cam2): exit 2" 2 "$(rc wg1)"; hasnt "w25 glob '*': nothing written" "m7c-new" "$T/wg1/st/cmds"
+( M=$PWD/$M; cd "$T/wg-cwd" && PRE='printf "M7C_RECORD_AUDIO=cam?\n" >> "$T/$n/envd/env"' run wg2 M7C_SOURCE=ezviz -- )
+check "w25 glob '?' in the list is not expanded: exit 2" 2 "$(rc wg2)"; hasnt "w25 glob '?': nothing written" "m7c-new" "$T/wg2/st/cmds"
+PRE='printf "M7C_RECORD_AUDIO=\"cam1 cam1\"\n" >> "$T/$n/envd/env"' run wd1 M7C_SOURCE=ezviz --
+check "w25 a name twice (cam1 cam1): exit 2" 2 "$(rc wd1)"; hasnt "w25 a name twice: no hub command" "m7c-new" "$T/wd1/st/cmds"
+check "w25 a name twice: no hub command at all" 0 "$(wc -l < "$T/wd1/st/cmds")"
+has   "w25 a name twice: says so" "names cam1 more than once" "$(O wd1)"
 run e6 M7C_RETAIN_DAYS=0 --;  check "retain 0: exit 2" 2 "$(rc e6)"; run e7 M7C_RETAIN_DAYS=x --; check "retain x: exit 2" 2 "$(rc e7)"
 run e10 M7C_RETAIN_DAYS=31 --; check "retain 31: exit 2" 2 "$(rc e10)"
 check "retain errors send no hub command" 0 "$(cat "$T/e6/st/cmds" "$T/e7/st/cmds" "$T/e10/st/cmds" | wc -l)"

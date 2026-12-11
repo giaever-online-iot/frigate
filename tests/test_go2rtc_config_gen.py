@@ -68,7 +68,7 @@ class TestResolveFfmpegPath(unittest.TestCase):
 
 
 def run_main5(baseline_text, config_text, cams, extra_files=(), extra_dirs=(), symlinks=(),
-              chmod000=False, cams_dir_missing=False):
+              chmod000=False, cams_dir_missing=False, opts=()):
     """Run g2r.main() with the optional 5th argument: a temp cameras dir holding empty
     <name>.conf files for `cams`, plus `extra_files`, `extra_dirs` and `symlinks` (names
     of symlinks to a real file). Returns (rc, output-yaml-or-None, stderr)."""
@@ -92,7 +92,7 @@ def run_main5(baseline_text, config_text, cams, extra_files=(), extra_dirs=(), s
             for n in symlinks:
                 (cams_dir / n).symlink_to(target)
         err = io.StringIO()
-        argv = ["go2rtc-config-gen.py", str(base), str(cfg), SNAP, str(out), str(cams_dir)]
+        argv = ["go2rtc-config-gen.py", *opts, str(base), str(cfg), SNAP, str(out), str(cams_dir)]
         try:
             with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err):
                 rc = g2r.main()
@@ -106,6 +106,37 @@ def run_main5(baseline_text, config_text, cams, extra_files=(), extra_dirs=(), s
 
 def exec_line(name):
     return f"exec:{SNAP}/bin/ezviz-source {name} {{output}}#killsignal=15#killtimeout=5"
+
+
+class TestEzvizAudio(unittest.TestCase):                                   # W-25 Task 12
+    def test_audio_line_only_for_listed_cameras(self):
+        rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["streams"]["cam1"],
+                         f"exec:{SNAP}/bin/ezviz-source cam1 {{output}} audio#killsignal=15#killtimeout=5")
+        self.assertEqual(out["streams"]["cam2"], exec_line("cam2"))           # byte for byte today's
+        self.assertIn("/bin/ezviz-source cam1 ", out["streams"]["cam1"])      # ha-check's prefix still matches
+
+    def test_without_cameras_on_every_line_is_todays(self):
+        _, a, _ = run_main5(BASELINE, None, ["cam1", "cam2"])
+        _, b, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio="])
+        self.assertEqual(a, b)
+
+    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 will set 60
+        with mock.patch.object(g2r, "STARTTIMEOUT_S", 60):
+            rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["streams"]["cam1"],
+                         f"exec:{SNAP}/bin/ezviz-source cam1 {{output}} audio#killsignal=15#killtimeout=5#starttimeout=60")
+        self.assertEqual(out["streams"]["cam2"],
+                         f"exec:{SNAP}/bin/ezviz-source cam2 {{output}}#killsignal=15#killtimeout=5#starttimeout=60")
+
+    def test_bad_audio_option_is_usage(self):
+        for opts in (["--ezviz-audio=cam1", "--ezviz-audio=cam2"], ["--ezviz-audio=Cam 1"], ["--ezviz-audio=cam1,,cam2"]):
+            with self.subTest(opts=opts):
+                rc, _, err = run_main5(BASELINE, None, ["cam1"], opts=opts)
+                self.assertEqual(rc, 2)
+                self.assertIn("ERROR usage", err)
 
 
 class TestEzvizEmission(unittest.TestCase):

@@ -1,0 +1,283 @@
+name: Native snap build (no Launchpad)
+
+# W-35: builds the frigate snap for one arch on a GitHub-hosted runner, in LXD, with no Launchpad and
+# no Store. Started only by hand, for a named commit that must be the dispatched branch's head, so the
+# attestation's commit is the commit built. Outputs: a one-day artifact (the snap and its .sha256), a
+# build-provenance attestation and a job summary. The job holds no secret.
+# Spec: docs/superpowers/specs/2026-12-10-w35-arm64-build-design.md (D1-D16).
+# Tests: .github/scripts/w35-workflows.test.sh (N1-N18), artifact-step.test.sh (A6, A10),
+# native-snap-check.test.sh, native-disk-guard.test.sh; mutants: w35-workflows.mutate.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Reviewed commit (40 hex); it must be the dispatched branch's head"
+        required: true
+        type: string
+      arch:
+        description: Architecture to build
+        required: true
+        type: choice
+        options: [arm64, amd64]
+        default: arm64
+
+permissions: {}
+
+concurrency:
+  group: native-build-${{ inputs.arch }}-${{ inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # D5: fatal, first, before checkout. Inputs reach the script only through env.
+      - name: Guard - the named commit, a branch, the arch
+        id: guard
+        env:
+          WANT_SHA: ${{ inputs.sha }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          [[ "$WANT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::guard: sha must be 40 lowercase hex"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/* ]] || { echo "::error::guard: dispatch from a branch, not $GITHUB_REF"; exit 1; }
+          [ "$GITHUB_SHA" = "$WANT_SHA" ] || { echo "::error::guard: the branch head $GITHUB_SHA is not the named commit $WANT_SHA"; exit 1; }
+          case "$ARCH" in
+            arm64) want_m=aarch64 ;;
+            amd64) want_m=x86_64 ;;
+            *) echo "::error::guard: arch must be arm64 or amd64"; exit 1 ;;
+          esac
+          [ "$(uname -m)" = "$want_m" ] || { echo "::error::guard: the runner is $(uname -m), not $want_m"; exit 1; }
+          echo "guard: building $WANT_SHA ($GITHUB_REF) for $ARCH"
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      # D5: the checked-out tree is the named commit; the version comes from it.
+      - name: HEAD is the named commit; read the version
+        id: head
+        env:
+          WANT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          [ "$head" = "$WANT_SHA" ] || { echo "::error::checked out $head, not the named commit $WANT_SHA"; exit 1; }
+          v="$(sed -n "s/^version: *['\"]\{0,1\}\([^'\"]*\)['\"]\{0,1\} *\$/\1/p" snap/snapcraft.yaml | head -n 1)"
+          [ -n "$v" ] || { echo "::error::no version line in snap/snapcraft.yaml"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # D6 (2), rev 2 N2: the arm64 image's own large trees (Ubuntu2604-Arm64-Readme.md), each only if
+      # present, with the bytes each deletion gave back.
+      - name: Disk - report and reclaim
+        run: |
+          set -euo pipefail
+          df -B1
+          free_root() { df -B1 --output=avail / | tail -n 1 | tr -d ' '; }
+          for d in "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}" /usr/share/dotnet /usr/lib/jvm /home/linuxbrew \
+                   /usr/share/swift /opt/microsoft/powershell /usr/local/share/vcpkg "$HOME/.rustup" "$HOME/.cargo"; do
+            if [ ! -e "$d" ]; then echo "reclaim: $d absent"; continue; fi
+            b="$(free_root)"; sudo rm -rf "$d"; echo "reclaim: $d $(( $(free_root) - b )) bytes"
+          done
+          b="$(free_root)"; sudo docker system prune -af >/dev/null 2>&1 || true
+          echo "reclaim: docker images $(( $(free_root) - b )) bytes"
+          df -B1
+
+      # D4, D6a: snapcraft 9.x and LXD 5.21; the pool is dir-backed, on the roomiest filesystem.
+      - name: snapcraft and LXD
+        id: tools
+        run: |
+          set -euo pipefail
+          if snap list snapcraft >/dev/null 2>&1; then sudo snap refresh snapcraft --classic --channel=9.x/stable
+          else sudo snap install snapcraft --classic --channel=9.x/stable; fi
+          if snap list lxd >/dev/null 2>&1; then sudo snap refresh lxd --channel=5.21/stable
+          else sudo snap install lxd --channel=5.21/stable; fi
+          sudo lxd waitready --timeout=300
+          sudo usermod -aG lxd "$USER"
+          free_of() { df -B1 --output=avail "$1" | tail -n 1 | tr -d ' '; }
+          pool_fs=/
+          if mountpoint -q /mnt && [ "$(free_of /mnt)" -gt "$(free_of /)" ]; then pool_fs=/mnt; fi
+          if sudo lxc storage show default >/dev/null 2>&1; then
+            echo "LXD already has a default pool; kept"
+            pool_fs="$(df --output=target "$(sudo lxc storage get default source)" | tail -n 1)"
+          elif [ "$pool_fs" = / ]; then
+            sudo lxd init --auto
+          else
+            sudo mkdir -p /mnt/lxd-pool
+            printf '%s\n' \
+              'networks:' \
+              '- name: lxdbr0' \
+              '  type: bridge' \
+              '  config: {ipv4.address: auto, ipv6.address: auto}' \
+              'storage_pools:' \
+              '- name: default' \
+              '  driver: dir' \
+              '  config: {source: /mnt/lxd-pool}' \
+              'profiles:' \
+              '- name: default' \
+              '  devices:' \
+              '    root: {path: /, pool: default, type: disk}' \
+              '    eth0: {name: eth0, network: lxdbr0, type: nic}' \
+              | sudo lxd init --preseed
+          fi
+          sudo lxc storage show default
+          {
+            echo "pool_fs=$pool_fs"
+            echo "snapcraft=$(snap list snapcraft | awk 'NR == 2 { print $2 " (rev " $3 ")" }')"
+            echo "lxd=$(snap list lxd | awk 'NR == 2 { print $2 " (rev " $3 ")" }')"
+          } >> "$GITHUB_OUTPUT"
+
+      # D6 (4), (5), rev 2 R2: an 8 GB floor fails, below 16 GB warns; then sample every 30 s.
+      - name: Disk guard and sampler
+        id: diskguard
+        env:
+          POOL_FS: ${{ steps.tools.outputs.pool_fs }}
+        run: |
+          set -euo pipefail
+          .github/scripts/native-disk-guard.sh "$POOL_FS"
+          nohup bash -c 'while :; do df -B1 --output=avail "$1" | tail -n 1 >> "$2"; sleep 30; done' _ \
+            "$POOL_FS" "$RUNNER_TEMP/disk-samples" >/dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/disk-sampler.pid"
+
+      # D7, rev 2 S2: Docker's FORWARD drop vs lxdbr0; then fail loudly if egress is still blocked.
+      - name: LXD egress through Docker's firewall
+        id: lxd-net
+        run: |
+          set -euo pipefail
+          for ipt in iptables ip6tables; do
+            if sudo "$ipt" -n -L DOCKER-USER >/dev/null 2>&1; then
+              sudo "$ipt" -I DOCKER-USER -i lxdbr0 -j ACCEPT
+              sudo "$ipt" -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+            fi
+          done
+          if [ "$(sudo iptables -S FORWARD | head -n 1)" = "-P FORWARD ACCEPT" ] \
+             || sudo iptables -C DOCKER-USER -i lxdbr0 -j ACCEPT 2>/dev/null; then
+            echo "LXD egress: ok"
+          else
+            echo "::error::LXD egress: FORWARD drops and no DOCKER-USER rule"; exit 1
+          fi
+
+      # D4, D11 rev 2 R3: the step's own limit, so a runaway build fails this step and the logs upload.
+      - name: snapcraft pack in LXD
+        id: pack
+        timeout-minutes: 270
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          start="$(date +%s)"
+          sg lxd -c "snapcraft pack --use-lxd --platform $ARCH"
+          echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+
+      # D8: exactly one snap, named for this version and arch, and valid; then its sha256.
+      - name: Check the snap
+        id: check
+        env:
+          ARCH: ${{ inputs.arch }}
+          VERSION: ${{ steps.head.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          snaps=(*.snap)
+          [ "${#snaps[@]}" -eq 1 ] || { echo "::error::expected exactly one .snap, found ${#snaps[@]}: ${snaps[*]}"; exit 1; }
+          f="frigate_${VERSION}_${ARCH}.snap"
+          [ "${snaps[0]}" = "$f" ] || { echo "::error::built ${snaps[0]}, expected $f"; exit 1; }
+          .github/scripts/native-snap-check.sh "$f" "$ARCH" "$VERSION"
+          sha256sum "$f" > "$f.sha256"
+          {
+            echo "snap=$f"
+            echo "bytes=$(stat -c %s "$f")"
+            echo "sha256=$(cut -d ' ' -f 1 "$f.sha256")"
+          } >> "$GITHUB_OUTPUT"
+
+      # D11, rev 2 S4: SLSA build provenance (the default with no predicate), signed via Sigstore.
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ steps.check.outputs.snap }}
+
+      # D11, D16: one day, as W-23's snap-artifact; deleted on download (D15).
+      - name: Keep the snap and its sha256 for one day
+        id: upload-snap
+        uses: actions/upload-artifact@v7
+        with:
+          name: frigate-${{ inputs.arch }}-${{ inputs.sha }}-run${{ github.run_id }}
+          path: |
+            ${{ steps.check.outputs.snap }}
+            ${{ steps.check.outputs.snap }}.sha256
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Job summary
+        id: summary
+        if: ${{ always() }}
+        timeout-minutes: 5
+        env:
+          WANT_SHA: ${{ inputs.sha }}
+          ARCH: ${{ inputs.arch }}
+          SNAP: ${{ steps.check.outputs.snap }}
+          BYTES: ${{ steps.check.outputs.bytes }}
+          SHA256: ${{ steps.check.outputs.sha256 }}
+          PACK_SECONDS: ${{ steps.pack.outputs.seconds }}
+          SNAPCRAFT_REV: ${{ steps.tools.outputs.snapcraft }}
+          LXD_REV: ${{ steps.tools.outputs.lxd }}
+          POOL_FS: ${{ steps.tools.outputs.pool_fs }}
+        run: |
+          set -uo pipefail
+          if [ -f "$RUNNER_TEMP/disk-sampler.pid" ]; then kill "$(cat "$RUNNER_TEMP/disk-sampler.pid")" 2>/dev/null || true; fi
+          # GitHub's shell adds -e: a run that stopped before the sampler has no samples file.
+          min_free=""
+          if [ -s "$RUNNER_TEMP/disk-samples" ]; then min_free="$(sort -n "$RUNNER_TEMP/disk-samples" | awk 'NR == 1')"; fi
+          # The guard may have rejected the input: print it only when it is a sha.
+          src='(invalid)'
+          if [[ "$WANT_SHA" =~ ^[0-9a-f]{40}$ ]]; then src="\`$WANT_SHA\`"; fi
+          {
+            echo "## Native snap build"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| source | $src ($GITHUB_REF) |"
+            echo "| arch | $ARCH, runner \`${ImageOS:-?}\` image ${ImageVersion:-?} |"
+            echo "| snap | ${SNAP:-none} |"
+            echo "| size | ${BYTES:-n/a} bytes |"
+            echo "| sha256 | \`${SHA256:-n/a}\` |"
+            echo "| snapcraft | ${SNAPCRAFT_REV:-n/a} |"
+            echo "| LXD | ${LXD_REV:-n/a} |"
+            echo "| pack time | ${PACK_SECONDS:-n/a} s |"
+            echo "| pool filesystem | ${POOL_FS:-n/a} |"
+            echo "| minimum free | ${min_free:-n/a} bytes |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # D11 rev 2 R3: also after a timeout or a cancel (always()), only when pack did not succeed.
+      - name: Collect snapcraft logs
+        id: copy-logs
+        if: ${{ always() && steps.pack.outcome != 'success' && steps.pack.outcome != 'skipped' }}
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/snapcraft-logs"
+          found=0
+          for f in "$HOME"/.local/state/snapcraft/log/*.log "$HOME"/.cache/snapcraft/log/*.log; do
+            [ -f "$f" ] || continue
+            cp "$f" "$RUNNER_TEMP/snapcraft-logs/"; found=$((found + 1))
+          done
+          echo "snapcraft logs collected: $found"
+
+      - name: Keep snapcraft logs for three days
+        id: upload-logs
+        if: ${{ always() && steps.pack.outcome != 'success' && steps.pack.outcome != 'skipped' }}
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapcraft-logs-${{ inputs.arch }}-${{ inputs.sha }}-run${{ github.run_id }}
+          path: ${{ runner.temp }}/snapcraft-logs/*.log
+          retention-days: 3
+          if-no-files-found: warn

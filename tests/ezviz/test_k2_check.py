@@ -1,0 +1,133 @@
+"""W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
+import _path  # noqa: F401
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import k2_check as k
+
+ON_LOG = """k2-argv -hide_banner -loglevel info -analyzeduration 500000 -f mpegts -i pipe:0 -map 0:v -map 0:a? -c:v copy
+Input #0, mpegts, from 'pipe:0':
+  Duration: N/A, start: 1.400000, bitrate: N/A
+  Program 1
+  Stream #0:0[0x100]: Video: hevc (Main) ([36][0][0][0] / 0x0024), yuv420p(tv), 1920x1080, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:1 -> #0:1 (aac (native) -> aac (native))
+Output #0, rtsp, to 'rtsp://127.0.0.1:1/cam1':
+  Stream #0:0: Video: hevc (Main), yuv420p(tv), 1920x1080, q=2-31, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1: Audio: aac (LC), 16000 Hz, mono, fltp, 32 kb/s
+"""
+OFF_LOG = ON_LOG.replace(
+    "  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 16000 Hz, mono, fltp, 1 kb/s\n", "")
+MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
+REF = (1920, 1080, 25.0)
+
+
+def sess(log=ON_LOG, medias=MEDIAS_ON, published="on", frames10=250):
+    return {**k.input_streams(log), "medias": medias, "published": published, "frames10": frames10}
+
+
+class InputStreams(unittest.TestCase):
+    def test_switch_on_input(self):
+        self.assertEqual(k.input_streams(ON_LOG), {"video": (1920, 1080, 25.0), "audio": (16000, "mono"), "nocodec": 0})
+
+    def test_the_output_section_is_not_read(self):    # order of this suite's logs (Stream mapping first): OFF_LOG's output lists audio
+        self.assertIsNone(k.input_streams(OFF_LOG)["audio"])
+
+    def test_the_output_section_is_not_read_in_the_old_log_order(self):   # older ffmpeg: Output #0 before Stream mapping
+        head, rest = OFF_LOG.split("Stream mapping:\n")
+        mapping, output = rest.split("Output #0")
+        swapped = head + "Output #0" + output + "Stream mapping:\n" + mapping
+        self.assertLess(swapped.index("Output #0"), swapped.index("Stream mapping:"))
+        self.assertIn("Audio: aac (LC), 16000 Hz", swapped)                # the output's audio line is there to be misread
+        self.assertIsNone(k.input_streams(swapped)["audio"])
+        self.assertEqual(k.input_streams(swapped)["video"], (1920, 1080, 25.0))
+
+    def test_codec_parameter_line(self):
+        log = ON_LOG + "[mpegts @ 0x1] Could not find codec parameters for stream 1 (Audio: aac)\n"
+        self.assertEqual(k.input_streams(log)["nocodec"], 1)
+
+
+class Judge(unittest.TestCase):
+    def test_a_good_session_on_and_off(self):
+        self.assertEqual(k.judge(sess(), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), [])
+
+    def test_each_failure_is_named(self):
+        self.assertEqual(k.judge(sess(OFF_LOG), "on", REF, ("on",)), ["audio"])             # the probe missed it
+        self.assertEqual(k.judge(sess(), "off", REF, ("off",)), ["audio", "medias", "published"])
+        self.assertEqual(k.judge(sess(), "on", (1280, 720, 25.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(), "on", (1920, 1080, 15.0), ("on",)), ["video"])
+        self.assertEqual(k.judge(sess(ON_LOG + "Could not find codec parameters\n"), "on", REF, ("on",)), ["nocodec"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on",)), ["published"])
+        self.assertEqual(k.judge(sess(published="silent"), "on", REF, ("on", "silent")), [])
+        self.assertEqual(k.judge(sess(frames10=224), "on", REF, ("on",)), ["frames10"])      # < 0.9 x 25 x 10
+        self.assertEqual(k.judge(sess(), "on", None, ("on",)), ["no reference"])
+
+
+class Frames(unittest.TestCase):
+    def test_frames_in_the_10_s_after_the_first(self):
+        fc = "#tb 0: 1/25\n" + "".join("0, %d, %d, 1, 3110400, 0x0\n" % (i, i) for i in range(30, 430))
+        self.assertEqual(k.frames_in_10s(fc), 250)
+        self.assertEqual(k.frames_in_10s(""), 0)
+
+
+CHILD = """
+import os, signal, sys
+import k2_check as k
+real = k.tempfile.mkdtemp
+def mkdtemp_then_term(*a, **kw):
+    d = real(*a, **kw)
+    os.kill(os.getpid(), signal.SIGTERM)       # the TERM arrives right after the work dir exists
+    return d
+k.tempfile.mkdtemp = mkdtemp_then_term
+k.probe.child_import_error = lambda *_: None
+sys.exit(k.main(["/nonexistent", "/nonexistent", "cam1", "off", "1", "strict"]))
+"""
+
+
+class CeilingRefusal(unittest.TestCase):
+    """Branch review I1: a low or invalid W-33 ceiling is refused before tools(), session() or any login, and the
+    refusal needs neither the snap file, ffmpeg nor go2rtc."""
+
+    def run_main(self, limits_text):
+        import contextlib
+        import io
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "ezviz").mkdir()
+            (Path(tmp) / "ezviz" / "limits.json").write_text(limits_text)
+            boom = AssertionError("reached past the ceiling refusal")
+            out = io.StringIO()
+            with mock.patch.object(k.probe, "child_import_error", return_value=""), \
+                    mock.patch.object(k.restart_gate, "tools", side_effect=boom), \
+                    mock.patch.object(k, "session", side_effect=boom), \
+                    contextlib.redirect_stdout(out):
+                rc = k.main([tmp, "/nonexistent", "cam1", "off", "1", "strict"])
+        return rc, out.getvalue()
+
+    def test_a_low_ceiling_is_refused_before_tools(self):
+        rc, out = self.run_main('{"logins_per_hour": 3}')
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ceiling logins_per_hour=3", out)
+        self.assertIn("no login tried", out)
+
+    def test_an_invalid_limits_file_is_refused_before_tools(self):
+        rc, out = self.run_main("{not json")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("source=invalid", out)
+        self.assertIn("no login tried", out)
+
+
+class EarlyTerm(unittest.TestCase):
+    def test_term_right_after_mkdtemp_leaves_no_work_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = subprocess.run([sys.executable, "-c", CHILD], cwd=Path(__file__).resolve().parent, timeout=60,
+                               env=_path.child_env(TMPDIR=tmp), stdin=subprocess.DEVNULL, capture_output=True)
+            self.assertEqual(p.returncode, 143, p.stderr[-300:])      # the handler ran: SystemExit(143), finally ran
+            self.assertEqual(os.listdir(tmp), [])

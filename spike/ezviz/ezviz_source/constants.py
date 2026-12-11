@@ -28,3 +28,8 @@ END_EVENTS = frozenset({"auth_fail", "net_fail", "session_end", "output_end", "s
                         "start_timeout", "unknown_end", "protocol_fail"})
 OUTPUT_STALL_S = 20            # W-27 D2: no byte into ffmpeg's stdin for this long ends the session
 NO_VIDEO_S = 20                # W-27 D3: in P3, no access unit for this long while packets arrive ends it
+AUDIO_RATE = 16000             # gate GB (Task 15)
+AUDIO_CHANNELS = 1             # gate GB (Task 15)
+AUDIO_CLOCK = "arrival"        # gate GB (Task 15)
+AUDIO_BITRATE = 32000          # gate GB (Task 15)
+AUDIO_GAP_S = 1.0              # gate GB (Task 15)

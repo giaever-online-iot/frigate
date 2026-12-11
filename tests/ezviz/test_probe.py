@@ -20,6 +20,7 @@ from pathlib import Path
 import fixtures
 from ezviz_source import limits, policy
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
+from fixtures import desc43, rfc3640, rtp_body, tlvs
 
 HERE = Path(__file__).resolve().parent
 PROBE = HERE / "probe.py"
@@ -491,6 +492,196 @@ class DiagUnit(unittest.TestCase):
         self.assertEqual(res["rtp_rej"], {"13:fa": 15})
         self.assertEqual(res["multi"], 3)                                        # two sentinels in one body
         self.assertEqual(res["drop"], {"rtp": 15, "frame": 8})
+
+
+def _load_probe():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("w25_probe", PROBE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+probe = _load_probe()
+
+
+class AudioDiagTest(unittest.TestCase):
+    """W-25 Task 3: the --audio counters (gate GB's tooling), fed directly with bodies from fixtures.rtp_body."""
+
+    def test_counts_and_chosen_line(self):
+        ff = fixtures.real_ffmpeg()
+        d = probe.AudioDiag(ff)
+        with tempfile.TemporaryDirectory() as tmp:
+            tone = fixtures.aac_tone(ff, tmp, seconds=12)               # list of raw AUs, 16 kHz mono
+        d.packet(0.00, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        d.video(0.05, rtp_ts=90000, idr=True)                          # first IDR after the first 0x43
+        for k, au in enumerate(tone):
+            t = 0.06 + k * 0.064
+            d.packet(t, rtp_body(104, k, 16000 + k * 1024, rfc3640(au)), reasm_desc={})
+            d.video(t, rtp_ts=90000 + int(k * 0.064 * 90000), idr=False)
+        r = d.result()
+        self.assertEqual(r["pkts"], len(tone))
+        self.assertEqual(r["desc43"], {"len": 10, "rate": 16000, "ch": 1, "n": 1})
+        self.assertEqual(r["bad"], {"shape": 0, "size": 0})
+        self.assertEqual(r["steps"]["other"], 0)
+        self.assertEqual(r["desc43_before_idr"], 1)
+        self.assertEqual(r["decode"]["errors"], 0)
+        self.assertAlmostEqual(r["decode"]["s"], len(tone) * 0.064, delta=0.07)
+        self.assertEqual(r["chosen"]["rate"], 16000)
+        self.assertIn(r["chosen"]["clock"], ("shared", "arrival"))
+
+    def test_no_payload_reaches_disk(self):                          # D11: no audio byte in any file
+        canary = b"QZPAYLOADCANARY" * 4
+        cwd, old = os.getcwd(), tempfile.tempdir
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            tempfile.tempdir = tmp
+            try:
+                d = probe.AudioDiag(fixtures.real_ffmpeg())
+                d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+                d.video(0.01, rtp_ts=0, idr=True)
+                for k in range(20):
+                    d.packet(0.02 + k * 0.064, rtp_body(104, k + 2, k * 1024, rfc3640(canary)), reasm_desc={})
+                d.result()
+            finally:
+                os.chdir(cwd)
+                tempfile.tempdir = old
+            hits = [f for f in Path(tmp).rglob("*") if f.is_file() and canary[:15] in f.read_bytes()]
+        self.assertEqual(hits, [])
+
+    def test_bad_shape_counted(self):
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        for k in range(3):                                           # the old fake's G.711-like body
+            d.packet(k * 0.02, rtp_body(104, k, k * 160, b"\xd5" * 160), reasm_desc={})
+        r = d.result()
+        self.assertEqual((r["bad"]["shape"], r["decode"]["frames"]), (3, 0))
+
+    def test_shared_clock_when_audio_and_video_share_an_epoch(self):  # A3 m3 (Step 5's mutant), m14 (idr)
+        # Both streams on one epoch: audio frame j at 0.064 j s (RTP 1024 j), video every 40 ms for 10 s, then every
+        # 200 ms (a night-mode frame-rate drop), an IDR every 2 s. With the arrival term skew720 is 0 throughout; without
+        # it the medians are 11520 and 69120 (worked on 2026-12-09), so the m3 mutant chooses "arrival".
+        ff = fixtures.real_ffmpeg()
+        d = probe.AudioDiag(ff)
+        with tempfile.TemporaryDirectory() as tmp:
+            tone = fixtures.aac_tone(ff, tmp, seconds=20)
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        ev, t = [], 0.0
+        while t < 20.0 - 1e-9:
+            ev.append((round(t, 6), 0, round(t * 90000)))
+            t += 0.040 if t < 10.0 - 1e-9 else 0.200
+        ev += [(round(j * 0.064, 6), 1, j) for j in range(min(len(tone), 312))]
+        for t, kind, x in sorted(ev):
+            if kind == 0:
+                d.video(t, rtp_ts=x, idr=x % 180000 == 0)
+            else:
+                d.packet(t, rtp_body(104, x + 2, x * 1024, rfc3640(tone[x])), reasm_desc={})
+        r = d.result()
+        self.assertEqual(r["skew720"]["first_med"], 0)
+        self.assertEqual(r["skew720"]["last_med"], 0)
+        self.assertEqual(r["chosen"]["clock"], "shared")
+        self.assertEqual((r["idr"]["n"], r["idr"]["med_s"], r["idr"]["max_s"]), (9, 2.0, 2.0))
+
+    def _feed(self, d, rows, size=60):
+        """rows: (arrival t, rtp ts) per audio frame, after a 0x43 and an IDR."""
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        d.video(0.01, rtp_ts=0, idr=True)
+        for k, (t, ts) in enumerate(rows):
+            n = size(k) if callable(size) else size
+            d.packet(t, rtp_body(104, k + 2, ts, rfc3640(b"x" * n)), reasm_desc={})
+
+    def test_step_semantics(self):                                   # Task 3b M4: +-1 ms is rate // 1000 samples
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        # steps: 1024 on time | 1024 after a 0.2 s gap (jitter) | 1024 only 10 ms later (jitter) | 928 (other)
+        # | 1040 (within +-16 of 1024, on time) | 1041 (other: 17 off)
+        rows = [(0.1, 0), (0.164, 1024), (0.364, 2048), (0.374, 3072), (0.438, 4000), (0.502, 5040), (0.566, 6081)]
+        self._feed(d, rows)
+        r = d.result()
+        self.assertEqual(r["steps"], {"1024": 4, "other": 2, "jitter": 2})   # jitter is a subset of "1024"
+
+    def test_kbps_and_bitrate_from_the_unrounded_value(self):        # Task 3b M7: 32.04 kbit/s -> 40000, not 32000
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        self._feed(d, [(0.1 + k * 0.064, k * 1024) for k in range(100)], size=lambda k: 257 if k < 32 else 256)
+        r = d.result()
+        self.assertEqual(r["kbps"], 32.0)
+        self.assertEqual(r["chosen"]["bitrate"], 40000)
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        self._feed(d, [(0.1 + k * 0.064, k * 1024) for k in range(100)], size=256)
+        r = d.result()
+        self.assertEqual((r["kbps"], r["chosen"]["bitrate"]), (32.0, 32000))
+
+    def test_desc43_before_idr_is_zero_when_late_or_never(self):     # Task 3b M4
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        d.video(0.0, rtp_ts=0, idr=True)
+        d.packet(0.5, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        self.assertEqual(d.result()["desc43_before_idr"], 0)
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        d.video(0.0, rtp_ts=0, idr=True)
+        self.assertEqual(d.result()["desc43_before_idr"], 0)
+
+    def test_close_is_idempotent_and_ends_the_decoder(self):         # Task 3b M8: AudioDiag.close() itself
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "ffmpeg"
+            fake.write_text("#!/bin/sh\ncat > /dev/null\n")
+            fake.chmod(0o755)
+            d = probe.AudioDiag(str(fake))
+            self._feed(d, [(0.1, 0)])
+            proc = d.proc
+            self.assertTrue(proc)
+            self.assertIsNone(proc.poll())
+            d.close()
+            self.assertIsNotNone(proc.poll())
+            d.close()                                                # idempotent
+            self.assertEqual(d.result()["pkts"], 1)                  # result() after close() still works
+
+
+DRIVER = r"""
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("w25_probe_drv", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+made = []
+class Faulty(mod.AudioDiag):                         # a real AudioDiag whose decoder is the fake, failing mid-session
+    def __init__(self, ffmpeg):
+        super().__init__(sys.argv[2])
+        made.append(self)
+    def packet(self, t, body, reasm_desc):
+        if self.proc is None:
+            self._start_decoder()                    # the decoder is up ...
+            made.append(self.proc)
+            return
+        raise RuntimeError("mid-session")           # ... then the session raises
+def boom(_):
+    raise RuntimeError("after the session")         # ... and the code after the session raises too, before result()
+mod.AudioDiag, mod.ts_stats = Faulty, boom
+try:
+    mod.main(sys.argv[3:])
+except RuntimeError:
+    pass
+p = made[1]
+print("started=%d exited=%d" % (bool(p), bool(p) and p.poll() is not None), flush=True)
+if p and p.poll() is None:
+    p.kill()
+os._exit(0)
+"""
+
+
+class ProbeRunClosesDecoder(ProbeCase):
+    def test_run_closes_the_decoder_when_the_session_raises(self):   # Task 3b I1: the `finally: ad.close()` in _run
+        ff = real_ffmpeg()
+        self.start_fake(ff, "--real-shape")
+        fake = self.tmp / "fake-ffmpeg"
+        fake.write_text("#!/bin/sh\ncat > /dev/null\n")
+        fake.chmod(0o755)
+        drv = self.tmp / "driver.py"
+        drv.write_text(DRIVER)
+        argv = self.probe_cmd(ff, minutes="0.5")
+        i = argv.index(str(PROBE))
+        env = _path.child_env()
+        for k in ("SNAP", "SNAP_DATA", "SNAP_COMMON"):
+            env.pop(k, None)
+        p = subprocess.run([*argv[:i], str(drv), str(PROBE), str(fake), "--audio", *argv[i + 1:]], env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.stdout.strip().splitlines()[-1:], ["started=1 exited=1"], p.stdout + p.stderr)
 
 
 class ProbeCheckout(ProbeCase):

@@ -11,6 +11,10 @@ KEYFILE=$(sed -n 's/^M7C_KEYFILE=//p' "$ENVF" | tail -n 1 | tr -d '\r'); KEYFILE
 # shellcheck disable=SC2088  # a literal "~/" prefix in the env file is expanded here on purpose
 case "$KEYFILE" in '~/'*) KEYFILE="$HOME/${KEYFILE#\~/}" ;; esac
 [ -n "$KEYFILE" ] || die 2 "env has no M7C_KEYFILE= line"
+# W-25 Task 13 (A3 m8): the record-audio camera names and the retention mode come from the env file only, as M7C_KEYFILE
+# does, never from the shell; make-config.sh validates them (RECAUDIO, RETENTION are raw here).
+RECAUDIO=$(sed -n 's/^M7C_RECORD_AUDIO=//p' "$ENVF" | tail -n 1 | tr -d '\r'); RECAUDIO=${RECAUDIO#[\"\']}; RECAUDIO=${RECAUDIO%[\"\']}
+RETENTION=$(sed -n 's/^M7C_RETENTION=//p' "$ENVF" | tail -n 1 | tr -d '\r'); RETENTION=${RETENTION#[\"\']}; RETENTION=${RETENTION%[\"\']}
 if [ ! -f "$KEYFILE" ] || [ ! -r "$KEYFILE" ]; then die 2 "the key file named by M7C_KEYFILE is missing or unreadable"; fi
 MAIN="${M7C_RTSP_MAIN:-/Streaming/Channels/101}"; SUB="${M7C_RTSP_SUB:-/Streaming/Channels/102}"
 for p in "$MAIN" "$SUB"; do [[ "$p" =~ ^/[A-Za-z0-9/_.=-]*$ ]] || die 2 "M7C_RTSP_MAIN/M7C_RTSP_SUB must be a path like /Streaming/Channels/101"; done

@@ -45,6 +45,19 @@ check "unlatch: record appended" unlatch "$(tail -n 1 "$SB/u1/common/ezviz/state
 check "unlatch: nginx and certsync still restarted" 1 "$(grep -c '^restart frigate.nginx frigate.certsync$' "$SB/u1/log")"
 PRE='rm -rf "$c/common/ezviz"' run u2 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":5}}}'
 check "no state dir: exit 0, silent" "0 " "$(rc u2) $(out u2)"
+# W-25 Task 12; A3 m6: the check runs BEFORE unlatch.
+# shellcheck disable=SC2016  # expanded by eval inside run(), as the u1 case's PRE
+LATCH='printf "{\"t\":1,\"ev\":\"attempt\",\"dur\":null}\n{\"t\":2,\"ev\":\"auth_fail\",\"dur\":null}\n{\"t\":2,\"ev\":\"latch\",\"dur\":null}\n" > "$c/common/ezviz/state/cam1.ledger"; : > "$c/common/ezviz/state/cam1.latch"'
+PRE=$LATCH run a1 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":1794000000,"audio":"yes"}}}'
+check "audio=yes: exit 1" 1 "$(rc a1)"
+check "audio=yes: names the key" 1 "$(out a1 | grep -c '^configure: ezviz.cam1.audio must be on or off$')"
+check "audio=yes: nothing applied, the latch is still there (m6)" 1 "$(find "$SB/a1/common/ezviz/state" -name cam1.latch | wc -l)"
+check "audio=yes: no unlatch record (m6)" latch "$(tail -n 1 "$SB/a1/common/ezviz/state/cam1.ledger" | sed 's/.*"ev":"\([a-z_]*\)".*/\1/')"
+run a2 CFG_EZVIZ='{"ezviz":{"cam1":{"audio":"on"}}}'
+check "audio=on: exit 0" 0 "$(rc a2)"
+check "audio=on: the note" "configure: ezviz audio takes effect at the next go2rtc start (a restart, a refresh or a reboot)" "$(out a2)"
+run a3 CFG_EZVIZ='{"ezviz":{"cam1":{"audio":true}}}'; check "audio=true: exit 1" 1 "$(rc a3)"
+run a4 CFG_EZVIZ='{"ezviz":{"cam1":{"unlatch":5}}}'; check "no audio key: exit 0, no note" 0 "$(out a4 | grep -c 'audio takes effect')"
 run p1 CFG_PORTS=5000; check "existing checks unaffected: ports.https=5000 still refused" 1 "$(rc p1)"
 for v in 0 61 -1 1.5 010 abc 99999999999999999999; do   # S2 and Review Focus 5
   n=r$(printf '%s' "$v" | tr -c 'a-z0-9' '_'); run "$n" CFG_LPH="$v"

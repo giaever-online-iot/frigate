@@ -11,8 +11,9 @@ import signal
 import sys
 import time
 
-from . import annexb, gate, ledger, output, paths, signals
+from . import aac, annexb, gate, ledger, output, paths, signals
 from . import constants as C
+from .audio import AudioTrack
 
 SIG_EV = {"P1": "net_fail", "P2": "start_timeout", "P3": "stop"}      # T-END E4, E7, E13
 
@@ -22,16 +23,18 @@ class _SessionEnd(Exception):
 
 
 class Helper:
-    def __init__(self, name: str, url: str):
-        self.name, self.url = name, url
+    def __init__(self, name: str, url: str, audio: bool = False):
+        self.name, self.url, self.audio = name, url, audio
+        self.route = aac.AacRoute() if audio else None     # W-25: no route at all with the switch off
+        self.meta, self.audio_errors = None, 0
         self.phase, self.attempt_t, self.lp = "P0", None, None
         self.cam, self.sess, self.out = None, None, None
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
 
     # --- records -----------------------------------------------------------------------------------------
-    def _append(self, ev: str, *, dur=None) -> None:
+    def _append(self, ev: str, *, dur=None, **extra) -> None:
         with ledger.Ledger(self.lp) as L:
-            L.append({"t": time.time(), "ev": ev, "dur": dur})
+            L.append({"t": time.time(), "ev": ev, "dur": dur, **extra})
 
     def on_attempt(self, t: float, lp) -> None:          # called by gate.admit inside its critical section
         self.phase, self.attempt_t, self.lp = "P1", t, lp
@@ -42,15 +45,37 @@ class Helper:
             self.phase = "P2"                             # SF2: before the section can raise
         gate.say(self.name, "login_ok")
         try:
-            self.out = output.Output(paths.ffmpeg(), self.url)   # ffmpeg only after login_ok (nit)
+            self.out = output.Output(paths.ffmpeg(), self.url,
+                                     audio=AudioTrack() if self.audio else None)   # ffmpeg only after login_ok (nit)
         except OSError:
             raise output.FfmpegExited()                   # ruling: a spawn failure is output_end, not session_end
 
     def _published(self) -> None:
+        st = self.out.audio_status_at_idr                 # spec D21: the same value as the published line
         with signals.critical():
-            self._append("published")
+            self._append("published", audio=st)
             self.phase = "P3"                             # SF2
-        gate.say(self.name, "published")
+        gate.say(self.name, self._published_text())
+
+    def _published_text(self) -> str:
+        """audio=on only if the 0x43 matched at the first IDR (spec 5.5); a later silent->on is late_meta on the end line."""
+        st = self.out.audio_status_at_idr                 # "on", "silent" (a track exists from the first IDR) or "off"
+        return "published audio=%s" % (st if st == "off" else f"{st} aac/{C.AUDIO_RATE}/{C.AUDIO_CHANNELS}")
+
+    def _audio_step(self, body: bytes, desc: dict) -> None:
+        """The audio part of one body (plan Task 9). D6: audio never ends a session, so any exception but an ffmpeg
+        exit or stall is counted (errors on the end line, no payload byte anywhere) and the session goes on."""
+        try:
+            got = self.route.push(body, desc)
+            if self.route.meta is not None and self.route.meta != self.meta:
+                self.meta = self.route.meta
+                self.out.audio_meta(self.meta)
+            if got:
+                self.out.write_audio(*got)
+        except (output.OutputStalled, output.FfmpegExited):
+            raise
+        except Exception:                                 # noqa: BLE001
+            self.audio_errors += 1
 
     # --- the session -------------------------------------------------------------------------------------
     def run(self):
@@ -70,6 +95,8 @@ class Helper:
                         for au, idr, au_ts in aus.push_ts(nal, ts):   # C16: is_idr; T21: the AU's RTP ts
                             self.out.write_au(au, idr, au_ts)
                             last_au = time.monotonic()
+                    if self.route is not None:                # after the video loop, so a 0x45 in this body counts (plan Task 9)
+                        self._audio_step(body, reasm.descriptors())
                     if self.phase == "P2" and self.out.published_due():
                         self._published()
                     now = time.monotonic()
@@ -108,6 +135,20 @@ class Helper:
         """W-27 D5: the watchdog's why, only on the end it chose (a SIGTERM's stop carries none)."""
         return self.why[1] if self.why is not None and self.why[0] == ev else None
 
+    def _audio_end(self) -> str:
+        """W-25 5.6: the audio counters, only with the switch on. Never raises (the ledger record is written)."""
+        try:
+            c = self.out.audio_counters() if self.out is not None else None
+            if c is None:
+                return ""
+            d = {k: self.route.drops[k] for k in ("shape", "size")}      # a Counter: absent is 0
+            d |= {k: c["drops"].get(k, 0) for k in ("nometa", "late", "mutation")}
+            return (" audio frames=%d silent=%d gaps=%d drops=%s rebases=%d skew_ms=%d late_meta=%d errors=%d"
+                    % (c["frames"], c["silent"], c["gaps"], ",".join(f"{k}:{v}" for k, v in d.items()),
+                       c["rebases"], c["skew_ms"], c["late_meta"], self.audio_errors))
+        except Exception:                                    # noqa: BLE001
+            return ""
+
     def _close(self) -> None:
         """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
         signals.hook("pause_close")                          # L1 test: widen the window for a 2nd SIGTERM
@@ -138,7 +179,7 @@ class Helper:
                     break
                 except signals.Terminating:                  # R2-N9: raised at most once (L1), before the section
                     ev, code = self._term(ev, code)
-            gate.say(self.name, f"{ev} {self._why(ev)}" if self._why(ev) else ev)
+            gate.say(self.name, (f"{ev} {self._why(ev)}" if self._why(ev) else ev) + self._audio_end())
             if self.out is not None:                         # R2-N3: ffmpeg after the record, inside the alarm budget
                 rem = signal.getitimer(signal.ITIMER_REAL)[0]    # alarm(4) and ITIMER_REAL share the timer
                 wait = 2.0 if rem == 0 else min(2.0, max(0.0, rem - 0.5))
@@ -161,8 +202,9 @@ class Helper:
 
 
 def main(argv: list) -> None:
-    if len(argv) != 2 or not re.fullmatch(C.NAME_RE, argv[0]) or not argv[1].startswith("rtsp://127.0.0.1:"):
-        sys.stderr.write("ezviz-source: usage: ezviz-source <name> <rtsp://127.0.0.1:...>\n")
+    if (len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] != "audio") or not re.fullmatch(C.NAME_RE, argv[0])
+            or not argv[1].startswith("rtsp://127.0.0.1:")):
+        sys.stderr.write("ezviz-source: usage: ezviz-source <name> <rtsp://127.0.0.1:...> [audio]\n")
         os._exit(C.EXIT_USAGE)
     # R2-N4: the snap env and an executable ffmpeg FILE, checked before any lock, ledger or contact. With all three
     # variables set here, paths.* can no longer raise KeyError inside gate.admit.
@@ -171,7 +213,7 @@ def main(argv: list) -> None:
             or not (os.path.isfile(ff) and os.access(ff, os.X_OK))):
         gate.say(argv[0], "config")
         os._exit(C.EXIT_CONFIG)
-    h = Helper(*argv)
+    h = Helper(argv[0], argv[1], len(argv) == 3)
     ev, code = None, None
     try:
         signals.install()                                    # inside the try: a SIGTERM right after it is E1

@@ -204,5 +204,114 @@ class RealDemuxer(unittest.TestCase):
         self.assertEqual(len([ln for ln in dec.stdout.splitlines() if ln and not ln.startswith("#")]), len(aus))
 
 
+SILENT = bytes.fromhex("fff16040017ffc") + bytes.fromhex("01182007")    # adts_header(4, 16000, 1) + the silent AU
+PMT_TODAY = bytes.fromhex("02b0120001c10000e100f00024e100f0002f006ee7")  # mpegts.PMT on origin/main 05323ac
+
+
+def pmt_entries(ts: bytes):
+    for p in packets(ts):
+        if p["pid"] == mpegts.PMT_PID and p["pusi"]:
+            sec = section(p)
+            self_crc_ok = mpegts.crc32_mpeg2(sec) == 0
+            pcr_pid = ((sec[8] & 0x1F) << 8) | sec[9]
+            pil = ((sec[10] & 0x0F) << 8) | sec[11]
+            body, out = sec[12 + pil:-4], []
+            while body:
+                out.append((body[0], ((body[1] & 0x1F) << 8) | body[2]))
+                body = body[5 + (((body[3] & 0x0F) << 8) | body[4]):]
+            return out, pcr_pid, self_crc_ok
+    raise AssertionError("no PMT")
+
+
+def audio_pes(ts: bytes):
+    out, cur, ccs = [], None, []
+    for p in packets(ts):
+        if p["pid"] != mpegts.AUDIO_PID:
+            continue
+        ccs.append(p["cc"])
+        if p["pusi"]:
+            cur = bytearray(p["payload"])
+            out.append(cur)
+        else:
+            cur += p["payload"]
+    res = []
+    for d in map(bytes, out):
+        assert d[:4] == b"\x00\x00\x01\xC0", d[:4]
+        assert int.from_bytes(d[4:6], "big") == len(d) - 6                 # PES_packet_length is set
+        assert d[7] & 0xC0 == 0x80                                          # PTS only
+        b = d[9:14]
+        res.append({"pts": ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1,
+                    "es": d[9 + d[8]:]})
+    return res, ccs
+
+
+class AudioPid(unittest.TestCase):
+    def test_pmt_without_audio_is_todays_bytes(self):
+        ts = TsMuxer().mux(IDR(100), 0, True)
+        self.assertIn(PMT_TODAY, ts)
+        self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100)])
+
+    def test_pmt_with_audio_lists_both(self):
+        entries, pcr_pid, crc_ok = pmt_entries(TsMuxer(audio=True).mux(IDR(100), 0, True))
+        self.assertEqual(entries, [(0x24, 0x0100), (0x0F, 0x0101)])
+        self.assertEqual((pcr_pid, crc_ok), (0x0100, True))
+
+    def test_audio_pes(self):
+        m = TsMuxer(audio=True)
+        ts = m.mux_audio(SILENT, 5760) + m.mux_audio(SILENT, 11520) + m.mux_audio(bytes(400), 17280)
+        pes, ccs = audio_pes(ts)
+        self.assertEqual([e["pts"] for e in pes], [5760, 11520, 17280])
+        self.assertEqual([e["es"] for e in pes], [SILENT, SILENT, bytes(400)])
+        self.assertEqual(ccs, [0, 1, 2, 3, 4])                              # 400 + 14 bytes of PES: three packets
+        self.assertFalse(any(p["af"][:1] and p["af"][0] & 0x10 for p in packets(ts)))   # no PCR flag on audio
+
+    def test_audio_packet_boundaries(self):                                 # Task 7 review n1: real bytes
+        # PES = 14 header bytes + the ADTS frame; a packet carries 184 bytes
+        for adts_len, n_pk, af_head in ((170, 1, None), (169, 1, b"\x00"), (168, 1, b"\x01\x00"), (171, 2, None)):
+            frame = bytes((7 * i + 1) & 0xFF for i in range(adts_len))
+            m = TsMuxer(audio=True)
+            ts = m.mux_audio(frame, 1234) + m.mux_audio(frame, 5678)          # two frames: the counter continues
+            self.assertEqual(len(ts), 2 * n_pk * 188, adts_len)
+            pk = list(packets(ts))
+            self.assertEqual([p["cc"] for p in pk], list(range(2 * n_pk)), adts_len)
+            self.assertEqual([p["pusi"] for p in pk], ([True] + [False] * (n_pk - 1)) * 2, adts_len)
+            self.assertEqual([e["es"] for e in audio_pes(ts)[0]], [frame, frame], adts_len)    # reassembles to input
+            first = ts[:188]
+            if af_head is None and n_pk == 1:
+                self.assertEqual(first[3] >> 4, 1, adts_len)                    # payload only: no adaptation field
+            elif af_head is not None:
+                self.assertEqual(first[3] >> 4, 3, adts_len)
+                self.assertEqual(first[4:4 + len(af_head)], af_head, adts_len)  # length 0: one 0x00; length 1: 01 00
+                self.assertEqual(first[4 + len(af_head):4 + len(af_head) + 4], b"\x00\x00\x01\xC0", adts_len)
+            else:
+                self.assertEqual(first[3] >> 4, 1, adts_len)                    # 171: a full first packet ...
+                self.assertEqual(ts[188 + 3] >> 4, 3, adts_len)                 # ... and a stuffed second one
+
+    def test_video_pcr_is_still_written_with_audio_on(self):                # Task 7 review n3
+        m = TsMuxer(audio=True)
+        ts = m.mux(IDR(400), 90000, True) + m.mux_audio(SILENT, 90000)
+        v = [p for p in packets(ts) if p["pid"] == mpegts.VIDEO_PID][0]
+        self.assertTrue(v["af"][0] & 0x10 and v["af"][0] & 0x40)                # PCR flag + random access, as today
+        self.assertEqual(v["af"][1] << 25 | v["af"][2] << 17 | v["af"][3] << 9 | v["af"][4] << 1 | v["af"][5] >> 7,
+                         90000)
+        self.assertIn(mpegts.AUDIO_PID, {p["pid"] for p in packets(ts)})
+        self.assertFalse(any(p["af"][:1] and p["af"][0] & 0x10 for p in packets(ts) if p["pid"] == mpegts.AUDIO_PID))
+
+    def test_ffprobe_sees_hevc_and_aac(self):
+        fp = fixtures.real_ffprobe()
+        tmp = fixtures.tmpdir(self)
+        es = (tmp / "clip.hevc")
+        fixtures.make_es(fixtures.real_ffmpeg(), es, 2)
+        aus = [a for a in es.read_bytes().split(b"\x00\x00\x00\x01") if a]
+        m, out = TsMuxer(audio=True), bytearray()
+        for k, a in enumerate(aus):
+            out += m.mux(b"\x00\x00\x00\x01" + a, 90000 + k * 3600, k == 0)
+            out += m.mux_audio(SILENT, 90000 + k * 3600)
+        (tmp / "av.ts").write_bytes(bytes(out))
+        p = subprocess.run([fp, "-v", "error", "-show_entries", "stream=codec_name,sample_rate,channels", "-of",
+                            "csv=p=0", str(tmp / "av.ts")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(sorted(set(p.stdout.split())), ["aac,16000,1", "hevc"])   # ffprobe lists program streams too
+
+
 if __name__ == "__main__":
     unittest.main()

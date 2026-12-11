@@ -1,5 +1,7 @@
 """The loopback fake camera (W-23 T8), driven by the real pyEzvizApi 2.0.0 client and its built-in plan."""
 import _path
+import contextlib
+import io
 import json
 import shutil
 import signal
@@ -10,11 +12,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fakecam
 import fixtures
 from ezviz_source.annexb import Reassembler
 from pyezvizapi.exceptions import PyEzvizError
+from pyezvizapi.streaming.media import rtp as lib
 from pyezvizapi.streaming.local.hcnetsdk.protocol_types.endpoints import HcNetSdkLanEndpoint
 from pyezvizapi.streaming.local.session import (
     hcnetsdk_command_port_native_lan_live_view_plan,
@@ -115,6 +119,141 @@ class FakeCamTests(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: s.stats["connects"] == 1), s.stats)
             self.assertEqual(s.stats["attempt_on_disk_at_accept"], want, path.name)
             s.close()
+
+
+class FakeCamAudio(unittest.TestCase):
+    setUp, server = FakeCamTests.setUp, FakeCamTests.server               # not a subclass: no test runs twice
+
+    def bodies(self, seconds, **kw):
+        s = self.server(real_shape=True, audio=self.tone_file(), **kw)
+        out, end = [], time.monotonic() + seconds
+        with open_stream(s.port) as st:
+            for pkt in st.iter_packets(max_packets=100000):
+                out.append(lib.parse_rtp_packet(pkt.body[4:], idmx=True))
+                if time.monotonic() >= end:
+                    break
+        return s, out
+
+    def tone_file(self):
+        ff = fixtures.real_ffmpeg()
+        f = self.tmp / "tone.aac"
+        subprocess.run([ff, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=10", "-c:a", "aac", "-b:a", "32k",
+                        "-ac", "1", "-f", "adts", "-y", str(f)], check=True, timeout=60)
+        return f
+
+    def aac(self, pkts):
+        return lib.decrypt_idmx_aac_packets(pkts, b"", decrypt_audio=False, allow_timestamp_jitter=True,
+                                            require_contiguous=False)
+
+    def test_audio_is_rfc3640_with_a_ten_byte_0x43(self):
+        _, pkts = self.bodies(5)
+        a = self.aac(pkts)
+        self.assertEqual((a.sample_rate, a.channels), (16000, 1))
+        self.assertAlmostEqual(a.frame_count, 5 * 16000 / 1024, delta=4)
+        self.assertEqual(lib.idmx_aac_descriptor(pkts), (16000, 1))
+
+    def test_no_desc43_gives_no_stream(self):
+        _, pkts = self.bodies(3, no_desc43=True)
+        self.assertIsNone(lib.idmx_aac_descriptor(pkts))
+        self.assertIsNone(self.aac(pkts))
+
+    def test_audio_gap_leaves_a_hole(self):
+        _, pkts = self.bodies(5, audio_gaps=[(2.0, 1.0)])
+        ts = [p.timestamp for p in pkts if p.payload_type == 104]
+        self.assertIn(max((b - a) & 0xFFFFFFFF for a, b in zip(ts, ts[1:])) // 1024, (15, 16, 17))   # 1 s = 15.6 frames
+
+    def test_bad_aac_every_tenth(self):
+        _, pkts = self.bodies(5, bad_aac_every=10)
+        aud = [p for p in pkts if p.payload_type == 104]
+        bad = sum(1 for p in aud if lib._idmx_aac_access_unit(p.payload) is None)
+        self.assertAlmostEqual(bad, len(aud) / 10, delta=1)
+
+    def test_no_video_keeps_valid_aac(self):                                # A3 I3
+        s, pkts = self.bodies(6, no_video_after_s=2)
+        late = [p for p in pkts if p.payload_type == 104][-20:]
+        self.assertTrue(all(lib._idmx_aac_access_unit(p.payload) is not None for p in late))
+        self.assertGreater(s.stats["audio_after_no_video"], 40)
+
+    def test_desc43_change_names_8000(self):
+        _, pkts = self.bodies(5, desc43_change_at=2.0)
+        # only the second PT-112 packet of a keyframe's pair carries the 0x43; the read can stop between the two
+        rates = [r for r in (lib.idmx_aac_descriptor([p]) for p in pkts if p.payload_type == 112) if r is not None]
+        self.assertIn((16000, 1), rates)
+        self.assertEqual(rates[-1], (8000, 1))
+
+    def test_audio_shared_uses_the_video_epoch(self):
+        _, pkts = self.bodies(3, audio_shared=True)
+        v = [p for p in pkts if p.payload_type == 96][0].timestamp
+        a = [p for p in pkts if p.payload_type == 104][0].timestamp
+        self.assertEqual(v, 0)
+        self.assertEqual(a, 0)
+        # m3: a later pair, sent at about the same instant (the last audio packet and the video packet sent just
+        # before it, at most one picture earlier): the audio RTP clock is the video's, rescaled to 16 kHz
+        last = max(i for i, p in enumerate(pkts) if p.payload_type == 104)
+        a = pkts[last].timestamp
+        v = [p for p in pkts[:last] if p.payload_type == 96][-1].timestamp
+        self.assertGreater(a, 16000)                                       # a later pair: past the first second
+        self.assertLessEqual(abs(a - round(v * 16000 / 90000)), 1024, (a, v))
+        _, pkts = self.bodies(3)
+        self.assertGreater([p for p in pkts if p.payload_type == 104][0].timestamp, 1 << 20)
+
+    def test_without_audio_the_old_shape_stays(self):                      # controller ruling R1
+        s = self.server(real_shape=True)
+        with open_stream(s.port) as st:
+            pkts = [lib.parse_rtp_packet(p.body[4:], idmx=True) for p in st.iter_packets(max_packets=60)]
+        self.assertEqual(fakecam.REAL_DESC_B, bytes([0x42, 14]) + bytes(14) + bytes([0x43, 6]) + bytes(6))
+        self.assertIn(b"\xd5" * 160, [p.payload for p in pkts if p.payload_type == 104])
+        self.assertNotIn("audio_bodies", s.stats)
+
+    def test_desc43_sessions_per_media_session(self):                    # Task 11: --desc43-sessions 0,1
+        s = self.server(real_shape=True, audio=self.tone_file(), desc43_sessions=[0, 1])
+        got = []
+        for _ in range(3):                                                  # past the list: its last value
+            with open_stream(s.port) as st:
+                pkts = [lib.parse_rtp_packet(p.body[4:], idmx=True) for p in st.iter_packets(max_packets=120)]
+            got.append(lib.idmx_aac_descriptor(pkts))
+        self.assertEqual(got, [None, (16000, 1), (16000, 1)])
+        self.assertEqual(s.stats["media_sessions"], 3)
+
+    def test_desc43_sessions_cli(self):
+        self.assertEqual(fakecam.desc43_sessions("1,0,1,1,1"), [1, 0, 1, 1, 1])
+        for bad in ("", "1,2", "on,off", "1,,0"):
+            with self.assertRaises(Exception, msg=bad):
+                fakecam.desc43_sessions(bad)
+
+    def test_audio_without_real_shape_is_a_usage_error(self):           # m7: not silently ignored
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(err), \
+                mock.patch.object(fakecam, "Server", side_effect=AssertionError("Server reached: no usage error")):
+            fakecam.main(["--code", CODE, "--es", str(self.es), "--audio", str(self.es)])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--audio needs --real-shape", err.getvalue())
+
+    def test_make_av_click_tone_has_no_priming_and_loops_with_the_clip(self):   # Task 11, S2
+        ff = fixtures.real_ffmpeg()
+        _, tone = fixtures.make_av_click(ff, self.tmp, 4.0, seconds=8)
+        self.assertEqual(len(fakecam.adts_aus(tone.read_bytes())), 125)    # 8 s x 16000 / 1024: the clip's loop
+        meta = self.tmp / "a.txt"
+        subprocess.run([ff, "-v", "error", "-i", str(tone), "-af", "asetnsamples=n=160,astats=metadata=1:reset=1,"
+                        "ametadata=print:key=lavfi.astats.Overall.Peak_level:file=%s" % meta, "-f", "null", "-"],
+                       check=True, capture_output=True, timeout=120)
+        t, click = None, None
+        for ln in meta.read_text().splitlines():                           # the first 10-ms block over -6 dB
+            if ln.startswith("frame:"):
+                t = float(ln.split("pts_time:")[1])
+            elif ln.startswith("lavfi.astats.Overall.Peak_level=") and float(ln.split("=")[1]) > -6:
+                click = t
+                break
+        self.assertAlmostEqual(click, 4.0, delta=0.011)                    # not 4.064: the priming is gone
+
+    def test_make_av_click_files_exist_and_decode(self):
+        ff = fixtures.real_ffmpeg()
+        fixtures.make_av_click(ff, self.tmp, 1.0)
+        for name, kind in (("clip.hevc", "hevc"), ("tone.aac", "aac")):
+            f = self.tmp / name
+            self.assertGreater(f.stat().st_size, 1000, name)
+            r = subprocess.run([ff, "-v", "error", "-i", str(f), "-f", "null", "-"], capture_output=True, timeout=120)
+            self.assertEqual((r.returncode, r.stderr), (0, b""), name)
 
 
 if __name__ == "__main__":

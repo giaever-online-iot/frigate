@@ -96,6 +96,36 @@ REAL_FU_PAYLOAD = 1152 - 4 - 12           # body = 4-byte prefix + 12-byte RTP h
 REAL_DESC_A = bytes([0x40, 18]) + bytes(18) + bytes([0x45, 2, 0x24, 15]) + bytes([0x41, 18]) + bytes(18)
 REAL_DESC_B = bytes([0x42, 14]) + bytes(14) + bytes([0x43, 6]) + bytes(6)
 REAL_TS112_BASE = 0x40000000              # PT 112 and PT 104 timestamps are not the video's (GA run 2)
+AUDIO_TS_BASE = 0x2C5A71E0                # W-25 D12: the audio's own RTP epoch (--audio-shared: the video's)
+AAC_SAMPLES, AAC_RATE = 1024, 16000       # one AU per 1024 samples at 16 kHz: 64 ms
+
+
+def desc43(rate: int, channels: int, length: int = 10) -> bytes:
+    """One 0x43 audio descriptor TLV, the layout the library reads (rtp.py idmx_aac_descriptor: bytes 2..5 of the value)."""
+    value = bytearray(length)
+    value[2] = channels - 1
+    value[3] = (rate >> 14) & 0xFF
+    value[4] = (rate >> 6) & 0xFF
+    value[5] = (rate & 0x3F) << 2
+    return bytes([0x43, length]) + bytes(value)
+
+
+def adts_aus(data: bytes) -> list:
+    """The raw access units of an ADTS stream (7-byte header, 9 with a CRC)."""
+    aus, o = [], 0
+    while o + 7 <= len(data):
+        n = ((data[o + 3] & 0x03) << 11) | (data[o + 4] << 3) | (data[o + 5] >> 5)
+        hdr = 7 if data[o + 1] & 1 else 9
+        if n < hdr or o + n > len(data):
+            break
+        aus.append(data[o + hdr:o + n])
+        o += n
+    return aus
+
+
+def rfc3640_body(au: bytes, bad: bool = False) -> bytes:
+    """RFC 3640 AAC-hbr: AU-headers-length 16 bits, one AU header (size << 3), the AU; `bad` claims 32 bits of headers."""
+    return (b"\x00\x20" if bad else b"\x00\x10") + (len(au) << 3).to_bytes(2, "big") + au
 
 
 def tlv_ext(tlvs: bytes) -> bytes:
@@ -157,7 +187,9 @@ class Server:
     def __init__(self, code: str, es, *, port: int = 0, stats_path=None, reject: bool = False,
                  silent_before_challenge: bool = False, silent_after_login: bool = False, close_after_s=None,
                  stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
-                 desc_stream_type=None, real_shape: bool = False, no_video_after_s=None):
+                 desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
+                 audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
+                 bad_aac_every: int = 0, desc43_sessions=()):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -169,9 +201,19 @@ class Server:
         self.ledger_at_accept, self.fps = ledger_at_accept, fps
         self.desc_stream_type = desc_stream_type      # None: no 0x45 descriptors (the legacy PT 96 route)
         self.real_shape = real_shape
+        self._t0 = time.monotonic()                   # re-set when the media session starts (_send_media_av)
         self.no_video_after_s = no_video_after_s      # W-27: from here on only the audio-like PT-104 frame is sent
+        # W-25 D12: with `audio` (an ADTS file) the PT-104 body is RFC 3640 AAC, looped, on its own 64 ms schedule
+        self.audio_aus = adts_aus(Path(audio).read_bytes()) if audio else []
+        if audio and not self.audio_aus:
+            raise ValueError("no AAC frames in the audio file")
+        self.audio_shared, self.audio_gaps = audio_shared, [tuple(g) for g in audio_gaps]
+        self.no_desc43, self.desc43_change_at, self.bad_aac_every = no_desc43, desc43_change_at, bad_aac_every
+        self.desc43_sessions = list(desc43_sessions)  # W-25 Task 11: media session n sends the 0x43 iff entry n is 1
         self._stats = {"connects": 0, "logins_ok": 0, "logins_rejected": 0, "keepalives": 0, "media_sessions": 0,
                        "attempt_on_disk_at_accept": [], "no_video_at": None}
+        if self.audio_aus:                            # only then, so the reject test's exact key list stays
+            self._stats.update(audio_bodies=0, audio_after_no_video=0)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._sessions = set()
@@ -325,14 +367,18 @@ class Server:
 
     def _media(self, sock) -> None:
         self._event("media_sessions")
+        with self._lock:
+            n = self._stats["media_sessions"]
         if not self.no_media:
-            self._spawn(self._send_media, sock)
+            self._spawn(self._send_media, sock, n)
         while not self._stop.is_set():
             fields, _ = read_frame(sock)
             if fields[2] == CMD_KEEPALIVE:
                 self._event("keepalives")
 
-    def _send_media(self, sock) -> None:
+    def _send_media(self, sock, n: int = 1) -> None:
+        if self.audio_aus and self.real_shape:
+            return self._send_media_av(sock, n)
         t0, seq, k = time.monotonic(), 0, 0
         try:
             while not self._stop.is_set():
@@ -368,17 +414,78 @@ class Server:
         except OSError:
             pass
 
-    def _real_shape_picture(self, k: int, seq: int):
+    def _send_media_av(self, sock, n: int = 1) -> None:
+        """--real-shape with --audio: the picture schedule (k / fps) and the audio schedule (j * 1024 / 16000), one
+        clock, the earlier event first. After no_video_after_s only the audio events are sent. `n` is the media
+        session's number (from 1): with desc43_sessions, its entry (the last one past the list) says if the 0x43 is sent."""
+        send43 = not self.desc43_sessions or bool(self.desc43_sessions[min(n, len(self.desc43_sessions)) - 1])
+        t0, seq, k, j, sent = time.monotonic(), 0, 0, 0, 0
+        self._t0, gone = t0, False
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                elapsed = now - t0
+                if self.close_after_s is not None and elapsed >= self.close_after_s:
+                    sock.shutdown(socket.SHUT_RDWR)
+                    return
+                if self.stall_after_s is not None and elapsed >= self.stall_after_s:
+                    return
+                if not gone and self.no_video_after_s is not None and elapsed >= self.no_video_after_s:
+                    gone = True
+                    with self._lock:
+                        self._stats["no_video_at"] = time.time()
+                        self._write_stats_locked()
+                t_pic = float("inf") if gone else t0 + k / self.fps
+                t_aud = t0 + j * AAC_SAMPLES / AAC_RATE
+                self._stop.wait(max(0.0, min(t_pic, t_aud) - time.monotonic()))
+                if t_pic <= t_aud:
+                    out, seq = self._real_shape_picture(k, seq, audio=True, send43=send43)
+                    sock.sendall(out)
+                    k += 1
+                    continue
+                at = j * AAC_SAMPLES / AAC_RATE
+                if not any(a <= at < a + n for a, n in self.audio_gaps):
+                    sent += 1
+                    body = rfc3640_body(self.audio_aus[j % len(self.audio_aus)],
+                                        bad=bool(self.bad_aac_every) and sent % self.bad_aac_every == 0)
+                    ts = (0 if self.audio_shared else AUDIO_TS_BASE) + j * AAC_SAMPLES
+                    sock.sendall(media_frame(j, ts, True, body, pt=104))
+                    with self._lock:
+                        self._stats["audio_bodies"] += 1
+                        if gone:
+                            self._stats["audio_after_no_video"] += 1
+                        self._write_stats_locked()
+                j += 1
+        except OSError:
+            pass
+
+    def _real_shape_picture(self, k: int, seq: int, audio: bool = False, send43: bool = True):
         au = self.aus[k % len(self.aus)]
         out = b""
         if any((n[0] >> 1) & 0x3F == 32 for n in au):                    # a keyframe: the two PT-112 descriptor packets
             ts112 = REAL_TS112_BASE + k * TS_STEP                         # its own timestamp base, as on the camera
             out += media_frame(2 * k, ts112, False, b"", tlv_ext(REAL_DESC_A), pt=112)
-            out += media_frame(2 * k + 1, ts112, False, b"", tlv_ext(REAL_DESC_B), pt=112)
+            desc_b = REAL_DESC_B
+            if audio:                                                     # R1: only with --audio the 0x43 is the 10-byte one
+                desc_b = bytes([0x42, 14]) + bytes(14)
+                if not self.no_desc43 and send43:
+                    late = self.desc43_change_at is not None and \
+                        time.monotonic() - self._t0 >= self.desc43_change_at
+                    desc_b += desc43(8000 if late else AAC_RATE, 1)
+            out += media_frame(2 * k + 1, ts112, False, b"", tlv_ext(desc_b), pt=112)
         pkts = [p for nal in au for p in rtp_payloads(nal, REAL_FU_PAYLOAD)]
         out += b"".join(media_frame(seq + n, k * TS_STEP, n == len(pkts) - 1, p) for n, p in enumerate(pkts))
-        out += media_frame(k, k * 320, True, b"\xd5" * 160, pt=104)        # audio-like, 8 kHz clock
+        if not audio:
+            out += media_frame(k, k * 320, True, b"\xd5" * 160, pt=104)    # audio-like, 8 kHz clock
         return out, seq + len(pkts)
+
+
+def desc43_sessions(v: str) -> list:
+    """--desc43-sessions 1,0,1,1: one 0 or 1 per media session."""
+    out = [int(x) for x in v.split(",")]
+    if not out or any(x not in (0, 1) for x in out):
+        raise ValueError(v)
+    return out
 
 
 def main(argv=None) -> int:
@@ -401,7 +508,21 @@ def main(argv=None) -> int:
                     help="from N s after the media session starts, send only the audio-like PT-104 frame")
     ap.add_argument("--desc-stream-type", type=lambda v: int(v, 0),
                     help="send a 0x45 descriptor (this stream type, PT 96) on each picture's first packet")
+    ap.add_argument("--audio", help="an ADTS file (16 kHz mono AAC-LC): with --real-shape the PT-104 body is RFC 3640 AAC")
+    ap.add_argument("--audio-shared", action="store_true", help="the audio RTP timestamps share the video's epoch")
+    ap.add_argument("--audio-gap", action="append", default=[], metavar="AT:LEN",
+                    help="no PT-104 body from AT s for LEN s (repeatable)")
+    ap.add_argument("--no-desc43", action="store_true", help="with --audio: no 0x43 descriptor at all")
+    ap.add_argument("--desc43-change-at", type=float, help="from S s the 0x43 names 8000/1")
+    ap.add_argument("--bad-aac-every", type=int, default=0, help="every Nth PT-104 body has AU-headers-length 32")
+    ap.add_argument("--desc43-sessions", type=desc43_sessions, default=[], metavar="1,0,1",
+                    help="with --audio: per media session, send the 0x43 (1) or not (0); past the list, its last value")
+    ap.add_argument("--click-at", type=float,
+                    help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
     a = ap.parse_args(argv)
+    if a.audio and not a.real_shape:                 # m7: the AAC body exists only in the real shape; say so, exit 2
+        ap.error("--audio needs --real-shape")
+    gaps = [tuple(float(x) for x in g.split(":")) for g in a.audio_gap]
     done = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: done.set())
@@ -409,7 +530,9 @@ def main(argv=None) -> int:
                  silent_before_challenge=a.silent_before_challenge, silent_after_login=a.silent_after_login,
                  close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, no_media=a.no_media,
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
-                 no_video_after_s=a.no_video_after_s)
+                 no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
+                 no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
+                 desc43_sessions=a.desc43_sessions)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")

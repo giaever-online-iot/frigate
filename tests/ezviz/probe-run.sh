@@ -15,7 +15,8 @@ set +x +o xtrace   # first: no trace of any value, even under `bash -x` or an in
 # helper's layout (C18), so the D4 budget applies across probe runs. Knobs for tests: PROBE_PYTHON, PROBE_FFMPEG,
 # PROBE_COUNT (keepalive count, default 4320), PROBE_DIAG=1 (probe.py --diag: the counters-only diagnostic on the same
 # line, GA A1 diagnosis), PROBE_HELPER=1 (probe.py --helper: the production helper against the camera, its ffmpeg child
-# a framemd5 consumer of its MPEG-TS; round 9), PROBE_STATUS_NOW (a fixed epoch for --status, honoured only with
+# a framemd5 consumer of its MPEG-TS; round 9), PROBE_AUDIO=1 (probe.py --audio: W-25 gate GB's counters on the same
+# line, decoded with $FF; one camera per run, so `both` is refused, and an end=auth_fail line exits 77), PROBE_STATUS_NOW (a fixed epoch for --status, honoured only with
 # PROBE_TEST=1). --status runs a stdlib-only python3 (PROBE_PYTHON or python3) over the state dir.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -58,6 +59,10 @@ case "$WHICH" in cam1|cam2|both) ;; *) usage ;; esac
 [[ "$MINUTES" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "${MINUTES//[0.]/}" != "" ] || usage
 case "$FORM" in extend|repeat) ;; *) usage ;; esac
 
+AUDIO=0; [ "${PROBE_AUDIO:-}" = 1 ] && AUDIO=1
+[ "$AUDIO" = 0 ] || [ "$WHICH" != both ] || die 2 "PROBE_AUDIO=1 takes one camera per run (cam1 or cam2), not both"   # W-25 m1
+[ "$AUDIO" = 0 ] || [ "${PROBE_HELPER:-}" != 1 ] || die 2 "PROBE_AUDIO=1 cannot be combined with PROBE_HELPER=1 (the helper mode has no audio counters)"   # Task 3b M6
+
 IDS=(); IPS=(); PW=()
 # shellcheck source=tests/hub/lib-cameras.sh
 . "$HERE/../hub/lib-cameras.sh"
@@ -71,6 +76,7 @@ stop_probes() {   # I1: a signal ends the probes too (TERM: they close their ses
   local p
   for p in ${pids[@]+"${pids[@]}"}; do kill -TERM "$p" 2>/dev/null; done
   for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null; done
+  if [ "$AUDIO" = 1 ]; then cat "$TMPD/line.${names[0]:-none}" 2>/dev/null; fi   # M5: the final line carries the counters; keep it
 }
 trap 'rm -rf "$TMPD" "$XD"' EXIT
 trap 'stop_probes; exit 130' INT
@@ -97,11 +103,24 @@ fi
 
 names=(cam1 cam2); [ "$WHICH" = both ] || names=("$WHICH")
 DIAG=(); [ "${PROBE_DIAG:-}" = 1 ] && DIAG=(--diag)
+if [ "$AUDIO" = 1 ]; then
+  DIAG+=(--audio)
+  src=snap; [ -z "${PROBE_FFMPEG:-}" ] || src=PROBE_FFMPEG
+  echo "probe-run: audio decode with $src: $("$FF" -hide_banner -version 2>/dev/null | head -n 1)"
+fi
 [ "${PROBE_HELPER:-}" = 1 ] && DIAG+=(--helper)
 rc=0
 for n in "${names[@]}"; do
-  "$PY" -I -B "$HERE/probe.py" ${DIAG[@]+"${DIAG[@]}"} "$STATE" "$CAMD" "$n" "$MINUTES" "$FORM" "${PROBE_COUNT:-4320}" "$FF" &
+  if [ "$AUDIO" = 1 ]; then   # the line goes through a file so that end=auth_fail can be read (m1)
+    "$PY" -I -B "$HERE/probe.py" ${DIAG[@]+"${DIAG[@]}"} "$STATE" "$CAMD" "$n" "$MINUTES" "$FORM" "${PROBE_COUNT:-4320}" "$FF" > "$TMPD/line.$n" &
+  else
+    "$PY" -I -B "$HERE/probe.py" ${DIAG[@]+"${DIAG[@]}"} "$STATE" "$CAMD" "$n" "$MINUTES" "$FORM" "${PROBE_COUNT:-4320}" "$FF" &
+  fi
   pids+=("$!")
 done
 for p in "${pids[@]}"; do wait "$p" || { r=$?; [ "$rc" != 0 ] || rc=$r; }; done
+if [ "$AUDIO" = 1 ]; then
+  cat "$TMPD/line.${names[0]}"
+  grep -q ' end=auth_fail' "$TMPD/line.${names[0]}" && rc=77   # one attempt per camera per go: the caller must not go on
+fi
 exit "$rc"

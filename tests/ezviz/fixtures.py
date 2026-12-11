@@ -49,6 +49,30 @@ def real_ffmpeg() -> str:
     return _TOOLS["ff"]
 
 
+def real_ffprobe() -> str:
+    """$W23_REAL_FFPROBE, else the snap's ffprobe (n8.1.1) unsquashed from the local amd64 snap file, else PATH, else
+    skip (W-25 A3 I5: the laptop has no ffprobe on PATH; CI has apt's /usr/bin/ffprobe)."""
+    if "fp" in _TOOLS and not os.access(_TOOLS["fp"], os.X_OK): del _TOOLS["fp"]
+    if "fp" in _TOOLS:
+        return _TOOLS["fp"]
+    env = os.environ.get("W23_REAL_FFPROBE")
+    if env and os.access(env, os.X_OK):
+        _TOOLS["fp"] = env
+    elif SNAP_FILE.is_file() and shutil.which("unsquashfs"):
+        d = tempfile.mkdtemp(prefix="w25-ffprobe-")
+        atexit.register(shutil.rmtree, d, True)
+        subprocess.run(["unsquashfs", "-q", "-n", "-d", d + "/r", str(SNAP_FILE), "usr/lib/ffmpeg/8.0/bin/ffprobe"],
+                       capture_output=True, timeout=600)
+        fp = d + "/r/usr/lib/ffmpeg/8.0/bin/ffprobe"
+        if os.access(fp, os.X_OK):
+            _TOOLS["fp"] = fp
+    if "fp" not in _TOOLS and shutil.which("ffprobe"):
+        _TOOLS["fp"] = shutil.which("ffprobe")
+    if "fp" not in _TOOLS:
+        raise unittest.SkipTest("no real ffprobe: set W23_REAL_FFPROBE, provide the amd64 snap file, or install ffmpeg")
+    return _TOOLS["fp"]
+
+
 def tmpdir(case=None, **kw) -> Path:
     """A fresh temp dir that is removed afterwards: by case.addCleanup, or at the end of the test module (W-23 final wave:
     the suite left fixture camera files, ledgers and trees in /tmp)."""
@@ -118,15 +142,53 @@ def run_gate(tree: Tree, hold_s: float = 0.0, *, pyflags=(), **env):
 SENTINEL = b"\x55\x66\x77\x88"
 
 
-def rtp_body(pt: int, seq: int, ts: int, payload: bytes, marker: bool = False, header13: bool = False) -> bytes:
+def rtp_body(pt: int, seq: int, ts: int, payload: bytes, marker: bool = False, header13: bool = False,
+             ext: bytes = b"", profile: int = 0xBEDE) -> bytes:
     """4-byte LE length + one IDMX frame: RTP v2 header (SSRC = sentinel) + payload.
 
-    header13 puts the 0x0D lead byte in front of the RTP header (the X80 shape).
+    header13 puts the 0x0D lead byte in front of the RTP header (the X80 shape). ext (a multiple of 4 bytes, see
+    tlvs()) adds the extension header (profile 0xBEDE unless `profile` says otherwise) and sets the X bit.
     """
-    rtp = bytes([0x80, (0x80 if marker else 0) | pt]) + (seq & 0xFFFF).to_bytes(2, "big") \
-        + (ts & 0xFFFFFFFF).to_bytes(4, "big") + SENTINEL + payload
+    xhdr = profile.to_bytes(2, "big") + (len(ext) // 4).to_bytes(2, "big") + ext if ext else b""
+    rtp = bytes([0x90 if ext else 0x80, (0x80 if marker else 0) | pt]) + (seq & 0xFFFF).to_bytes(2, "big") \
+        + (ts & 0xFFFFFFFF).to_bytes(4, "big") + SENTINEL + xhdr + payload
     frame = (b"\x0d" + rtp) if header13 else rtp
     return len(frame).to_bytes(4, "little") + frame
+
+
+def desc43(rate: int, channels: int, length: int = 10) -> bytes:
+    """One 0x43 audio descriptor TLV (the library reads data[offset+4..7], rtp.py:604-608)."""
+    value = bytearray(max(length, 6))
+    value[2] = channels - 1
+    value[3] = (rate >> 14) & 0xFF
+    value[4] = (rate >> 6) & 0xFF
+    value[5] = (rate & 0x3F) << 2
+    return bytes([0x43, length]) + bytes(value[:length]) if length >= 6 else bytes([0x43, length]) + bytes(length)
+
+
+def tlvs(*items: bytes) -> bytes:
+    """TLVs joined and zero-padded to a multiple of 4 bytes: an extension body."""
+    body = b"".join(items)
+    return body + bytes(-len(body) % 4)
+
+
+def rfc3640(au: bytes) -> bytes:
+    """One RFC 3640 AU: 16-bit AU-headers-length (16 bits), the AU header (size << 3), the AU."""
+    return b"\x00\x10" + (len(au) << 3).to_bytes(2, "big") + au
+
+
+def aac_tone(ffmpeg: str, tmp, seconds: int = 12) -> list:
+    """A 440 Hz sine, 16 kHz mono AAC-LC at 32 kbit/s through `ffmpeg`, as a list of raw access units (the ADTS
+    frames of <tmp>/tone.aac with their 7-byte headers stripped). Synthetic; written under `tmp` only."""
+    out = Path(tmp) / "tone.aac"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"sine=f=440:r=16000:d={seconds}", "-c:a", "aac",
+                    "-b:a", "32k", "-ac", "1", "-f", "adts", str(out)], check=True, timeout=120)
+    data, frames, o = out.read_bytes(), [], 0
+    while o + 7 <= len(data):
+        n = ((data[o + 3] & 0x03) << 11) | (data[o + 4] << 3) | (data[o + 5] >> 5)
+        frames.append(data[o + 7:o + n])
+        o += n
+    return frames
 
 
 def hevc_nal(nal_type: int, size: int, first_slice: bool = True, fill: int = 0x5A) -> bytes:
@@ -164,6 +226,33 @@ def make_es(ffmpeg: str, out: Path, seconds: int = 4) -> Path:
                     "-c:v", "libx265", "-x265-params", "keyint=50:min-keyint=50:bframes=0:repeat-headers=1",
                     "-f", "hevc", str(out)], check=True, capture_output=True, timeout=300)
     return out
+
+
+def make_av_click(ffmpeg: str, tmp, click_s: float, seconds: int = 4):
+    """W-25 D12/S2: <tmp>/clip.hevc (testsrc2 with a white frame from click_s for 0.04 s) and <tmp>/tone.aac (16 kHz
+    mono ADTS AAC-LC: silence with a 1 kHz click from click_s for 0.01 s), both `seconds` long; returns (clip, tone).
+    Task 11 (S2): the encoder's first frame (its 1024-sample priming) is stripped, so frame k decodes to the samples from
+    k x 1024 and the click lands at click_s, not 64 ms later; when `seconds` is a whole number of AAC frames (8 s: 125)
+    the tone keeps exactly that many, so the fake camera's audio loop is the clip's loop and every click lines up."""
+    clip, tone = Path(tmp) / "clip.hevc", Path(tmp) / "tone.aac"
+    s = f"{click_s:g}"
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"testsrc2=size=640x360:rate=25,drawbox=c=white:t=fill:enable='between(t,{s},{click_s + 0.04:g})'",
+                    "-t", str(seconds), "-c:v", "libx265",
+                    "-x265-params", "keyint=50:min-keyint=50:bframes=0:repeat-headers=1:log-level=error",
+                    "-f", "hevc", str(clip)], check=True, capture_output=True, timeout=300)
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"aevalsrc='if(between(t,{s},{click_s + 0.01:g}),0.9*sin(2*PI*1000*t),0)':s=16000:d={seconds}",
+                    "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-f", "adts", str(tone)],
+                   check=True, capture_output=True, timeout=120)
+    data, frames, o = tone.read_bytes(), [], 0
+    while o + 7 <= len(data):                                  # ADTS frames (7-byte header, no CRC from ffmpeg)
+        n = ((data[o + 3] & 0x03) << 11) | (data[o + 4] << 3) | (data[o + 5] >> 5)
+        frames.append(data[o:o + n])
+        o += n
+    whole = seconds * 16000 // 1024 if seconds * 16000 % 1024 == 0 else None
+    tone.write_bytes(b"".join(frames[1:1 + whole] if whole else frames[1:]))
+    return clip, tone
 
 
 def fake_ffmpeg(tmpdir, **knobs) -> str:
@@ -254,7 +343,7 @@ class Helper:
     _n = 0
 
     def __init__(self, tmp, name: str = "cam1", fake_args=(), *, hooks: str = "", real_ffmpeg: bool = False,
-                 ffmpeg: bool = True, ffmpeg_knobs=None, share_fake=None, url=None, start: bool = True):
+                 ffmpeg: bool = True, ffmpeg_knobs=None, share_fake=None, url=None, start: bool = True, extra_args=()):
         Helper._n += 1
         self.n = Helper._n
         self.tmp, self.name = Path(tmp), name
@@ -291,7 +380,7 @@ class Helper:
         extra = {"EZVIZ_TEST_HOOKS": hooks} if hooks else {}
         self.env = _path.child_env(SNAP=str(self.snap), SNAP_DATA=str(self.data), SNAP_COMMON=str(self.common),
                                    **extra)
-        self.argv = [_path.isolated_python(), "-I", "-B", "-m", "ezviz_source.main", name, self.url]
+        self.argv = [_path.isolated_python(), "-I", "-B", "-m", "ezviz_source.main", name, self.url, *extra_args]
         self.base = len(self.ledger())
         self.cmdline = b""
         if start:
