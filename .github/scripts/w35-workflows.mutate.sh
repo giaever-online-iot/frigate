@@ -64,6 +64,8 @@ mutate "M28 the HEAD re-check made non-fatal"          $N "N18 no step"  's/(\n 
 mutate "M29 the snap check made non-fatal"             $N "N18 no step"  's/(\n        id: check\n)/$1        continue-on-error: true\n/'
 mutate "M30 the whole job made non-fatal"              $N "N18 the job"  's/(\n    timeout-minutes: 300\n)/$1    continue-on-error: true\n/'
 mutate "M31 upload-snap runs always()"                 $N "N18 no step"  's/(\n        id: upload-snap\n)/$1        if: \${{ always() }}\n/'
+mutate "M32 the summary prints the raw sha input"      $N "J3"  's/\| source \| \$src /| source | `\$WANT_SHA` /'
+mutate "M33 the summary needs a samples file"          $N "J1"  's/if \[ -s "\$RUNNER_TEMP\/disk-samples" \]; then (min_free=[^\n]*?); fi/$1/'
 L=lint-test.yml
 mutate "M23 lint-test no longer watches native-build"  $L "N14"  's/\n *# W-35 D13[^\n]*\n *- \x27\.github\/workflows\/native-build\.yml\x27//; s/\n *- \x27\.github\/workflows\/\*\*\x27//'
 [ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }

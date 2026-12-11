@@ -5,7 +5,7 @@ name: Native snap build (no Launchpad)
 # attestation's commit is the commit built. Outputs: a one-day artifact (the snap and its .sha256), a
 # build-provenance attestation and a job summary. The job holds no secret.
 # Spec: docs/superpowers/specs/2026-12-10-w35-arm64-build-design.md (D1-D16).
-# Tests: .github/scripts/w35-workflows.test.sh (N1-N17), artifact-step.test.sh (A6, A10),
+# Tests: .github/scripts/w35-workflows.test.sh (N1-N18), artifact-step.test.sh (A6, A10),
 # native-snap-check.test.sh, native-disk-guard.test.sh; mutants: w35-workflows.mutate.sh.
 on:
   workflow_dispatch:
@@ -237,12 +237,15 @@ jobs:
           # GitHub's shell adds -e: a run that stopped before the sampler has no samples file.
           min_free=""
           if [ -s "$RUNNER_TEMP/disk-samples" ]; then min_free="$(sort -n "$RUNNER_TEMP/disk-samples" | awk 'NR == 1')"; fi
+          # The guard may have rejected the input: print it only when it is a sha.
+          src='(invalid)'
+          if [[ "$WANT_SHA" =~ ^[0-9a-f]{40}$ ]]; then src="\`$WANT_SHA\`"; fi
           {
             echo "## Native snap build"
             echo ""
             echo "| | |"
             echo "|---|---|"
-            echo "| source | \`$WANT_SHA\` ($GITHUB_REF) |"
+            echo "| source | $src ($GITHUB_REF) |"
             echo "| arch | $ARCH, runner \`${ImageOS:-?}\` image ${ImageVersion:-?} |"
             echo "| snap | ${SNAP:-none} |"
             echo "| size | ${BYTES:-n/a} bytes |"

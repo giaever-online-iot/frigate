@@ -198,6 +198,7 @@ check "J1 no disk samples: the summary is still written" "rc=0|| source | \`$H40
 printf '%s\n' 900 300 700 >"$T/rt/disk-samples"; js "$H40" >/dev/null
 check "J2 with disk samples: their minimum" "| minimum free | 300 bytes |" "$(grep '^| minimum free |' "$T/summary.md")"
 rm -f "$T/rt/disk-samples"
+check "J3 a sha the guard rejects is not printed" "rc=0|| source | (invalid) (refs/heads/main) |" "$(js "$H40\` <b>x</b>")"
 
 [ "$fail" -eq 0 ] && echo "All w35-workflows tests passed." || echo "Some w35-workflows tests FAILED."
 exit "$fail"
