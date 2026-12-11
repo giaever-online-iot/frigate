@@ -7,9 +7,32 @@ per-camera recording settings decide where sound is kept. There is no new servic
 or Frigate's code, and no change to the login budget or the locks. *(rev 5)* The ledger gets no new record; its
 `published` record gains one field, `audio` (D21).
 
-**Status:** for review, 2026-12-11, **revision 8**. Revision 4 (f113a58) was approved by him on 2026-12-09; revision
+**Status:** for review, 2026-12-11, **revision 9**. Revision 4 (f113a58) was approved by him on 2026-12-09; revision
 7 (15df5b7) was re-approved by the reviewer slot on 2026-12-10 and built (merged to `main` as c21b3db, PR #22). Not on
-the hub.
+the hub. Revision 8 (38b10ce) was reviewed REVISE (slot 13, `docs/superpowers/reviews/2026-12-11-w25-spec8-review.md`
+on `review/w25-spec8` at 51e51bc, "A6").
+
+*(rev 9)* **Why revision 9.** A6 found a blocker that revision 8 missed, in GB's own lines (C1): each camera's
+**first** audio frame of the session arrived late against the video, by about 255 ms on cam1 and 142 ms on cam2
+(skew720 `first − first_med`: −183446 and −102339 units of 1/720000 s). The built helper anchors the audio on that
+frame, in either clock mode, and keeps the offset for the whole session: S2 failed end to end at 190-351 ms with a late
+first frame (A6 §2). Revision 8's lip-sync claims (§5.2, D24) held only for a fake camera that never sends one.
+Revision 9:
+- **D26, the start window.** No anchor is taken from one frame. After every anchor point the helper watches
+  `AUDIO_ANCHOR_S` (1 s) of real frames, writes silence meanwhile, and anchors on the least-late audio frame against
+  the least-late picture of that second. Frames that would land behind what is already written are dropped, never
+  snapped forward. Prototyped on the built `AudioTrack` (findings GB2 d): a 142- or 255-ms late first frame leaves
+  lip-sync where an on-time start leaves it, in both modes, end to end as well.
+- **D27, the counters.** The end line counts D23's one-frame steps, steps of 0, the residual's range, the windows
+  and the anchor's lateness (`anchor_ms`), so neither D23 nor D26 can hide what they absorb (A6 I3, C1 (4)).
+- **D28, the end record.** A switch-on session's end record carries those counters, so the K2 check and S10 read
+  them per session; the hub's go2rtc never shows the end line (§2.4), which also left revision 8's S10 `skew_ms`
+  bound with nothing to read on the hub.
+- **D25 amended.** The repeat GB passes only with 0 re-bases and 0 steps of 0 (A6 I1, I2), reports the residual's
+  drift and the start lateness, and keeps its window rules (s1-s3).
+- S2 runs on both cameras' shapes and with both late first frames (I4); n1, n2 and the findings' "jitter 0" reading
+  are corrected.
+Where revision 9 differs from A6's suggestions, §17 says so and why. Every changed passage is marked *(rev 9)*.
 
 *(rev 8)* **Why revision 8.** Gate GB ran on both real cameras on his go (2026-12-11, `docs/w25-findings.md` "GB.").
 cam1 passed every rule. cam2 failed one: its audio RTP timestamps do not step by 1024 per frame (1 step of 2798 within
@@ -454,8 +477,11 @@ samples at 16 kHz are 5760 ticks.
   `SOCKET_TIMEOUT_S` long.
 - *(rev 8, D23)* A step that is **not** a whole number of frames within ±1 ms is accepted as **exactly one frame**
   (5760 ticks) while the **residual** stays within half a frame (512 samples at 16 kHz, 32 ms). The residual is the
-  camera's timestamp minus the frames counted since the anchor, both in samples: each such step adds `step − 1024`
-  to it. An anchor sets it to 0. A whole-frame step leaves it as it is.
+  camera's timestamp minus ~~the frames counted since the anchor~~ *(rev 9, A6 n1: the written position since the
+  anchor)*, both in samples: each such step adds `step − 1024` to it. An anchor sets it to 0. A whole-frame step
+  leaves it as it is (it advances the position by the step itself).
+- *(rev 9, D27)* A step of 0 (two frames on one timestamp) returns the same position, so `AudioTrack` drops the second
+  frame as `late`, as before; it is now also counted as `zero`, and the repeat GB fails on any (D25).
 - Anything else re-bases with continuity, as `RtpClock` does for video. Each re-base is counted as `audio_rebases`.
 
 The **anchor** is where the audio track starts relative to the video. The constant `AUDIO_CLOCK` chooses it; gate GB
@@ -464,12 +490,32 @@ sets that constant, the way gate GA set `TIMESTAMP_MODE`:
   clock's value at that epoch, computed from `45·a − 8·v` against the most recent video picture (the library's
   `shared_rtp_clock_offsets` arithmetic). Lip-sync is then whatever the camera itself stamped.
 - **`"arrival"`**: no shared epoch. The first audio frame's PTS is the PTS of the last access unit written plus the
-  monotonic time since it was written. Lip-sync is then right to within the camera's send skew, a few tens of ms.
+  monotonic time since it was written. ~~Lip-sync is then right to within the camera's send skew, a few tens of ms.~~
+  *(rev 9, C1)* That holds only when the frame it anchors on arrived on time. GB's first frames did not (255 ms on
+  cam1, 142 ms on cam2), and the built helper keeps that lateness for the session, in this mode and in `"shared"` (an
+  earlier, correct shared anchor is snapped forward to the silence already written). D26 replaces the one-frame
+  anchor:
+- *(rev 9, D26)* **The start window.** At every anchor point (the session's first real frame, and after a gap, a
+  video re-base or an audio re-base), the helper does not anchor at once. For `AUDIO_ANCHOR_S` (1 s) of real frames it
+  counts each frame's position since the window's first frame by the step rules above, drops the frame (counted
+  `window`) and keeps writing silence up to the latest video PTS, as before the first real frame. When the window
+  closes, the anchor is:
+  - `"arrival"`: `base = 90000 × (min over the window's frames of (t_a − pos/90000) − min over its pictures of
+    (t_v − vpts/90000))`, where `t_a`, `t_v` are monotonic arrival times, `pos` the frame's position in ticks and
+    `vpts` the picture's PTS: the least-late audio frame against the least-late picture of the same second;
+  - `"shared"`: the shared formula above on the frame that closes the window, minus its position (its fallback is the
+    arrival base).
+  The frame's PTS is then `base + pos`. The silence fill stops at the close. A real frame whose PTS would be at or
+  before the last PTS written is **dropped** (`start` before the first real frame after the close, `late` after),
+  never snapped forward. Silence written ahead of the real audio is at most the video-audio arrival difference, so a
+  frame or two are dropped at a close (findings GB2 d).
 - *(rev 8, D24)* One mode for both cameras, by D4's rule: cam1's epoch is shared and cam2's is not (skew720 about
   1.05·10⁹, about 1458 s), so `AUDIO_CLOCK` is `"arrival"`. That is the constant the build already has.
 
 The audio re-anchors by the same rule after any video or audio re-base, and after a silence fill (§5.5). The audio
 never gets a PTS at or before the last audio PTS written: a frame that would is dropped and counted as `late`.
+*(rev 9, D26)* Re-anchoring opens a start window as above; the built shift of a freshly anchored frame onto the
+written floor (a "snap", counted in `rebases`) is gone.
 
 ### 5.3 The mux
 
@@ -534,7 +580,8 @@ new track set.
 `AUDIO_GAP_S` (1 s) while video flows:
 - the helper writes a **pinned silent AAC frame** every 1024 samples, up to the latest video PTS;
 - the frames are stamped on the audio clock;
-- when real audio returns, it re-anchors (§5.2).
+- when real audio returns, it re-anchors (§5.2); *(rev 9, D26)* through a start window, so the silence runs about
+  1 s past the return.
 
 So the audio track never stops while a switch-on session runs, for any consumer downstream (rev 2, B2;
 §2.4 R4). The silent frame is generated once with ffmpeg (`anullsrc` encoded AAC-LC) for the pinned
@@ -558,7 +605,12 @@ cannot hide a video stall.
   - `audio=silent aac/16000/1` when the switch is on but 0x43 is late or names another pair (§5.5);
   - `audio=off` when the switch is off, and only then (rev 3, I2: `audio=absent` is gone).
 - The end line adds counters when audio was on: `frames`, `silent`, `gaps`, `drops` by reason, `rebases`, and
-  `skew_ms` (the last audio PTS minus the last video PTS).
+  `skew_ms` (the last audio PTS minus the last video PTS). *(rev 9, D27)* Also: `one` (D23's one-frame steps),
+  `zero` (steps of 0), `resid=<min>..<max>` (the residual's range, samples), `windows` (start windows closed) and
+  `anchor_ms` (§6 D27); `drops` gains the reasons `window` and `start`, and `rebases` counts the audio clock's
+  re-bases only (no snaps are left to count).
+- *(rev 9, D28)* The **end record** of a switch-on session in the ledger carries the same numbers in one field,
+  `aud`: `{"skew_ms":…,"anchor_ms":…,"rebases":…,"one":…,"zero":…,"windows":…}`, integers only.
 - No audio bytes, ever.
 - ~~The ledger's records do not change: the ledger is the login budget's record (W-23 D3).~~ *(rev 5, D21)* The
   ledger gets no new record, and the records the login budget counts keep their fields. The `published` record gains
@@ -963,7 +1015,9 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
   - Both GB lines give 16000/1, and the silent frame is keyed by that pair only, so it holds for both.
   - D4's rule is "shared if, on both cameras, … ; arrival otherwise". cam2's epoch is not shared, so the rule gives
     `"arrival"`. That is the constant the build already has, and S2 passed with it (60 ms at the fresh consumer, 28 ms
-    in the recording, GB2 c). `"shared"` would gain nothing on cam2 either: its skew is beyond the library's 1-s
+    in the recording, GB2 c). *(rev 9, C1)* ~~S2 passed~~ That run had no late first frame. With GB's late first frames
+    the built anchor fails S2 in both modes (A6 §2: 190-351 ms), so the lip-sync half of this reason rests on D26, not
+    on the mode. The mode itself still follows D4's rule: `"shared"` does not save cam1 from C1 either (A6's table). `"shared"` would gain nothing on cam2 either: its skew is beyond the library's 1-s
     bound, so every anchor falls back to arrival, and the end line does not count fallbacks.
   - The bitrate rule is "at least the camera's, at most 64 kbit/s". 64000 meets it for both cameras (32000 and
     64000). Cost: cam1's sound in recordings is 4 kB/s larger than at 32 kbit/s. S6 measures the encode at the
@@ -989,11 +1043,77 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
     and the fake camera's shape. cam1 so that both lines carry the fields the pass rule and Task 15 read, and to show
     that D23 changes nothing there.
   - It needs his new go, naming the outage and the logins, and it is one attempt per camera (§7, m1).
+  - *(rev 9, A6 I1, I2, C1)* **What the repeat must decide, and the fields for it.** `d23` also counts steps of 0
+    (`zero`), D23's one-frame steps (`one`), and the residual's median over the first and the last 10 s
+    (`resid_med`), so its drift can be extrapolated to ±512. A new `start` object gives the start lateness two ways:
+    `first_ms`, skew720 `first − first_med` in ms (what the built helper would have inherited; GB gave −254.8 and
+    −142.1), and `anchor_ms`, the helper's own D26 window run over the probe's arrival times (§7). Without them a second
+    go and outage would buy a line that cannot decide cam2 (A6 s2).
   - **Sequencing with W-34.** W-34 is being built on top of `main` now. Its branch changes `tests/ezviz/probe.py`,
     `tests/ezviz/fakecam.py` and `spike/ezviz/ezviz_source/constants.py`, which D24 and D25 also change. It does not
     change `audio.py` or `test_audio.py`, which D23 does. The revision-8 build therefore starts from `main` after
     W-34 has merged, or merges `main` in before it touches those three files, and fits its change to W-34's shape.
     Revision 8 itself changes only this spec and `docs/w25-findings.md`.
+    *(rev 9)* D27 and D28 add `main.py` (the end line and the end record), `tests/hub/ezviz-ledger.sh`,
+    `tests/ezviz/k2_check.py` and `serve-ezviz-audio.test.sh` (S2's runs) to that list; W-34 changes each of them.
+    The same rule holds: the build starts after W-34 has merged. Revision 9 itself changes this spec,
+    `docs/w25-findings.md` and the evidence under `docs/w25-gb2/`.
+
+- *(rev 9)* **D26. The audio is anchored on the least-late frame of a 1-s start window, never on one frame, and a
+  frame behind the written floor is dropped, never snapped (§5.2). New constant `AUDIO_ANCHOR_S = 1.0`, set by this
+  decision, not by a gate.**
+  *Why* (A6 C1; `docs/w25-findings.md` GB2 d):
+  - **The first frame is late on both real cameras.** At any frame, the shared anchor minus the arrival anchor is
+    exactly skew720 / 720000 s (A6 §2, checked against `probe.py`'s skew720 and `audio.py`'s two anchors). GB's
+    `first − first_med` is −183446 on cam1 (−254.8 ms) and −102339 on cam2 (−142.1 ms): the first frame came that much
+    later, relative to the video, than the camera's stamps and the next 10 s say. One session per camera; whether every
+    session starts so is unknown (§13), so the rule must not depend on it.
+  - **The built rule inherits it in both modes.** The silence fill has already reached the latest video PTS when the
+    first real frame comes. An arrival anchor is late by the frame's lateness; a correct shared anchor is shifted
+    forward onto the fill. After that the audio advances by its own steps, so the offset stays. Simulated with the
+    built `AudioTrack` (GB2 d), a first frame 142/255 ms late moves lip-sync from 34 ms to 111/226 ms, the same in
+    both modes, with and without D23; A6's own simulation gives 162/290 ms with its arrival model. End to end A6 saw
+    S2 fail at 190-351 ms.
+  - **A window over a second removes it.** In the same simulation the window gives lip-sync of −0.1 ms with a first
+    frame on time, 142 ms or 255 ms late, with a late first picture, with a 0.5-s hold, after a 2-s audio gap and after
+    a lost frame, on cam1's shape and cam2's stand-in, in both modes; the output PTS stay strictly increasing. End to
+    end (GB2 d), S2 passed in all 9 runs with the prototype on the built helper: cam1's shape and cam2's
+    stand-in, on time, with the first audio 142 and 255 ms late (A6's `RV8_FIRST_LATE`), and cam2's with the 0.5-s
+    hold. In arrival mode 7 of the 8 runs gave **+24 ms** at the fresh consumer (clicks at 4, 12 and 20 s), the eighth
+    −16 ms (its consumer's first white frame was at 3.72 s), and −32 to −40 ms in the recording, where A6 saw +190/+320 and +226/+349 ms with the built anchor. Shared mode with cam1 255 ms late:
+    +60 / +24 ms. S1, S3(a), S3(c) and S3(e) passed too; `anchor_ms` was 0 in every session.
+  - **Why both minima, not the audio's alone.** A6's direction anchored each frame against the latest picture. That
+    carries the latest picture's own lateness: with 40 ms of arrival jitter it came out 19.9 ms off, against 0.4 ms for
+    the least-late frame against the least-late picture (GB2 d). The arrival mode already assumes the two streams
+    travel alike; the minima only remove the queueing on each.
+  - **Why 1 s.** 0.5, 1 and 2 s gave the same result in the simulation. cam1's GB line had 729 of 2804 frames (26 %)
+    more than half a frame off their spacing; a second holds about 16 frames and 25 pictures, so the window almost
+    surely sees an on-time one of each. The cost is about 1 s of silence after a session's start and after each gap,
+    where today it is 0: a live view's first second has no sound. How often a gap over 1 s comes on the hub is S10's to count
+    (`windows` − 1 per session).
+  - **Why drop instead of snap.** The snap is what turned a late anchor into a lasting offset. Dropping a frame or two
+    at the close costs 64-128 ms of sound once, and keeps the timeline the camera's.
+  - **Alternatives not taken.** A per-session median instead of the minimum: queueing only ever adds delay, so the
+    minimum is the estimate of the undelayed path. A running re-estimate during the session: that is a drift
+    correction (R4, the item's F1 m3), a separate change that S10's numbers would have to justify first.
+- *(rev 9)* **D27. The end line counts what D23 and D26 absorb: `one`, `zero`, `resid`, `windows` and
+  `anchor_ms`, and the drop reasons `window` and `start` (§5.6).**
+  *Why:* D23 turns a non-whole step on cam1 (a camera glitch of under half a frame, which used to be a counted re-base)
+  into a silent one-frame step (A6 I3), and D26 turns a late start into dropped frames. Neither may be invisible.
+  `anchor_ms` is the per-session measure that A6 C1 (4) asks for: the largest, over the session's windows, of
+  |the anchor taken − the same estimate over that window plus the first 10 s after it| in ms. 10 s, because that is
+  skew720's `first_med` span and a K2 consumer reads 20 s. Bound: **40 ms**. With the window's anchor the fake
+  camera's pipeline put the click between −40 ms (recording) and +24 ms (fresh) of its picture (GB2 d), so an anchor
+  40 ms off keeps both consumers within 80 ms, under S2's 100 ms with 20 ms to spare. In shared mode `anchor_ms` is
+  not computed (0): the shared anchor does not come from arrival.
+- *(rev 9)* **D28. A switch-on session's end record in the ledger carries the end line's audio numbers as one field,
+  `aud` (§5.6). `tests/hub/ezviz-ledger.sh` prints, per camera since `--since`, the largest `anchor_ms`, the
+  `skew_ms` range and the summed `rebases`, `one` and `zero`.**
+  *Why:* the hub's go2rtc logs at info and never shows the helper's end line (§2.4), and the K2 check's go2rtc writes
+  its log to `/dev/null`. So revision 8's S10 bound on `skew_ms` had nothing to read on the hub, and neither the K2
+  sessions nor S10 could read `anchor_ms`. The ledger is what both already read (D21), every reader ignores a key it
+  does not know (§5.6), and W-27's `why` and D21's `audio` are the precedents. Integers only: no audio byte, address
+  or id (D11). The records the login budget counts keep their fields.
 
 ## 7. Gate GB: the audio capture (needs his go)
 
@@ -1013,8 +1133,11 @@ cannot silently change recorded sound or retention (the W-15 C6 lesson).
 - the AU size: min, median and max;
 - an RTP step histogram in samples; *(rev 8, D25: the 8 most common step values with their counts, signed, plus the
   smallest and largest step, and `d23`, the helper's own `AudioClock` run over the timestamps: its re-bases and the
-  residual's range)*;
+  residual's range)*; *(rev 9, D25: `d23` adds `zero`, `one` and `resid_med` (first and last 10 s))*;
 - `45·a − 8·v` at the first picture and at the end;
+- *(rev 9, D25, D26)* `start`: `first_ms`, skew720 `first − first_med` in ms, and `anchor_ms`, the helper's own D26
+  window (the same code, imported as the probe imports `AudioClock`) run over the probe's arrival times from the first
+  frame after a picture;
 - the arrival times named above.
 
 It frames the AUs as ADTS and pipes them into `ffmpeg -f aac -i pipe:0 -f null -`, counting decode errors and the
@@ -1025,7 +1148,9 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 - With `frigate.go2rtc` stopped on the hub, so the helper does not hold the camera while the probe logs in (as for
   W-23's make-config ezviz step).
 - From the laptop: cam1, then cam2, 3 minutes each. Then `frigate.go2rtc` is started again.
-- **Logins: 2 per camera**, the probe's and go2rtc's restart, inside the 3-an-hour cap.
+- **Logins: 2 per camera**, the probe's and go2rtc's restart, ~~inside the 3-an-hour cap~~ *(rev 9, A6 n2: the
+  hub's go2rtc login inside W-33's ceiling, 60 an hour (`limits logins_per_hour=60 source=file` in GB's aftermath);
+  the laptop probe's login is outside the hub's ledger, see m1)*.
 - It runs only on his go.
 - *(rev 3, m1:)* **one attempt per camera per go.** At the first `login_fail` or any AUTH answer the probe stops, and a
   retry needs a new go (the W-20 T10 AUTH_FAIL slip is the precedent). The laptop probe's login is outside the hub's
@@ -1038,8 +1163,15 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 - *(rev 3, m2:)* 0x43 arrives before the first IDR on both cameras; the line says how often in the session. With D5′
   a miss costs silence, not video, but the count says how often `audio=silent` should be expected;
 - ~~steps are 1024 samples (±1 ms), apart from any counted re-base;~~ *(rev 8, D25)* the camera's timestamps meet
-  D23's rule: the helper's own `AudioClock`, run by the probe over the session's timestamps, re-bases at most 3 times
-  in the 3 minutes (the first anchor is not a re-base), and the residual stays within ±512 samples;
+  D23's rule: the helper's own `AudioClock`, run by the probe over the session's timestamps, re-bases ~~at most 3 times~~
+  *(rev 9, A6 I2)* **0 times** in the 3 minutes (the first anchor is not a re-base), and the residual stays within ±512
+  samples; *(rev 9, A6 I1)* `zero` is 0; *(rev 9, I2)* the residual's drift, `resid_med` last − first over the run,
+  extrapolated linearly, takes at least 1 hour to reach ±512 (a flat residual passes). Why 1 hour: D23 re-bases at
+  ±512, and under D26 each re-base costs about 1 s of silence; more often than hourly would be heard. A residual that
+  drifts means the camera's stamping clock and its sample clock disagree, and the stamps, not the frame count, then
+  hold the sync; the spec then comes back with the rounding alternative of §13;
+- *(rev 9, D26)* `start.anchor_ms` ≤ 40 (D27's bound). `start.first_ms` is recorded, not judged: it is what the built
+  rule would have inherited, and the findings compare it with GB's;
 - ffmpeg decodes with 0 errors, and the decoded duration is within 1 % of the session.
 
 **If it fails:** stop. The spec comes back to review with what GB found.
@@ -1051,6 +1183,12 @@ fields of D25, built from the revision-8 plan, cam1 then cam2, 3 minutes each, *
 stopped once for both (about 7 minutes) and the suite lock held throughout. **2 logins per camera.** Its lines go
 into the findings, with the same canary grep as GB's. The repeat's other rules are the ones above. What the first run
 showed for them (shape, 0x43, decode, the order of arrival) is not taken on trust: the repeat must show them again.
+
+*(rev 9, A6 s1)* If cam1's repeat fails a pass rule (not a login), cam2 still runs in the same window: the data is
+the point of the window, and nothing on cam2 depends on cam1's verdict. At any `login_fail` or AUTH answer the window
+stops, as m1 says. *(rev 9, A6 s2)* The repeat runs from the revision-9 build, so its line carries the fields the
+amended rules read. *(rev 9, A6 s3)* The K2 sessions that follow are the cheapest place to measure the start lateness
+again (the 5 switch-on sessions per camera, no extra login, §7.1; `anchor_ms` exists only with sound on), which is one more reason for one go for both.
 
 **After a passing repeat**, the K2 check (§7.1) runs in the **same** go2rtc stop, as §7.1 says, if his go covers it.
 His go then names the whole window: about 25 minutes of no live view, detection or recording on both cameras, and
@@ -1076,6 +1214,11 @@ None of these reads the audio clock, the bitrate or the IDR interval, so neither
 cam2's 2-s IDR interval and cam1's 4-s one are both at most the consumer's 10-s window.
 The tool runs "this checkout's `ezviz_source`, unchanged", so it must run from the **revision-8 build**: D23 changes
 the helper, and D24 changes the argv's `-b:a` to 64000. That is why it follows the repeat (§7), not the first run.
+*(rev 9)* ~~unchanged~~ It runs from the **revision-9 build** (D26-D28 change the helper too), and it gains one read:
+for a switch-on session, the `aud` field of the session's end record (D28; the session's records are already read
+through `new()`), printed on the session line as `anchor_ms=<n> rebases=<n> one=<n> zero=<n> windows=<n>`. This
+needs no login and no log of go2rtc's. Its verdict on the start option (the list below) does not change; the
+`anchor_ms` bound is judged under S4 (§9), so a start lateness does not drop K2, and K2 does not hide one.
 
 **How:** on the laptop, in the same go2rtc stop as GB's probe, after it.
 - The helper is the build's package, unchanged, run by the snap's `bin/ezviz-source` wrapper under the snap's go2rtc
@@ -1144,9 +1287,24 @@ spec back.
   - *(rev 8, D23)* **the ratchet test:** `AudioTrack` with an injected clock, cam2's stand-in shape, and a 0.5-s hold
     after which the held frames arrive together. The lip-sync error after the hold equals the error before it
     (within 1 ms). Under the revision-7 rule it grows by about the hold (findings GB2 b).
+  - *(rev 9, D27)* a step of 0 counts `zero` and the frame is dropped as `late`; the `pair` shape (A6 I1) gives
+    `zero` = half its frames and fails D25's rule; a sub-512 glitch on cam1's shape counts one `one`.
+- *(rev 9, D26)* **The start window** (`AudioTrack`, injected clock; the shapes `1024` and cam2's stand-in, both
+  modes):
+  - **the start-lateness test:** the first frame held 142 ms and 255 ms (the frames behind it in order, as TCP
+    delivers), and the first picture held 255 ms: the lip-sync error over 5-50 s equals the on-time start's within
+    2 ms. Under the revision-8 rule it grows by about the hold (findings GB2 d);
+  - no real frame is written in the window, silence covers it, and the PTS written are strictly increasing through
+    the close; frames behind the floor at the close are dropped as `start`, never shifted;
+  - a window opens again after a gap, a video re-base and a D23 re-base, and `windows` counts them;
+  - with 40 ms of arrival jitter the anchor is within 5 ms of the exact one;
+  - `anchor_ms` is 0 for an on-time start and reports a deliberately late anchor (the mutant below) within 1 ms.
+- *(rev 9, D28)* **The end record's `aud`:** present with the switch on, absent with it off, integers only, the same
+  values as the end line; `ezviz-ledger.sh` prints its per-camera summary and reads an older record without it.
 - *(rev 8, D25)* **The probe's new fields:** `steps.top`, `steps.min`/`max` and `d23` for the shapes of findings GB2
   a, fed through `AudioDiag` as `test_probe.py` does today. `d23.rebases` equals a direct run of `AudioClock` over
-  the same timestamps.
+  the same timestamps. *(rev 9)* `d23.zero`, `one` and `resid_med`, and `start.first_ms`/`anchor_ms` for a first
+  frame held 0, 142 and 255 ms; `pair` fails the pass rule, `tick10` and `1024` pass it.
 - *(rev 8, D24)* **`test_constants_match_findings`:** D4's rule and the bitrate maximum over both GB lines equal the
   constants.
 - **The silence:** the pinned frame decodes as silence; the fill starts at the first IDR and at `AUDIO_GAP_S`, stops
@@ -1207,26 +1365,30 @@ spec back.
   - *(rev 8, D23)* the one-frame branch removed (cam2's shape and the ratchet test go red); the residual bound
     widened to a whole frame (the lost-frame test goes red); the residual not reset at an anchor.
   - *(rev 8, D24)* the test asserting that the two `chosen` lines agree, which GB's real lines fail.
+  - *(rev 9, D26)* the window's anchor taken from the window's **first** frame (the start-lateness test and S2 with a
+    late first frame go red); the snap restored in place of the drop; the window shortened to one frame. The S2m
+    anchor mutant (two frames late) moves into the new anchor path, where it must still fail S2.
+  - *(rev 9, D27)* `zero` not counted (the `pair` test goes red); `anchor_ms` always 0.
 
 ## 9. Acceptance steps
 
 | Step | Text | Who |
 |---|---|---|
 | S1 | Agent: on the laptop, the fake camera with audio runs through the built helper and go2rtc 1.9.14. go2rtc's producer for `cam1` lists a video media and an `audio, recvonly` MPEG4-GENERIC media. A decoding consumer gets ≥ 250 video frames and ≥ 140 audio frames in 10 s (rev 3, m6), with 0 decode errors. The fake camera saw exactly 1 login | agent |
-| S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode GB chose. *(rev 5)* Measured at two consumers: a fresh go2rtc consumer, and a recorded segment of the Frigate-shaped command with `preset-rtsp-generic`; with `-muxdelay 0` the second measured 25-32 ms (D17) | agent |
+| S2 | Agent: lip-sync on the fake camera. The audio click and the white frame land within 100 ms of each other in the consumer's output, in the `AUDIO_CLOCK` mode ~~GB chose~~ *(rev 9, A6 I4: the build's, D24)*. *(rev 5)* Measured at two consumers: a fresh go2rtc consumer, and a recorded segment of the Frigate-shaped command with `preset-rtsp-generic`; with `-muxdelay 0` the second measured 25-32 ms (D17). *(rev 9, A6 I4, C1 (3))* **On both cameras' shapes and with both late first frames:** the fake camera gains committed options for cam2's step shape (the stand-in of findings GB2, later the repeat's `steps.top`), the 0.5-s hold, and a late first audio frame (the audio due before `t0 + late` held and sent in order); S2 reads 24 s (clicks at 4, 12 and 20 s) and runs cam1's shape and cam2's, each on time, with the first frame 255 ms (cam1's GB value) and 142 ms (cam2's) late, and cam2's with the hold; each run within 100 ms at both consumers, and the helper's end line `anchor_ms` ≤ 40 (D27) | agent |
 | S3 | Agent: fail toward video on the fake camera, measured at **two consumers**: a fresh go2rtc consumer, and **Frigate's exact command shape**, one ffmpeg with the ~~`preset-rtsp-restream`~~ *(rev 5: `preset-rtsp-generic`, the input D14's mitigation gives a switch-on camera; findings R6)* input, a `preset-record-generic-audio-copy` segment output and `-r <fps> -f rawvideo` to a pipe, in the order `_get_ffmpeg_cmd` builds them, connected through every helper restart (rev 2, B2; rev 3, I2). (a) Switch on, but no 0x43 is sent: `published audio=silent`, the PMT and the codec go2rtc lists are the same as in an `audio=on` session, video as in W-23 S2. (b) Switch on, 0x43 sent, no audio frames for the first 20 s, then audio stops for 30 s mid-session: both consumers keep ≥ 20 fps with no video gap over 1 s, and the segments are complete; *(rev 5)* neither consumer logs a timestamp warning outside D19's 2-s start-up window *(rev 6, I6: except, until the plan has
 found its cause, at most 1 backward step of at most one AAC frame at the Frigate-shaped consumer where real audio
 hands over to the silence fill; D19)* *(rev 7, N1: ~~at most 1 backward step~~ the handover's shape instead: every
 such line in the 39-43 s window, on the audio stream, each a step back of at most one AAC frame, at most 16 in all,
 the fill's first burst; D19)*. (c) Malformed PT-104 packets and a 0x43 change are counted, and the video is unaffected. **(d) GATE (D14), before any hub step: the record output and the detect pipe of the Frigate-shaped ffmpeg survive N ≥ 3 helper restarts with audio on, including `on`→`silent`→`on`, with no muxer error, a segment at least every ~~12 s~~ *(rev 5, D15)* 20 s (10 s + the 2-s keyframe interval + 8 s for a restart's outage), no detect stall over *(rev 5, D15)* 10 s, and the detect pipe at ≥ 0.9 × its fps between restarts *(rev 6, m3: with the switch on, the verdict also names
 `on -> silent -> on` in P0 and has an `ok` P4 line, D22)*. If it fails, the plan's D14 mitigations are tried; if none passes, the spec comes back to review.** (e) Switch off: the exec line and the PMT are exactly today's video-only ones, ~~and the argv~~ *(rev 5, D18)* and the argv is the pinned switch-off list, today's plus `-analyzeduration 500000` and `-muxdelay 0` in their places | agent |
-| S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. ~~`AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it~~ *(rev 8, D24, D25: the repeat GB passed D25's step rule on both cameras; `AUDIO_CLOCK` and `AUDIO_BITRATE` equal D4's rule and the bitrate maximum over both lines; the fake camera has both cameras' step shapes, cam2's from the repeat's `steps.top`)*; tests compare them, as for TIMESTAMP_MODE. *(rev 5, D16)* The K2 check (§7.1) ran on both cameras: at least 10 sessions each, switch on and off, every session passing §7.1's list, the session lines in the findings; or K2 was dropped and the laptop gate ran again without it | agent |
+| S4 | Agent: GB passed on both real cameras. Its output lines are in the findings file, with no payload. ~~`AUDIO_CLOCK` equals its `chosen:` line, and the fake camera's audio shape matches it~~ *(rev 8, D24, D25: the repeat GB passed D25's step rule on both cameras *(rev 9: with 0 re-bases, `zero` 0, the residual's drift at least 1 hour to ±512, and `start.anchor_ms` ≤ 40)*; `AUDIO_CLOCK` and `AUDIO_BITRATE` equal D4's rule and the bitrate maximum over both lines; the fake camera has both cameras' step shapes, cam2's from the repeat's `steps.top`)*; tests compare them, as for TIMESTAMP_MODE. *(rev 5, D16)* The K2 check (§7.1) ran on both cameras: at least 10 sessions each, switch on and off, every session passing §7.1's list, the session lines in the findings; or K2 was dropped and the laptop gate ran again without it. *(rev 9, D27, D28)* Every switch-on K2 session's `anchor_ms` (its end record's `aud`) is ≤ 40, and the session lines give the spread per camera; a session over 40 fails S4 (the switch stays off, D9) and the spec comes back, without dropping K2 | agent |
 | S5 | Agent: the configure hook accepts `on`, `off` or unset for `ezviz.<name>.audio` and refuses anything else. The generator writes the audio argument only for cameras with `on`, keeps the ha-check prefix, and changes nothing else | agent |
 | S6 | Agent: on the hub, after the deploy and before any switch: both cameras show `published audio=off` *(rev 5, D21: read in the ledger's `published` record through `ezviz-ledger.sh`, `audio_last=off`; the hub's go2rtc log does not carry the line)*, camera fps as before, 1 login each. *(rev 3, m4)* A 60-second `ffmpeg -f lavfi -i sine=r=16000:d=60 -c:a aac -b:a <AUDIO_BITRATE> -f null -` under `time` on the hub, with the snap's ffmpeg, bounds the encode cost the same day, at no camera login; (user + sys) / 60 s is reported as the per-camera fraction of one core *(rev 4, n2)*. Then, in this order: the record `output_args` **and** the retention set per Q4, **in one Frigate restart** (D10, rev 3, I5b); the switch turned on for both cameras; go2rtc restarted on purpose. After that: `published audio=on aac/<rate>/<ch>` *(rev 5: the ledger's `published` record says `audio` `on`, `ezviz-ledger.sh` `audio_last=on`)*; exactly 1 `login_ok` per camera for that restart; camera fps unchanged; Frigate's detect ffmpeg running | agent |
 | S7 | Agent: recordings follow Q4. A new segment of each camera lists one AAC stream in an ffprobe (stream counts only; nothing played or kept). The kept segments follow the Q4 retention: for option 1, a 10-minute window with no motion and no review item leaves no segment in storage | agent |
 | S8 | Him: in Frigate's live view of each camera, unmute. You hear the room, and it matches the picture. Clap in front of it: you should not notice the sound coming before or after the picture (S2 holds the fake camera to 100 ms; rev 3, m6) | his ears |
 | S9 | Him: in Home Assistant, open each camera and unmute. You hear it. *(rev 3, I3)* Before his check, the agent records HA's `go2rtc:` configuration (present or absent, and its target: HA's own or our go2rtc) and the Frigate integration's WebRTC option (off on the hub on 2026-12-09), and which of §2.6's paths (a), (b) or (c) that gives | his ears |
-| S10 | Agent: a 24-hour soak with sound on. W-23 S8's video and login bounds hold, except the recordings-coverage bound when Q4 drops 24/7 video. Per camera, `skew_ms` in the end lines stays within ±200 ms (rev 3, m6). The CPU of the helper, its ffmpeg, go2rtc and Frigate's record ffmpeg is measured against the W-23 soak numbers and reported (§2.7). *(rev 5, D16)* **The K2 check again, on the hub:** every helper session of the soak, at least 10 per camera with the switch on (with go2rtc restarts on purpose, inside the deployed cap and named in his go, only if the soak's own sessions fall short), each with: its `published` record `audio=on` (D21); go2rtc's producer medias exactly H265 + MPEG4-GENERIC/<AUDIO_RATE>; an ffprobe through the hub's go2rtc showing hevc at the camera's size and fps and `aac` at `<AUDIO_RATE>`/`<AUDIO_CHANNELS>`; Frigate's `camera_fps` for the camera at least 0.9 × its fps (§7.1's decode bound, read from Frigate's own count instead of a second HEVC decode on the hub). The hub's helper ffmpeg keeps logging at error to `/dev/null`, so the hub part cannot see a "could not find codec parameters" line; the consumer-side checks stand in for it. The switch-off sessions on the hub are S6's, one per camera, checked the same way without audio. Any failure: K2 is dropped in a new build (D16) | agent |
+| S10 | Agent: a 24-hour soak with sound on. W-23 S8's video and login bounds hold, except the recordings-coverage bound when Q4 drops 24/7 video. Per camera, `skew_ms` in the end lines stays within ±200 ms (rev 3, m6). *(rev 9, D28: read in the end records' `aud` through `ezviz-ledger.sh`, since the hub's go2rtc never shows the end line; and per session `anchor_ms` ≤ 40, `zero` 0, and the sessions' summed `rebases` and `windows` reported per hour, A6 C1 (5))* The CPU of the helper, its ffmpeg, go2rtc and Frigate's record ffmpeg is measured against the W-23 soak numbers and reported (§2.7). *(rev 5, D16)* **The K2 check again, on the hub:** every helper session of the soak, at least 10 per camera with the switch on (with go2rtc restarts on purpose, inside the deployed cap and named in his go, only if the soak's own sessions fall short), each with: its `published` record `audio=on` (D21); go2rtc's producer medias exactly H265 + MPEG4-GENERIC/<AUDIO_RATE>; an ffprobe through the hub's go2rtc showing hevc at the camera's size and fps and `aac` at `<AUDIO_RATE>`/`<AUDIO_CHANNELS>`; Frigate's `camera_fps` for the camera at least 0.9 × its fps (§7.1's decode bound, read from Frigate's own count instead of a second HEVC decode on the hub). The hub's helper ffmpeg keeps logging at error to `/dev/null`, so the hub part cannot see a "could not find codec parameters" line; the consumer-side checks stand in for it. The switch-off sessions on the hub are S6's, one per camera, checked the same way without audio. Any failure: K2 is dropped in a new build (D16) | agent |
 
 ## 10. Risks
 
@@ -1242,6 +1404,14 @@ the fill's first burst; D19)*. (c) Malformed PT-104 packets and a 0x43 change ar
   *(rev 8)* GB's 3-minute skew medians moved 12 ms on cam1 and 0.2 ms on cam2. With D23, cam2's sound follows the
   frame count as cam1's does, so both drift only by the audio clock's own rate. Without D23, cam2 would also ratchet
   with arrival (D23's *Why*), which S10's `skew_ms` would show as a delay that only grows.
+  *(rev 9)* If cam2's stamping clock and its sample clock disagree, D23's residual drifts and re-bases at ±512; each
+  re-base then opens a D26 window (about 1 s of silence) and re-anchors, which acts as a periodic re-anchor at a 32-ms
+  error. The repeat GB bounds how often (D25: at least 1 hour to ±512); S10 counts `rebases` and `windows` per hour.
+- *(rev 9)* **R4b. The start lateness is larger, or more varied, on some sessions than the window can see** (C1).
+  D26 anchors on the least-late frame of 1 s; a camera that sends everything late for longer than that, or whose
+  audio is late against its video by a fixed amount, is not corrected (a fixed offset is the camera's own and no
+  arrival rule can see it). `anchor_ms` (D27) bounds what the window can measure, in GB's repeat, in every K2 session
+  and in S10; S8 (his ears) is the check for a fixed offset.
 - **R5. HA plays without sound** on §2.6 path (c), the Frigate integration's WebRTC option (off on the hub today), or
   on path (b) if that go2rtc lacks ffmpeg with Opus. *(rev 3, I3)* Fallback: turn the integration's WebRTC option off
   (HA then plays HLS with AAC), or add an operator stream with `#audio=opus` in our go2rtc for that camera and accept
@@ -1366,6 +1536,17 @@ R7's data run), and it is the follow-up the plan's Task 11 data run is kept for.
   in 3 minutes.
 - *(rev 8)* D24's 64 kbit/s on cam1: S2 and the K2 check run at it on the laptop, and S6 measures the hub's encode
   at it. Whether a listener hears a difference from 32 kbit/s is not checked, and is not a requirement.
+- *(rev 9)* **Whether every session starts late, and by how much.** GB's 255 ms (cam1) and 142 ms (cam2) are one
+  session each; for cam2 the 142 ms is the lateness of the probe's first frame, which the helper would have dropped
+  (it came 1 ms before the first IDR), so it approximates the helper's anchor frame [UNVERIFIED for that frame]. The
+  repeat's `start.first_ms` and `anchor_ms` (1 session per camera) and the 5 switch-on K2 sessions' `anchor_ms` per
+  camera measure it: 6 sessions per camera before the deploy, then every session of S10.
+- *(rev 9)* **D26 on real arrival.** The window is shown in simulation and end to end on the fake camera with the
+  late first frames modelled as A6's `RV8_FIRST_LATE` (a burst at `t0 + late`). How the real cameras deliver their
+  first second is not known beyond GB's two numbers.
+- *(rev 9)* **The rounding alternative to D23, if the residual drifts.** PTS = the anchor + 5760 × round((stamp −
+  first stamp) / 1024): the stamps hold the sync, and a drift shows as an occasional step of 0 frames (a drop) or
+  2 frames (a 64-ms hole). Not prototyped; only if the repeat's `resid_med` shows a drift under 1 hour to ±512.
 
 ## 14. Builder check (rev 2)
 
@@ -1431,3 +1612,37 @@ A1. Verdict: revise. Revision 3 takes all of it:
   m6 (S1 ≥ 140 frames; S8 and S10 tightened to the 100-200 ms that lip-sync needs), m7 (§2.2 wording, the WebRTC
   MIME-map citation with G722), m8 (the argv and silent-frame tests use the snap's ffmpeg).
 - **Minor, skipped:** none.
+
+## 17. Spec review of 38b10ce (A6) and what revision 9 did (rev 9)
+
+Review: `docs/superpowers/reviews/2026-12-11-w25-spec8-review.md` on `review/w25-spec8` (51e51bc), slot 13. Verdict:
+REVISE. Each finding was checked against its source before it was taken:
+- **C1 (blocker), taken.** The identity shared − arrival = skew720 / 720000 s follows from `probe.py`'s skew720
+  (`45·ts − 8·v` wrapped, minus `720000·(t − t_v)`) and `audio.py`'s two anchors (`vpts + d/8`, `vpts + (now −
+  t_v)·90000`); the two values are GB's lines (findings "GB."). The inheritance was reproduced with the built
+  `AudioTrack` (GB2 d: 111/226 ms in my arrival model, A6's 162/290 ms in its own). Revision 9: D26 (constraint 2),
+  S2's late-first-frame runs with a committed fake-camera option (3), `start` in the repeat and `anchor_ms` in every
+  switch-on K2 session through D28 (4), S10 through D28 (5), and §5.2, D24's *Why*, R4b and §13 (1).
+  - **Where revision 9 differs:** constraint 2's direction anchors each frame against the **latest** picture. D26
+    takes the least-late picture of the window as well: the latest picture's own lateness otherwise enters the
+    anchor (19.9 ms against 0.4 ms with 40 ms of jitter, GB2 d). Constraint 4 asked for the K2 sessions to report the
+    lateness; K2's go2rtc writes its log to `/dev/null`, so they report it through the end record (D28), not the end
+    line. Constraint 4's "10 sessions per camera" is 5 with sound on, since `anchor_ms` needs sound.
+- **I1, taken.** `AudioClock.pts` returns the same position for a step of 0 (`audio.py`), and `AudioTrack` drops the
+  frame as `late`. `zero` is counted (D27) and must be 0 in the repeat (§7); a §8 test fails `pair`.
+- **I2, taken.** 0 re-bases in the repeat, and the residual's drift extrapolated to ±512 must take at least 1 hour
+  (§7 gives the reason). With D26 a re-base no longer ratchets: it opens a window, so its cost is about 1 s of
+  silence, not a lasting offset; that sets the 1-hour bound.
+- **I3, taken.** D27's counters on the end line, and D28 to read them on the hub.
+- **I4, taken.** S2's row (§9).
+- **n1, taken** (§5.2: the residual is against the written position). **n2, taken** (§7: W-33's ceiling).
+- **s1-s3, taken** (§7). s1: cam2 still runs after a failed cam1 repeat, unless a login fails.
+- **The findings' "jitter 0" reading**, corrected in `docs/w25-findings.md` "GB." (A6 §1).
+- **Found while doing this, not in A6:** revision 8's S10 `skew_ms` bound had nothing to read on the hub (the end line
+  never reaches the hub's log, §2.4); D28 gives it the end record.
+- **What the build changes on top of A6's list** (§3 of A6, which stays right for D23 and D24): `audio.py` D26 and
+  D27; `constants.py` `AUDIO_ANCHOR_S`; `main.py` the end line and `aud` (D28); `ledger`'s readers unchanged (they
+  ignore the key); `ezviz-ledger.sh` the summary; `k2_check.py` the `aud` read; `probe.py` `start` and the `d23`
+  additions; `fakecam.py` the late-first-frame option; `serve-ezviz-audio.test.sh` S2's runs; `test_audio.py` the
+  tests of §8.
+

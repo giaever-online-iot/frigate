@@ -1,0 +1,117 @@
+lock wait 16:08:15+01:00
+lock taken 16:12:23+01:00
+=== cam1:arrival:0:-:S1,S2 S1 15:12:23 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+ok   - S1: switch on -> go2rtc lists video H265 + audio MPEG4-GENERIC/16000; a consumer gets >= 250 video and >= 140 audio frames in 10 s, 0 decoder errors once synced on a keyframe; 1 login [producer medias=[audio, recvonly, MPEG4-GENERIC/16000|video, recvonly, H265]; consumer, 10 s from its first decoded frame: video=250 audio=155 frames, decoder errors after it=0 (join errors before it=147, lead-in 2.000 s, first frame key=1); fake logins_ok=1; helper 'published audio=on' lines=1; ledger: attempt login_ok published stop]
+ok   - S1: the helper said published audio=on aac/16000/1 (in go2rtc's log)
+ok   - S1: teardown, groups empty
+proto9-counters frames=200 silent=17 gaps=0 drops={'window': 16, 'start': 1} rebases=0 late_meta=0 skew_ms=7 one=0 zero=1 rmin=0 rmax=0 windows=1 anchor_ms=0
+=== cam1:arrival:0:-:S1,S2 S2 15:13:00 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.903156 s, click 3.870688 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/151/102; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.903156 s, click 3.870688 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/151/102; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=374 silent=17 gaps=0 drops={'window': 16, 'start': 1} rebases=0 late_meta=0 skew_ms=24 one=0 zero=1 rmin=0 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== tick10:arrival:0:-:S1,S2 S1 15:13:38 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+ok   - S1: switch on -> go2rtc lists video H265 + audio MPEG4-GENERIC/16000; a consumer gets >= 250 video and >= 140 audio frames in 10 s, 0 decoder errors once synced on a keyframe; 1 login [producer medias=[audio, recvonly, MPEG4-GENERIC/16000|video, recvonly, H265]; consumer, 10 s from its first decoded frame: video=250 audio=150 frames, decoder errors after it=0 (join errors before it=0, lead-in 0.000 s, first frame key=1); fake logins_ok=1; helper 'published audio=on' lines=1; ledger: attempt login_ok published stop]
+ok   - S1: the helper said published audio=on aac/16000/1 (in go2rtc's log)
+ok   - S1: teardown, groups empty
+proto9-counters frames=200 silent=17 gaps=0 drops={'window': 16, 'start': 1} rebases=0 late_meta=0 skew_ms=7 one=216 zero=1 rmin=-64 rmax=64 windows=1 anchor_ms=0
+=== tick10:arrival:0:-:S1,S2 S2 15:14:03 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.902989 s, click 3.87025 s, -33 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/151/102; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.902989 s, click 3.87025 s, -33 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/151/102; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=373 silent=17 gaps=0 drops={'window': 16, 'start': 1} rebases=0 late_meta=0 skew_ms=0 one=389 zero=1 rmin=-64 rmax=64 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== cam1:arrival:0.255:-:S2 S2 15:14:41 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023625 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.836922 s, click 3.798 s, -39 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/101; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023625 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.836922 s, click 3.798 s, -39 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/101; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=371 silent=20 gaps=0 drops={'window': 20, 'start': 1} rebases=0 late_meta=0 skew_ms=24 one=0 zero=1 rmin=0 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== cam1:shared:0.255:-:S2 S2 15:15:20 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "shared" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.06 s, audio-video 60 ms; Frigate-shaped (generic) recorded segment 1: white 3.744078 s, click 3.768312 s, 24 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/146/283; AUDIO_CLOCK=shared
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.06 s, audio-video 60 ms; Frigate-shaped (generic) recorded segment 1: white 3.744078 s, click 3.768312 s, 24 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/146/283; AUDIO_CLOCK=shared]
+ok   - S2: teardown, groups empty
+proto9-counters frames=371 silent=20 gaps=0 drops={'window': 20} rebases=0 late_meta=0 skew_ms=40 one=0 zero=1 rmin=0 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.060 offset +60 ms;white 12.000 click 12.060 offset +60 ms;white 20.000 click 20.060 offset +60 ms;
+=== tick10:arrival:0.142:-:S2 S2 15:16:00 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 3.72 s, click 3.703813 s, audio-video -16 ms; Frigate-shaped (generic) recorded segment 1: white 4.031944 s, click 4.000063 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=84/13/122; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 3.72 s, click 3.703813 s, audio-video -16 ms; Frigate-shaped (generic) recorded segment 1: white 4.031944 s, click 4.000063 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=84/13/122; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=380 silent=17 gaps=0 drops={'window': 18} rebases=0 late_meta=0 skew_ms=8 one=397 zero=1 rmin=-128 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 3.720 click 3.704 offset -16 ms;white 11.720 click 11.704 offset -16 ms;white 19.720 click 19.704 offset -16 ms;
+=== tick10:arrival:0.255:-:S2 S2 15:16:41 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023813 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.840244 s, click 3.800625 s, -40 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/102; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023813 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.840244 s, click 3.800625 s, -40 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/102; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=372 silent=20 gaps=0 drops={'window': 20, 'start': 1} rebases=0 late_meta=0 skew_ms=8 one=392 zero=1 rmin=-128 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== tick10:arrival:0:stall:S2 S2 15:17:20 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.02375 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 4.032167 s, click 4.000063 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/12/163; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.02375 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 4.032167 s, click 4.000063 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/12/163; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=375 silent=17 gaps=0 drops={'window': 16, 'start': 1} rebases=0 late_meta=0 skew_ms=8 one=391 zero=1 rmin=-64 rmax=64 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== cam1:arrival:0.255:-:S3a,S3c,S3e S3a 15:17:59 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+ok   - S3(a): --no-desc43 -> the helper says published audio=silent aac/16000/1; video as in S1 (>= 250 frames in 10 s, 0 decoder errors once synced) [silent lines=1 video=250 audio=155 errors after sync=0 (join 147, lead-in 2.000 s) medias=[audio, recvonly, MPEG4-GENERIC/16000|video, recvonly, H265]]
+ok   - S3a: teardown, groups empty
+proto9-counters frames=0 silent=217 gaps=0 drops={'nometa': 218} rebases=0 late_meta=0 skew_ms=-16 one=0 zero=0 rmin=0 rmax=0 windows=0 anchor_ms=0
+=== cam1:arrival:0.255:-:S3a,S3c,S3e S3c 15:18:27 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+ok   - S3(c): --bad-aac-every 10 --desc43-change-at 20 -> the end line counts drops=shape:N (N > 0) and mutation:1; video as S1 (>= 750 frames in 30 s, 0 decoder errors once synced) [end: ezviz-source cam1: stop audio frames=263 silent=237 gaps=1 drops=shape:53,size:0,nometa:195,late:0,mutation:1 rebases=0 skew_ms=-25 late_meta=0 errors=0; video=750 audio=439 errors after sync=0 (join 147, lead-in 2.000 s)]
+ok   - S3c: teardown, groups empty
+proto9-counters frames=263 silent=237 gaps=1 drops={'window': 18, 'start': 1, 'mutation': 1, 'nometa': 195} rebases=0 late_meta=0 skew_ms=-25 one=0 zero=1 rmin=0 rmax=0 windows=1 anchor_ms=0
+=== cam1:arrival:0.255:-:S3a,S3c,S3e S3e 15:19:17 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+ok   - S3(e): the generator's line for the camera equals origin/main's [head: exec:/tmp/tmp.8GIsfaIwfM/S3e/snap/bin/ezviz-source cam1 {output}#killsignal=15#killtimeout=5|video; origin/main: exec:/tmp/tmp.8GIsfaIwfM/S3e/snap/bin/ezviz-source cam1 {output}#killsignal=15#killtimeout=5|video]
+ok   - S3(e): switch off -> /proc/<ffmpeg>/cmdline equals child_argv(ff, url, "rtp"); the helper says published audio=off [helper 4162380 ffmpeg 4162401 url rtsp://127.0.0.1:59613/...; ]
+ok   - S3e: teardown, groups empty
+ok   - S3(e): the first PMT on the wire (switch off) is mpegts.PMT, video only [1 02b0120001c10000e100f00024e100f0002f006ee7; helper: ezviz-source cam1: attempt attempt 1/60 in window ezviz-source cam1: login_ok ezviz-source cam1: published audio=off ezviz-source cam1: stop ]
+ok   - S3e2: teardown, groups empty
+lock released 16:19:43+01:00

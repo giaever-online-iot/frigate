@@ -1,0 +1,144 @@
+none 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+none 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+none 1024 arrival win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=3
+none 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+none 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+none 1024 shared win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+none tick10 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=937 drops={} mono=True
+none tick10 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+none tick10 arrival win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=3
+none tick10 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+none tick10 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+none tick10 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.142 1024 arrival built lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=0 drops={} mono=True
+alate:0.142 1024 arrival D23 lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=0 drops={} mono=True
+alate:0.142 1024 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=3
+alate:0.142 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.73s rebases=0 drops={'window': 10, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.21s rebases=0 drops={'window': 33, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 shared built lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=0 drops={} mono=True
+alate:0.142 1024 shared D23 lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=0 drops={} mono=True
+alate:0.142 1024 shared win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.73s rebases=0 drops={'window': 10, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.21s rebases=0 drops={'window': 33, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.142 tick10 arrival built lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=936 drops={} mono=True
+alate:0.142 tick10 arrival D23 lip med= 111.4 max|.|= 111.4 ms first_real@ 0.03s rebases=0 drops={} mono=True
+alate:0.142 tick10 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=3
+alate:0.142 tick10 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.73s rebases=0 drops={'window': 10, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.142 tick10 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.25s rebases=0 drops={'window': 18, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.142 tick10 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.21s rebases=0 drops={'window': 33, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.255 1024 arrival built lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+alate:0.255 1024 arrival D23 lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+alate:0.255 1024 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=3
+alate:0.255 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'window': 12} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.33s rebases=0 drops={'window': 35, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 shared built lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+alate:0.255 1024 shared D23 lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+alate:0.255 1024 shared win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'window': 12} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.33s rebases=0 drops={'window': 35, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+alate:0.255 tick10 arrival built lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=937 drops={} mono=True
+alate:0.255 tick10 arrival D23 lip med= 226.0 max|.|= 226.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+alate:0.255 tick10 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=3
+alate:0.255 tick10 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'window': 12} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.255 tick10 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'window': 20, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+alate:0.255 tick10 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.33s rebases=0 drops={'window': 35, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+vlate:0.255 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=1 drops={'nometa': 4} mono=True
+vlate:0.255 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=1 drops={'nometa': 4} mono=True
+vlate:0.255 1024 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=3
+vlate:0.255 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'nometa': 4, 'window': 8} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.40s rebases=0 drops={'nometa': 4, 'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=1 drops={'nometa': 4} mono=True
+vlate:0.255 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=1 drops={'nometa': 4} mono=True
+vlate:0.255 1024 shared win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'nometa': 4, 'window': 8} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.40s rebases=0 drops={'nometa': 4, 'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+vlate:0.255 tick10 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=933 drops={'nometa': 4} mono=True
+vlate:0.255 tick10 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.29s rebases=1 drops={'nometa': 4} mono=True
+vlate:0.255 tick10 arrival win1-audio lip med= -4.0 max|.|= 4.0 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=932 r=[-32,96] windows=1 anchor_ms=3
+vlate:0.255 tick10 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.80s rebases=0 drops={'nometa': 4, 'window': 8} mono=True one=932 r=[-32,96] windows=1 anchor_ms=0
+vlate:0.255 tick10 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.37s rebases=0 drops={'nometa': 4, 'window': 16, 'start': 1} mono=True one=932 r=[-32,96] windows=1 anchor_ms=0
+vlate:0.255 tick10 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.40s rebases=0 drops={'nometa': 4, 'window': 32, 'start': 1} mono=True one=932 r=[-32,96] windows=1 anchor_ms=0
+jit:0.040 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+jit:0.040 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+jit:0.040 1024 arrival win1-audio lip med= -19.9 max|.|= 19.9 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=18
+jit:0.040 1024 arrival win0.5-two lip med= -0.4 max|.|= 0.4 ms first_real@ 0.67s rebases=0 drops={'window': 9, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=1
+jit:0.040 1024 arrival win1-two lip med= -0.4 max|.|= 0.4 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 1024 arrival win2-two lip med= -0.4 max|.|= 0.4 ms first_real@ 2.14s rebases=0 drops={'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+jit:0.040 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+jit:0.040 1024 shared win1-audio lip med= -19.9 max|.|= 19.9 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 1024 shared win0.5-two lip med= -0.4 max|.|= 0.4 ms first_real@ 0.67s rebases=0 drops={'window': 9, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 1024 shared win1-two lip med= -0.4 max|.|= 0.4 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 1024 shared win2-two lip med= -0.4 max|.|= 0.4 ms first_real@ 2.14s rebases=0 drops={'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+jit:0.040 tick10 arrival built lip med= 38.9 max|.|= 38.9 ms first_real@ 0.03s rebases=935 drops={} mono=True
+jit:0.040 tick10 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+jit:0.040 tick10 arrival win1-audio lip med= -19.9 max|.|= 19.9 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=18
+jit:0.040 tick10 arrival win0.5-two lip med= -0.4 max|.|= 0.4 ms first_real@ 0.67s rebases=0 drops={'window': 9, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=1
+jit:0.040 tick10 arrival win1-two lip med= -0.4 max|.|= 0.4 ms first_real@ 1.18s rebases=0 drops={'window': 17, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+jit:0.040 tick10 arrival win2-two lip med= -0.4 max|.|= 0.4 ms first_real@ 2.14s rebases=0 drops={'window': 32, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+stall 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+stall 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+stall 1024 arrival win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=161
+stall 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+stall 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+stall 1024 shared win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+stall tick10 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=937 drops={} mono=True
+stall tick10 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+stall tick10 arrival win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=161
+stall tick10 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+stall tick10 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+stall tick10 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=936 r=[-128,0] windows=1 anchor_ms=0
+gap 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+gap 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+gap 1024 arrival win1-audio lip med= -6.5 max|.|= 6.5 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 2} mono=True one=0 r=[0,0] windows=2 anchor_ms=3
+gap 1024 arrival win0.5-two lip med= 0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 arrival win1-two lip med= 0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 arrival win2-two lip med= 0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 64} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+gap 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+gap 1024 shared win1-audio lip med= -6.5 max|.|= 6.5 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 2} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 shared win0.5-two lip med= 0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 shared win1-two lip med= 0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 1} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap 1024 shared win2-two lip med= 0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 64} mono=True one=0 r=[0,0] windows=2 anchor_ms=0
+gap tick10 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=905 drops={} mono=True
+gap tick10 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+gap tick10 arrival win1-audio lip med= -6.5 max|.|= 6.5 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 2} mono=True one=903 r=[-128,0] windows=2 anchor_ms=3
+gap tick10 arrival win0.5-two lip med= 0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 16, 'start': 1} mono=True one=903 r=[-128,0] windows=2 anchor_ms=0
+gap tick10 arrival win1-two lip med= 0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 32, 'start': 1} mono=True one=903 r=[-128,0] windows=2 anchor_ms=0
+gap tick10 arrival win2-two lip med= 0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 64} mono=True one=903 r=[-128,0] windows=2 anchor_ms=0
+lost 1024 arrival built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+lost 1024 arrival D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+lost 1024 arrival win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=3
+lost 1024 arrival win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 arrival win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 arrival win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 shared built lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+lost 1024 shared D23 lip med= 34.0 max|.|= 34.0 ms first_real@ 0.03s rebases=1 drops={} mono=True
+lost 1024 shared win1-audio lip med= -4.6 max|.|= 4.6 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 shared win0.5-two lip med= -0.1 max|.|= 0.1 ms first_real@ 0.61s rebases=0 drops={'window': 8, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 shared win1-two lip med= -0.1 max|.|= 0.1 ms first_real@ 1.12s rebases=0 drops={'window': 16, 'start': 1} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost 1024 shared win2-two lip med= -0.1 max|.|= 0.1 ms first_real@ 2.08s rebases=0 drops={'window': 32} mono=True one=0 r=[0,0] windows=1 anchor_ms=0
+lost tick10 arrival built lip med= 7.3 max|.|= 34.0 ms first_real@ 0.03s rebases=931 drops={} mono=True
+lost tick10 arrival D23 lip med= -1.9 max|.|= 34.0 ms first_real@ 0.03s rebases=2 drops={} mono=True
+lost tick10 arrival win1-audio lip med= -5.6 max|.|= 5.6 ms first_real@ 1.12s rebases=1 drops={'window': 32, 'start': 2} mono=True one=934 r=[-128,64] windows=2 anchor_ms=3
+lost tick10 arrival win0.5-two lip med= -0.5 max|.|= 0.5 ms first_real@ 0.61s rebases=1 drops={'window': 16, 'start': 2} mono=True one=934 r=[-128,64] windows=2 anchor_ms=1
+lost tick10 arrival win1-two lip med= -0.0 max|.|= 0.1 ms first_real@ 1.12s rebases=1 drops={'window': 32, 'start': 1} mono=True one=934 r=[-128,64] windows=2 anchor_ms=0
+lost tick10 arrival win2-two lip med= -0.0 max|.|= 0.1 ms first_real@ 2.08s rebases=1 drops={'window': 64} mono=True one=934 r=[-128,64] windows=2 anchor_ms=0

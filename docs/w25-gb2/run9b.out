@@ -1,0 +1,23 @@
+rerun after the zero-count fix; lock wait 16:20:20+01:00
+lock taken 16:22:18+01:00
+=== cam1:arrival:0.255:-:S2 S2 15:22:18 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023813 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.839956 s, click 3.800375 s, -40 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/107; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023813 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 3.839956 s, click 3.800375 s, -40 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/148/107; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=372 silent=20 gaps=0 drops={'window': 20, 'start': 1} rebases=0 late_meta=0 skew_ms=8 one=0 zero=0 rmin=0 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+=== tick10:arrival:0.142:-:S2 S2 15:23:01 AUDIO_BITRATE = 64000 AUDIO_CLOCK = "arrival" proto9=1
+ok   - tools extracted from the snap file (ffmpeg, ffprobe, go2rtc)
+ok   - go2rtc from the snap file is 1.9.14 [go2rtc version 1.9.14 (b5948cf) linux/amd64]
+ok   - media: clip (make_es), 10-s 440 Hz tone, S2 click pair (make_av_click at 4 s, 8 s long) [2709747 41584 671058 1983 bytes]
+ok   - K1 self-check (spec D19; rev 5, I6): 6 lines; 1026 and the first unset line excused; 644782->644780 (40.3 s, 2 ticks) is the handover; 3 count
+evidence - S2: fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 4.032111 s, click 4.000188 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/13/121; AUDIO_CLOCK=arrival
+ok   - S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [fresh consumer: white frame 4.0 s, click 4.023875 s, audio-video 24 ms; Frigate-shaped (generic) recorded segment 1: white 4.032111 s, click 4.000188 s, -32 ms; segments: 2; stderr lines fresh/frigate/segment analysis=0/13/121; AUDIO_CLOCK=arrival]
+ok   - S2: teardown, groups empty
+proto9-counters frames=375 silent=17 gaps=0 drops={'window': 18} rebases=0 late_meta=0 skew_ms=8 one=392 zero=0 rmin=-128 rmax=0 windows=1 anchor_ms=0
+clicks v.txt: white 4.000 click 4.024 offset +24 ms;white 12.000 click 12.024 offset +24 ms;white 20.000 click 20.024 offset +24 ms;
+lock released 16:23:43+01:00

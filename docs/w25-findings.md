@@ -581,10 +581,12 @@ What it shows:
 - The sound itself is good on both cameras: RFC 3640 shape every time, no extension, 0 decode errors, and the
   decoded time within 1 % of the session (0.4 % and 0.6 %). The 0x43 always comes before the first IDR, so
   `audio=silent` should not be expected at start on either camera.
-- cam2's audio RTP timestamps do not step by 1024 samples per AU. Their steps are constant (jitter 0), but they are
-  not 1024, and their base is far from the video's (skew720 about 1.05e9). The probe's histogram counts only `1024`
+- cam2's audio RTP timestamps do not step by 1024 samples per AU. ~~Their steps are constant (jitter 0), but they are
+  not 1024,~~ *(corrected 2026-12-11, spec rev 9: `jitter` is a subset of the `1024` steps (probe.py, `AudioDiag`), so with
+  2797 `other` steps it is 0 by construction and says nothing about constancy; GB2 a shows the mean step is 1024)* They are
+  not 1024 each, and their base is far from the video's (skew720 about 1.05e9). The probe's histogram counts only `1024`
   or `other`, so the actual step size is not recorded. A 90 kHz audio clock (5760 per AU) would fit, but that is
-  unverified.
+  unverified. *(GB2 a rules it out.)*
 - The two cameras disagree on `AUDIO_CLOCK` (shared vs arrival), `AUDIO_BITRATE` (32000 vs 64000) and the IDR
   interval (4 s vs 2 s). Task 15's `test_constants_match_findings` asserts that the two lines agree, so the build's
   single set of constants cannot hold both cameras.
@@ -697,6 +699,62 @@ What it shows:
   time to time, and an anchor that lands there takes a wrong "shared" epoch. GB2 a rules this shape out for cam2,
   and D24 keeps `arrival`.
 
+
+### GB2 d. The start lateness (spec rev 9, C1, D26-D27), laptop, 2026-12-11
+
+Review A6 (`review/w25-spec8` 51e51bc) found it in GB's lines: skew720 `first − first_med` is −183446 on cam1
+(−254.8 ms) and −102339 on cam2 (−142.1 ms), so each camera's first audio frame of the session arrived that much late
+against the video. The built helper anchors on that frame. Prototype of the fix: `docs/w25-gb2/proto9.py` (D23 plus a
+1-s start window anchored on the least-late frame against the least-late picture, and a drop instead of the snap).
+
+**Simulation** (`sim9.py`, output `sim9.out`; system python3 3.12 `-I`, the built `ezviz_source` of this branch, the
+same helper as c21b3db). Median lip-sync error over 5-50 s, written PTS minus the frame's true capture time, arrival
+jitter 0-8 ms (40 ms in `jit`):
+
+| scenario | built (and built + D23) | D26 window 1 s (both minima) | window, A6's latest-picture form |
+|---|---|---|---|
+| on time, `1024` and `tick10`, both modes | 34.0 ms | −0.1 ms | −4.6 ms |
+| first audio 142 ms late | **111.4 ms** | −0.1 ms | −4.0 ms |
+| first audio 255 ms late | **226.0 ms** | −0.1 ms | −4.0 ms |
+| first picture 255 ms late | 34.0 ms | −0.1 ms | −4.0 ms |
+| 40 ms arrival jitter | 34.0 ms (`tick10` built 38.9) | −0.4 ms | **−19.9 ms** |
+| 0.5-s hold every 20 s | 34.0 ms | −0.1 ms | −4.6 ms |
+| 2-s audio gap at 20 s | 34.0 ms | +0.1 ms (2 windows) | −6.5 ms |
+| one lost frame (`tick10`: 1 re-base) | ≤ 34.0 ms | −0.0 ms (2 windows) | −5.6 ms |
+
+The output PTS were strictly increasing in every run. The 0.5- and 2-s windows gave the same numbers as 1 s, within 0.1 ms. A6's own
+model of the late first frame gives 162/290 ms for the built rule (its `rv_first.py`); the two models differ in their
+arrival spread, and both show the inheritance.
+
+**End to end** (`e2e9.sh`, output `run9.out` and `run9b.out`): `serve-ezviz-audio.test.sh` scenarios via `W25_ONLY`
+in a detached throwaway tree `.worktrees/w25-rv9` at 38b10ce, with A6's `rv8-run.diff` minus its `audio.py` hunks
+(the fake's cam2 shape, hold and late first audio, `W25_S2_T=24`, `AUDIO_BITRATE = 64000`) and `proto9.py` appended to
+`audio.py` (`patch_proto9.py`). Under the suite lock 16:12:23-16:19:43 and 16:22:18-16:23:43 +01:00, one run at a
+time. Every scenario passed:
+
+| shape, clock, first audio late, hold | S2 fresh 4 / 12 / 20 s | S2 recording | prototype's counters |
+|---|---|---|---|
+| cam1, arrival, 0 | +24 / +24 / +24 | −32 | window 16, start 1, rebases 0, anchor_ms 0 |
+| tick10, arrival, 0 | +24 / +24 / +24 | −33 | one 389, resid −64..64, rebases 0 |
+| cam1, arrival, 255 ms | +24 / +24 / +24 | −39 (rerun −40) | window 20, anchor_ms 0 |
+| cam1, shared, 255 ms | +60 / +60 / +60 | +24 | window 20 |
+| tick10, arrival, 142 ms | −16 / −16 / −16 (white at 3.72 s; rerun +24) | −32 (rerun −32) | one 392-397, resid −128..0 |
+| tick10, arrival, 255 ms | +24 / +24 / +24 | −40 | window 20, start 1 |
+| tick10, arrival, 0, 0.5-s hold | +24 / +24 / +24 | −32 | rebases 0 |
+
+A6's same runs with the built anchor: +320 / +349 ms (cam1, 255 ms, arrival), +320 / +351 ms (shared), +190 / +226 ms
+(tick10, 142 ms), all FAIL. S1 (cam1 and tick10: 250 video / 155 and 150 audio frames in 10 s, 1 login), S3(a),
+S3(c) and S3(e) passed with the prototype. The first run's counters showed `zero=1` in every session: the prototype
+counted the window's first frame against itself (a step of 0 by construction). Fixed in `proto9.py` (the first
+frame's position is set, not stepped); the two reruns (`run9b.out`) show `zero=0` and the same lip-sync, and
+`sim9.out` is unchanged by the fix.
+
+What it shows:
+- With the window, a late first frame no longer reaches the session: lip-sync is the on-time number in both modes.
+- The pipeline's own offset with the window's anchor is +24 ms fresh and −32 to −40 ms in the recording (it was +60 /
+  +25-32 ms with the built anchor, which carried the floor's snap). That sets D27's 40-ms bound.
+- Not shown: the S2m mutant and the other mutants against the new code path (the build's), and anything on real
+  arrival beyond GB's two numbers.
 
 ## What these runs do not show
 
