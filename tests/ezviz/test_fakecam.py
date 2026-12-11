@@ -79,11 +79,28 @@ class FakeCamTests(unittest.TestCase):
                 list(st.iter_packets(max_packets=1))
         s = json.loads(stats.read_text())
         self.assertEqual(sorted(s), sorted(["connects", "logins_ok", "logins_rejected", "keepalives",
-                                            "media_sessions", "attempt_on_disk_at_accept", "no_video_at"]))
+                                            "media_sessions", "attempt_on_disk_at_accept", "no_video_at",
+                                            "logouts"]))                                  # W-34 D8
         self.assertEqual((s["logins_rejected"], s["connects"], s["logins_ok"]), (1, 1, 0))
         p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=5)
         self.assertEqual(p.returncode, 0, err)
+
+    def test_slow_steps_delay_each_bare_reply(self):                     # W-34 D14: --slow-steps-s
+        s = self.server(slow_steps_s=0.3)
+        t0 = time.monotonic()
+        with open_stream(s.port) as st:
+            list(st.iter_packets(max_packets=1))
+        took = time.monotonic() - t0
+        self.assertGreaterEqual(took, 8 * 0.3)                           # control-0..5, 111050, play-login
+        self.assertLess(took, 8 * 0.3 + 2.0)
+
+    def test_logout_cli_flags(self):                                      # W-34 D14: the shell scenarios' knobs
+        a = fakecam.parse_args(["--code", CODE, "--es", "x", "--logout-silent", "--slow-steps-s", "8"])
+        self.assertEqual((a.logout_mode, a.slow_steps_s), ("silent", 8.0))
+        self.assertEqual(fakecam.parse_args(["--code", CODE, "--es", "x"]).logout_mode, "ack")
+        for flag, mode in (("--logout-nak", "nak"), ("--logout-close", "close")):
+            self.assertEqual(fakecam.parse_args(["--code", CODE, "--es", "x", flag]).logout_mode, mode)
 
     def test_wrong_code_is_rejected(self):
         s = self.server()

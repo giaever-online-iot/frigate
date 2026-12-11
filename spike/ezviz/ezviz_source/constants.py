@@ -4,6 +4,7 @@ KEEPALIVE_FORM, KEEPALIVE_COUNT, STARTTIMEOUT_S and TIMESTAMP_MODE are set by Ta
 63-minute sessions on both real cameras), by the plan's rules; docs/w23-findings.md section A has the lines and the
 `chosen:` line these must equal (test_constants_match_findings). One part stays an estimate: KEEPALIVE_COUNT's render
 cap assumes the hub is 4 x slower than the laptop at rendering the plan; S5 measures the hub's publish time.
+W-34 D6 later set STARTTIMEOUT_S to 60 (the chosen: line keeps gate GA's 30, with a note under it).
 """
 WINDOW_S = 3600
 SPACING_S = 60
@@ -17,7 +18,7 @@ SOCKET_TIMEOUT_S = 10.0
 PUBLISH_HOLD_S = 5.0
 FFMPEG_EXIT_GRACE_S = 1.0
 ALARM_S = 4
-STARTTIMEOUT_S = 30            # gate GA: worst first_irap_s + render_s 1.674 s <= 20 s (else 45)
+STARTTIMEOUT_S = 60            # W-34 D6: slow-but-alive starts (gate GA chose 30; w23-findings keeps that line)
 KEEPALIVE_FORM = "extend"      # gate GA: 3780 s on both cameras, keepalive_failed=0
 KEEPALIVE_COUNT = 4320         # gate GA: max(4320, ceil(3780.319 / 5) = 757); render 0.248 s x 4 = 0.99 s <= 3 s
 TIMESTAMP_MODE = "rtp"         # gate GA: rtp_ts_monotonic 1.0000 (>= 0.999), p99_dev <= 2 (<= 360) on every probe
@@ -33,3 +34,9 @@ AUDIO_CHANNELS = 1             # gate GB (Task 15)
 AUDIO_CLOCK = "arrival"        # gate GB (Task 15)
 AUDIO_BITRATE = 32000          # gate GB (Task 15)
 AUDIO_GAP_S = 1.0              # gate GB (Task 15)
+ST_MAX_MS = 600000             # W-34 D4: every st value is clamped to 0..600000 ms
+ST_MAX_CALLS = 12              # W-34 D4, R1: login + 10 plan steps + one lazy reconnect
+ST_MAX_BYTES = 384             # W-34 D4: the serialized st
+LOGOUT_S = 1.5                 # W-34 D10: connect + send + one read of the logout
+LOGOUT_RESERVE_S = 1.5         # W-34 D10: kept from a running alarm for the record and ffmpeg's kill
+LOGOUT_MIN_S = 0.25            # W-34 D10: under this the frame is not sent (res skip)

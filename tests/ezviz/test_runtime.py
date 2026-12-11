@@ -45,14 +45,22 @@ class TestRuntime(unittest.TestCase):
         got = re.findall(r"^chosen: form=(\w+) count=(\d+) starttimeout=(\d+) timestamps=(\w+)$", doc, re.M)
         self.assertEqual(len(got), 1, "exactly one chosen: line in docs/w23-findings.md")
         form, count, start, ts = got[0]
-        self.assertEqual((C.KEEPALIVE_FORM, C.KEEPALIVE_COUNT, C.STARTTIMEOUT_S, C.TIMESTAMP_MODE),
-                         (form, int(count), int(start), ts))
+        self.assertEqual((C.KEEPALIVE_FORM, C.KEEPALIVE_COUNT, C.TIMESTAMP_MODE), (form, int(count), ts))
+        self.assertEqual(int(start), 30)                               # gate GA's history, as written
         src = (_path.PKG / "ezviz_source/constants.py").read_text()
-        for name in ("KEEPALIVE_FORM", "KEEPALIVE_COUNT", "STARTTIMEOUT_S", "TIMESTAMP_MODE"):
+        for name in ("KEEPALIVE_FORM", "KEEPALIVE_COUNT", "TIMESTAMP_MODE"):   # W-34 D6: STARTTIMEOUT_S left both
             line = [ln for ln in src.splitlines() if ln.startswith(name + " = ")]
             self.assertEqual(len(line), 1, name)
             self.assertNotIn("PROVISIONAL", line[0], name)             # settled by gate GA (Task 21)
             self.assertIn("gate GA", line[0], name)
+
+    def test_starttimeout_is_w34s(self):                               # W-34 D6, review N7
+        self.assertEqual(C.STARTTIMEOUT_S, 60)
+        src = (_path.PKG / "ezviz_source/constants.py").read_text()
+        (line,) = [ln for ln in src.splitlines() if ln.startswith("STARTTIMEOUT_S = ")]
+        self.assertIn("W-34 D6", line)
+        doc = (_path.REPO / "docs/w23-findings.md").read_text()
+        self.assertIn("W-34 D6 superseded starttimeout", doc)          # the note under the chosen: line
 
     def test_paths_from_env(self):
         with mock.patch.dict(os.environ, {"SNAP": "/s", "SNAP_DATA": "/d", "SNAP_COMMON": "/c"}):

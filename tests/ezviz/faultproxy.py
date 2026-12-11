@@ -5,7 +5,7 @@
 Loopback only, stdlib only. Forwards every request to 127.0.0.1:<upstream> and relays the answer, except:
 - the next N GET requests are answered 503 at once and never forwarded (a failed GET, H1a);
 - every PUT is held S seconds before it is forwarded (a PUT that stays open, H1b).
-The client's own timeout is never touched: the re-arm keeps its production 75 s.
+The client's own timeout is never touched: the re-arm keeps its production 135 s.
 
 The log gets one JSON line when a request arrives ("in") and one when its answer leaves ("out"), each with the
 wall-clock time t, a request number n, the method and the path (only camera names reach it), so a test can see

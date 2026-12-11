@@ -8,7 +8,8 @@ with $SNAP a private tree whose usr/lib/ffmpeg/8.0/bin/ffmpeg is a consumer: `<f
 framemd5 (packets, 90 kHz PTS, and decoded frames), so it reads exactly what the helper's ffmpeg child would. After
 <minutes> the helper gets SIGTERM by PID (E13); a SIGTERM to the probe is passed on. <form> and <count> are not used
 (the helper's constants apply). One line: `probe-helper <name>: rc= records= published= published_s= frames=
-decode_errors= pts_step_mode_ms= pts_p99_dev_ms= child_f= stderr_lines= stderr_words=` (class words only).
+decode_errors= pts_step_mode_ms= pts_p99_dev_ms= child_f= stderr_lines= stderr_words= logout=` (class words only;
+records= leaves W-34's logout record out, logout= gives its res or -).
 
 One login to the camera named <name>, one CameraSession on build_plan(<form>, <count>), the access units into
 `ffmpeg -v error -f hevc -i pipe:0 -f framemd5 <tmp>/hashes` (hashes only, never an image; the hash dir is deleted),
@@ -441,7 +442,8 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
             p.kill()
             rc = p.wait()
     recs = read()[base:]
-    ev = [r["ev"] for r in recs]
+    ev = [r["ev"] for r in recs if r["ev"] != "logout"]               # W-34 D14: the session's own records
+    lo = next((r.get("res") for r in recs if r["ev"] == "logout"), None)
     t = {r["ev"]: r["t"] for r in recs}
     pub_s = f"{t['published'] - t['attempt']:.3f}" if "published" in t and "attempt" in t else "-"
     txt = (lambda f: f.read_text(errors="replace") if f.exists() else "")
@@ -453,7 +455,7 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
     print(f"probe-helper {name}: rc={rc} records={','.join(ev)} published={int('published' in ev)} published_s={pub_s} "
           f"frames={frames} decode_errors={derr} pts_step_mode_ms={mode:.3f} pts_p99_dev_ms={p99:.3f} "
           f"child_f={child_f if re.fullmatch(r'[a-z0-9]+', child_f) else '-'} stderr_lines={len(lines)} "
-          f"stderr_words={','.join(words)}", flush=True)
+          f"stderr_words={','.join(words)} logout={lo if isinstance(lo, str) and lo.isalpha() else '-'}", flush=True)
     return 0 if rc == 0 else 75
 
 

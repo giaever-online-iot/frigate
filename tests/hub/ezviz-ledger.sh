@@ -13,6 +13,9 @@
 # already counts it as policy.decide will at the camera's next start (an open P2 is a rung, not a latch: W-33 D2).
 # The last line is `limits logins_per_hour=<n> source=file|default|invalid`: the ceiling in effect, parsed with the
 # repo's own ezviz_source.limits.parse (no file: the default 60; a file that is not valid: 3).
+# W-34 D12: last= is the last record that is not a `logout` (a logout follows its session's end); logouts_since=
+# counts the logout records since --since by res, in the order ok,nak,err,tmo,skip (other: any other value), or -.
+# The end records' `st` is never printed.
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ezviz-ledger.sh [--since <epoch>]
 # Exit: 0 ok; 1 a camera is latched, its ledger is damaged, a rolling 60 min holds more attempts than the hub's
 #       ceiling in effect (the `limits` line: limits.json, else the default 60), or the hub's answer is incomplete;
@@ -89,14 +92,18 @@ for name in order:
                       else "none" if "audio" not in r else "other")
     alast = aval(pubs[-1]) if pubs and "audio" in pubs[-1] else "-"
     asince = collections.Counter(aval(r) for r in pubs if r["t"] >= since)
-    last = "none"
-    if recs:
-        ts = datetime.datetime.fromtimestamp(recs[-1]["t"], datetime.timezone.utc)
-        last = recs[-1]["ev"] + "@" + ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+    los = collections.Counter(r.get("res") if r.get("res") in ("ok", "nak", "err", "tmo", "skip") else "other"
+                              for r in recs if r["ev"] == "logout" and r["t"] >= since)
+    lsince = ",".join(f"{k}:{los[k]}" for k in ("ok", "nak", "err", "tmo", "skip", "other") if los[k]) or "-"
+    last, own = "none", [r for r in recs if r["ev"] != "logout"]
+    if own:
+        ts = datetime.datetime.fromtimestamp(own[-1]["t"], datetime.timezone.utc)
+        last = own[-1]["ev"] + "@" + ts.strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"ledger {name}: attempts={len(att)} login_ok={n('login_ok')} published={n('published')} "
           f"ends={','.join(f'{k}:{v}' for k, v in sorted(ends.items())) or '-'} open={op} latched={int(latched)} "
           f"max_attempts_any_60min={mx} attempts_since={n('attempt', since)} login_ok_since={n('login_ok', since)} last={last} "
-          f"audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'}")
+          f"audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'} "
+          f"logouts_since={lsince}")
     bad = bad or latched or mx > lim.logins_per_hour
 print(f"limits logins_per_hour={lim.logins_per_hour} source={lim.source}")
 sys.exit(1 if bad else 0)

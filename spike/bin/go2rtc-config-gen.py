@@ -104,7 +104,7 @@ FORCED_API_LISTEN = "127.0.0.1:1984"
 # go2rtc's #starttimeout for the helper streams (D8, D17). Must equal STARTTIMEOUT_S in
 # spike/ezviz/ezviz_source/constants.py: this script runs on the snap's python3.11 and
 # cannot import that package, so a test compares the two as text.
-STARTTIMEOUT_S = 30
+STARTTIMEOUT_S = 60   # W-34 D6
 
 CAMERA_FILE_RE = re.compile(r"[a-z0-9_]{1,32}\.conf")
 CAMERA_NAME_RE = re.compile(r"[a-z0-9_]{1,32}")

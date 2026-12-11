@@ -385,6 +385,9 @@ form `extend`, count 4320 (probe-run.sh's default), 19 Nov:
 
 chosen: form=extend count=4320 starttimeout=30 timestamps=rtp
 
+Note (2026-12-10): W-34 D6 superseded starttimeout: `STARTTIMEOUT_S` is 60 since W-34 (slow-but-alive starts,
+`docs/w34-start-timeout-findings.md`). The line above stays gate GA's record.
+
 **The "rtp" mode (`mpegts.py`, `output.py`).**
 - Each access unit goes to the ffmpeg child as MPEG-TS (`-f mpegts -i pipe:0`). Its PES PTS is the RTP timestamp of
   the picture's first VCL NAL, at 90 kHz. Video only (OD4); the audio PT 104 stays unused.

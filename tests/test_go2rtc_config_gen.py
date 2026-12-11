@@ -104,8 +104,8 @@ def run_main5(baseline_text, config_text, cams, extra_files=(), extra_dirs=(), s
     return rc, data, err.getvalue()
 
 
-def exec_line(name):
-    return f"exec:{SNAP}/bin/ezviz-source {name} {{output}}#killsignal=15#killtimeout=5"
+def exec_line(name):                                                     # W-34 D6: #starttimeout=60
+    return f"exec:{SNAP}/bin/ezviz-source {name} {{output}}#killsignal=15#killtimeout=5#starttimeout=60"
 
 
 class TestEzvizAudio(unittest.TestCase):                                   # W-25 Task 12
@@ -113,7 +113,7 @@ class TestEzvizAudio(unittest.TestCase):                                   # W-2
         rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
         self.assertEqual(rc, 0)
         self.assertEqual(out["streams"]["cam1"],
-                         f"exec:{SNAP}/bin/ezviz-source cam1 {{output}} audio#killsignal=15#killtimeout=5")
+                         f"exec:{SNAP}/bin/ezviz-source cam1 {{output}} audio#killsignal=15#killtimeout=5#starttimeout=60")
         self.assertEqual(out["streams"]["cam2"], exec_line("cam2"))           # byte for byte today's
         self.assertIn("/bin/ezviz-source cam1 ", out["streams"]["cam1"])      # ha-check's prefix still matches
 
@@ -122,7 +122,7 @@ class TestEzvizAudio(unittest.TestCase):                                   # W-2
         _, b, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio="])
         self.assertEqual(a, b)
 
-    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 will set 60
+    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 D6 sets 60
         with mock.patch.object(g2r, "STARTTIMEOUT_S", 60):
             rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
         self.assertEqual(rc, 0)
@@ -304,6 +304,9 @@ class TestEzvizEmission(unittest.TestCase):
         self.assertTrue(g and h)
         self.assertEqual(g.group(1), h.group(1))
         self.assertEqual(int(g.group(1)), g2r.STARTTIMEOUT_S)
+
+    def test_starttimeout_is_60(self):                                    # W-34 D6
+        self.assertEqual(g2r.STARTTIMEOUT_S, 60)
 
 
 def run_rtsp(config_text, mode=None, extra=()):

@@ -46,7 +46,7 @@ class HelperW27(HelperCase):
             self.fail(f"the d495a0c policy cannot read this ledger: {type(e).__name__}: {e}")
         # test 1
         self.assertEqual(h.rc, 75, h.stderr)
-        end = h.new()[-1]
+        end = fixtures.plain(h.new())[-1]                                   # W-34: not its logout
         self.assertEqual((end["ev"], end.get("why")), ("output_end", "stall"), h.new())
         stall_s = end["t"] - float(stopped.read_text())
         self.assertGreaterEqual(stall_s, 20.0)
@@ -68,7 +68,7 @@ class HelperW27(HelperCase):
         h.wait_exit(10)
         self.assertEqual(h.rc, 0, h.stderr)
         self.assertLess(h.elapsed, 5.0)
-        end = h.new()[-1]
+        end = fixtures.plain(h.new())[-1]                                   # W-34: not its logout
         self.assertEqual(end["ev"], "stop", h.new())
         self.assertNotIn("why", end)
         self.assertIn("ezviz-source cam1: stop\n", h.stderr)
@@ -89,7 +89,7 @@ class HelperW27(HelperCase):
         h.wait_exit(10)
         self.assertLess(h.elapsed, 5.0)
         self.assertEqual(h.rc, 0, h.stderr)
-        end = h.new()[-1]
+        end = fixtures.plain(h.new())[-1]                                   # W-34: not its logout
         self.assertEqual(end["ev"], "stop", h.new())
         self.assertNotIn("why", end)
         self.assertIn("ezviz-source cam1: stop\n", h.stderr)

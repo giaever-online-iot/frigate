@@ -164,8 +164,8 @@ class TestRound(RearmBase):
             self.assertTrue(api.put("cam2"))
         self.assertEqual(len(f.puts()), 1)
 
-    def test_default_timeout_is_75(self):
-        self.assertEqual(Api().timeout, 75)
+    def test_default_timeout_is_135(self):                              # W-34 D6: 2 x 60 + 15
+        self.assertEqual(Api().timeout, 135)
 
     def test_put_rejects_bad_name(self):
         f = self.fake()

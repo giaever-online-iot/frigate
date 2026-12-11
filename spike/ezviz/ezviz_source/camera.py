@@ -15,7 +15,9 @@ import socket
 import time
 from typing import Callable, Iterator
 
-from pyezvizapi.exceptions import DeviceException, EzvizLocalSdkStreamClosed, PyEzvizError
+from pyezvizapi.exceptions import (DeviceException, EzvizLocalSdkDeadlineExpired, EzvizLocalSdkStreamClosed,
+                                   PyEzvizError)
+from pyezvizapi.streaming.local.hcnetsdk.api import HcNetSdkCommandPortClient
 from pyezvizapi.streaming.local.hcnetsdk.protocol_types.endpoints import HcNetSdkLanEndpoint
 from pyezvizapi.streaming.local.hcnetsdk.protocol_types.framing import HcNetSdkCommandPortControlTemplate
 from pyezvizapi.streaming.local.session import (
@@ -23,10 +25,13 @@ from pyezvizapi.streaming.local.session import (
     open_hcnetsdk_command_port_generated_multi_socket_stream,
 )
 
+from . import signals
+from . import timeline as _timeline
 from .camfile import Camera
 
 LOGIN_FAILED = "HCNetSDK command-port login failed"     # hcnetsdk/discovery.py L436
 KEEPALIVE_CMD = 0x30006
+LOGOUT_CMD = 0x10100                                      # W-34 D8: sd_session.py LanSdSession.logout
 _BASE_DELTAS = (10, 16, 22, 28, 34, 40)                   # session.py L493
 
 
@@ -75,13 +80,22 @@ class _HookFailed(BaseException):
         self.err = err
 
 
+def logout_class(exc: BaseException) -> str:
+    """W-34 D11, review S2: a deadline is also a PyEzvizError and a timeout also an OSError, so tmo is tested first."""
+    if isinstance(exc, (EzvizLocalSdkDeadlineExpired, TimeoutError)):
+        return "tmo"
+    return "err"
+
+
 class CameraSession:
     """One login and one plan run against one camera. Not reusable."""
 
-    def __init__(self, cam: Camera, *, plan, timeout: float, on_login_ok: Callable[[], None]):
+    def __init__(self, cam: Camera, *, plan, timeout: float, on_login_ok: Callable[[], None], timeline=None):
         self.logged_in = False
         self._on_login_ok = on_login_ok
-        endpoint = HcNetSdkLanEndpoint(serial=cam.serial, host=cam.host, command_port=cam.port)
+        self._tl = timeline if timeline is not None else _timeline.Timeline()   # W-34 D2: rsa, hk, c, pk
+        self.local_ip = None                    # W-34 D8: the login socket's own address, in memory only
+        endpoint = self._endpoint = HcNetSdkLanEndpoint(serial=cam.serial, host=cam.host, command_port=cam.port)
         self._stream = open_hcnetsdk_command_port_generated_multi_socket_stream(
             endpoint, plan, password=cam.login, username="admin", timeout=timeout, socket_factory=self._factory)
 
@@ -92,16 +106,55 @@ class CameraSession:
         # pre-login connect. The keepalive thread can reach this factory lazily after a media-socket invalidation
         # (client.connect() reconnects on demand); the hook is latched by logged_in, so that is harmless.
         if not self.logged_in and self._stream.login_session is not None:
+            signals.hook("pause_call2")         # W-34 D9 test: a SIGTERM after login() returned, before call 2
             self.logged_in = True
+            h0 = time.monotonic()
             try:
                 self._on_login_ok()
             except Exception as e:  # noqa: BLE001 - carried past the library's step wrapping, re-raised as is
                 raise _HookFailed(e) from None
-        return socket.create_connection(address, timeout)
+            self._tl.dur("hk", time.monotonic() - h0)              # W-34 N3: call 2's start is after the hook
+        t0 = time.monotonic()
+        try:
+            sock = socket.create_connection(address, timeout)
+        except BaseException:
+            self._tl.call(t0, None)
+            raise
+        self._tl.call(t0, time.monotonic() - t0)                   # W-34 D2: [start, connect] per call
+        if self.local_ip is None:
+            self.local_ip = sock.getsockname()[0]                  # W-34 D8: call 1, the login socket
+        return sock
+
+    def login_captured(self) -> bool:
+        """W-34 D9: a logout is owed iff the library holds a login session (it survives close())."""
+        return self._stream.login_session is not None
+
+    def logout(self, budget_s: float) -> tuple:
+        """W-34 D8-D11: the library's 0x10100 frame, no addend, on one new connection, within budget_s for the
+        connect, the send and the one read. Returns (res, sent): res in ok/nak/tmo/err, sent 1 once the send
+        returned. Never logs in, never retries, never raises."""
+        sent = 0
+        try:
+            deadline = time.monotonic() + budget_s
+            ls = self._stream.login_session
+            frame = HcNetSdkCommandPortControlTemplate(LOGOUT_CMD, b"").to_frame(
+                session_id=ls.session_id, auth_seed=ls.auth_seed, key=ls.challenge, local_ip=self.local_ip)
+            client = HcNetSdkCommandPortClient(self._endpoint, timeout=budget_s)
+            try:
+                client.send_command_frame(frame, deadline=deadline)
+                sent = 1
+                response = client.read_tcp_frame(max_frame_bytes=4096, deadline=deadline)
+            finally:
+                client.close()
+            return ("ok" if response.header.field_8 == 1 else "nak"), sent
+        except Exception as e:                                     # noqa: BLE001 - D11: recorded, harmless
+            return logout_class(e), sent
 
     def __enter__(self) -> "CameraSession":
         try:
+            t0 = time.monotonic()
             self._stream.prepare_startup()      # the RSA key, as iter_packets() would do (session.py L1593)
+            self._tl.dur("rsa", time.monotonic() - t0)
             self._stream.start()                # login + plan + first media (P1)
         except _HookFailed as h:
             hook_err = h.err
@@ -117,6 +170,7 @@ class CameraSession:
 
     def packets(self) -> Iterator[bytes]:
         for pkt in self._stream.iter_packets():
+            self._tl.mark("pk")                 # W-34 D2: the first media packet (later marks are ignored)
             yield pkt.body
 
     def keepalive_failed(self) -> bool:
