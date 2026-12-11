@@ -593,6 +593,111 @@ Per spec §7 ("If it fails: stop. The spec comes back to review with what GB fou
 revision. After the start, both cameras published (13:13:29Z, 13:13:30Z) with 1 `login_ok` each, latched 0, and
 `limits logins_per_hour=60 source=file`.
 
+## GB2. What the helper does with cam2's timestamps (laptop, 2026-12-11; spec rev 8, D23-D25)
+
+Laptop only: no hub, no camera, no secret. The code is `main` at c21b3db (the build), unchanged, except in the
+scratch tree `.worktrees/w25-cam2`, which carries only the patches named below and is not committed. The scripts are
+in `docs/w25-gb2/` (they name this session's scratch paths; `e2e.sh` takes `shape:clock:rule[:stall]` arguments). The
+venv's Python is 3.12.3 and the snap's ffmpeg is n8.1.1 (`fixtures.real_ffmpeg()`).
+
+### GB2 a. Which step shapes give cam2's GB line (the probe's own counters)
+
+`replay_probe.py` feeds the probe's `AudioDiag` (tests/ezviz/probe.py, unchanged) with 2800 AUs at 64 ms (arrival
+±8 ms, seeded), video every 40 ms (RTP +3600) and an IDR every 2 s. Only the audio RTP timestamps differ between the
+shapes (`shapes.py`):
+
+| shape | steps `1024` / `other` | skew720 last_med − first_med | `chosen.clock` |
+|---|---|---|---|
+| `1024`: +1024 per frame (cam1's shape) | 2799 / 0 | −394 | arrival (epoch not shared) |
+| `tick10`: stamped by a 10-ms tick, steps 960 and 1120 | 0 / 2799 | −991 | arrival |
+| `alt40`: 1024 and 1064 alternating | 0 / 2799 | −470 | arrival |
+| `pair`: two frames per timestamp, steps 0 and 2048 | 0 / 2799 | −34 947 | arrival |
+| `90k`: +5760 per frame (a 90-kHz audio clock) | 0 / 2799 | **+563 270 557** | arrival |
+| `8k`: +512 per frame | 0 / 2799 | **−60 900 323** | arrival |
+| **cam2, GB** | **1 / 2797** | **+119** | arrival |
+| cam1, GB | 2804 / 0 | −8 882 | shared |
+
+A clock other than 16 kHz moves skew720 by `45·step − 46080` per frame, so a 90-kHz or 8-kHz clock is ruled out.
+cam2's mean step is 1024 per frame, and its individual steps are almost never within ±16 samples of 1024.
+`tick10` is the only shape tried with 0 such steps. cam2's video steps had `p99_dev` 0 (cam1 2), which a coarse
+stamping tick would also give. Both readings are UNVERIFIED: the probe does not record step values.
+
+### GB2 b. The built `AudioTrack` on those shapes (simulation)
+
+`sim_track.py` and `sim_stall.py` drive `ezviz_source.audio.AudioTrack` from c21b3db with an injected clock: 180 s,
+video every 40 ms, audio every 64 ms with ±8 ms arrival jitter. "lip-sync" is the written PTS minus the frame's
+true capture instant. The 34-ms base is the leading silent frame (the first real frame is floored one frame after
+it). `sim_stall.py` also holds all media for 0.5 s every 20 s (from 10 s), after which the held media arrive together.
+`proto.py` is the D23 prototype, a superset of `AudioClock.pts`.
+
+Without holds (both modes give the same numbers on every shape):
+
+| shape | built: real / silent / drops / rebases | PTS steps == 5760 | lip-sync |
+|---|---|---|---|
+| 1024 | 2812 / 1 / – / 1 | 2812 of 2812 | 34 ms throughout |
+| tick10, alt40, 90k | 2812 / 1 / – / **2812** | 2812 of 2812 | 34 ms throughout |
+| pair | **1406** / 1 / **late:1406** / 1 | 1 of 1406 | 34 ms |
+
+With the holds (both modes the same again; median lip-sync at 0-5 s / 85-90 s / 170-175 s):
+
+| shape | built rule | D23 prototype |
+|---|---|---|
+| 1024 | 1 rebase; 34 / 34 / 34 ms | 1 rebase; 34 / 34 / 34 ms (identical) |
+| tick10 | 2809 rebases; **34 / 466 / 466 ms** | 1 rebase; 34 / 34 / 34 ms |
+| alt40 | 2809 rebases; **34 / 466 / 466 ms** | 1 rebase; 34 / 34 / 34 ms |
+| pair | half dropped late; 34 / 34 / 34 ms | the same (D23 does not take it) |
+| 90k | 2809 rebases; 34 / 466 / 466 ms | the same (D23 does not take it) |
+
+What it shows: on a cam2-like shape the built rule re-bases on every frame. Behind the never-backwards floor, each
+frame is then stamped at the running maximum of its arrival. The sound stays continuous, but one 0.5-s hold delays it
+for the rest of the session. D23 removes that and leaves cam1's shape unchanged.
+
+### GB2 c. End to end: the built helper, go2rtc 1.9.14 and the snap's ffmpeg, with cam2's timing
+
+`e2e.sh` runs `serve-ezviz-audio.test.sh`'s S1 and S2 scenarios (`W25_ONLY`), unchanged except as named here, in
+the scratch tree `.worktrees/w25-cam2` (detached at c21b3db), one run at a time under the suite lock. Scratch
+patches (`fakecam-cam2.diff`; none committed):
+- `W25_CAM2_TS=tick10|90k`: the fake's audio timestamps follow that shape from an epoch that is not the video's.
+  cam1's shape is the fake as built.
+- `W25_CAM2_STALL=1`: the fake holds all its media from 10.045 s to 10.545 s of each 20 s, then sends the held
+  media in order. The first held event is an audio frame (10.048 s), so the audio's latest picture is 0.5 s old when
+  it arrives. If a picture comes first, the arrival anchor lands near the truth instead. Real holds can fall either
+  way.
+- `W25_S2_T=24`: S2's fresh consumer reads 24 s instead of 12, so it sees the clicks at 4, 12 and 20 s. `clicks.py`
+  pairs every white frame with its nearest click in the consumers' metadata files.
+- The `proto` rule: `patch_proto.py`, D23's branch in `audio.py`.
+- `AUDIO_CLOCK` set by `sed` per run; the shared runs also pass `--audio-shared`, which the cam2 shapes override.
+
+S1 passed in all 11 runs: video 250-251 frames, audio 143-156 frames in 10 s, 0 decoder errors once synced, and 1
+login. S2 (audio minus video, at the fresh consumer for the clicks at 4 / 12 / 20 s, and in the Frigate-shaped
+recording at 12 / 20 s):
+
+| shape, clock, rule, hold | S2 | fresh 4 / 12 / 20 s | recording 12 / 20 s | end line: frames, rebases, skew_ms |
+|---|---|---|---|---|
+| tick10, arrival, built, no hold | ok | 60 / – / – (12-s run) | 28 / 28 | 347, **346**, 9 |
+| tick10, shared, built, no hold | ok | 60 / 60 / 60 | 32 / 32 | 391, **390**, 24 |
+| 90k, arrival, built, no hold | ok | 60 / 60 / 61 | 32 / 32 | 390, 389, 41 |
+| 90k, shared, built, no hold | **FAIL** | 60 / **892 / 892** | **584** | 390, 388, 832 |
+| cam1 (1024), arrival, built, hold | ok | 60 / 60 / 60 | 24 / 24 | 390, 1, 40 |
+| **tick10, arrival, built, hold** | **FAIL** | 60 / **517 / 517** | **550 / 550** | 387, **386**, **465** |
+| tick10, arrival, built, hold (second run) | **FAIL** | 60 / **517 / 517** | **550 / 551** | 388, **387**, **448** |
+| **tick10, arrival, D23, hold** | ok | 60 / 60 / 60 | 30 / 30 | 394, **1**, 16 |
+| tick10, arrival, D23, no hold | ok | 60 / 60 / 60 | 31 / 31 | 391, 1, 64 |
+| cam1 (1024), arrival, D23, hold | ok | 60 / 60 / 60 | 27 / 27 | 391, 1, 64 |
+
+What it shows:
+- **Built, cam2's timing, no hold:** the sound plays, in sync, in both modes, but every frame re-bases.
+- **Built, one 0.5-s hold:** the sound is 0.5 s late from the hold to the end of the session, at both consumers.
+  The recording consumer stamps by wall clock and still shows it. The likely reason, not traced: the mux writes
+  audio PES in PTS order between access units (spec §5.3), so a late PTS is also a late write. cam1's shape with the
+  same hold stays at 60 / 24 ms.
+- **D23:** cam2's timing with the hold gives the same numbers as cam1's shape: 60 / 60 / 60 and 30 / 30 ms, against
+  60 / 60 / 60 and 24-27 ms. It re-bases once per session, and cam1's shape still passes.
+- **90k in shared mode** fails even without a hold. Its `45·a − 8·v` sweeps through the library's ±1-s bound from
+  time to time, and an anchor that lands there takes a wrong "shared" epoch. GB2 a rules this shape out for cam2,
+  and D24 keeps `arrival`.
+
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
