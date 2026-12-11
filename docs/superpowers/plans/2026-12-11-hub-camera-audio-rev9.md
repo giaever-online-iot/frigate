@@ -2732,6 +2732,6 @@ no venv ahead of `python3`, Task 0's `git fetch` included.
 | 8 | the old suite on the new `audio.py`: `FAIL - S2m: private helper package … [] [want >         if anchored: self._clock.shift(11520); pts += 11520   # S2m\| 0 got  0]`, and S2m's verdict not FAIL (+24 ms) | S2 `+24,+24,+24` ms, end line `window:16,start:1 … rebases=0 one=0 zero=0 resid=0..0 windows=1 anchor_ms=0`; S2m `+148,+148,+148` ms, verdict FAIL as wanted, under the new label; S2th (tick10, hold 10.045:0.5) `+24,+24,+24` ms, `one=391 resid=-64..64 anchor_ms=0`; `shellcheck-ok` | X1: killed | b8d1db9 |
 | 9 | — | whole ezviz unittest: `Ran 594 tests`, `OK` (1311 s), 0 skipped; `ezviz-ledger.test: all ok`; `serve-ezviz-audio.test`: `check count: all 74 checks ran`, `75 ok, 0 FAIL`, `all ok` | — | — |
 
-Mutants: 51 of 51 killed (plan revision 1's 35 and revision 2's 16). What the dry run does not show: the hub, the
+Mutants: 48 of 48 killed (plan revision 1's 35 and revision 2's 13). What the dry run does not show: the hub, the
 cameras, and Frigate on the hub (the fenced section); the fake camera's `tick10` shape stands in for cam2 until the
 repeat GB's `steps.top` confirms or replaces it.
