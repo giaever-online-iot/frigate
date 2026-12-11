@@ -91,6 +91,39 @@ sys.exit(k.main(["/nonexistent", "/nonexistent", "cam1", "off", "1", "strict"]))
 """
 
 
+class CeilingRefusal(unittest.TestCase):
+    """Branch review I1: a low or invalid W-33 ceiling is refused before tools(), session() or any login, and the
+    refusal needs neither the snap file, ffmpeg nor go2rtc."""
+
+    def run_main(self, limits_text):
+        import contextlib
+        import io
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "ezviz").mkdir()
+            (Path(tmp) / "ezviz" / "limits.json").write_text(limits_text)
+            boom = AssertionError("reached past the ceiling refusal")
+            out = io.StringIO()
+            with mock.patch.object(k.probe, "child_import_error", return_value=""), \
+                    mock.patch.object(k.restart_gate, "tools", side_effect=boom), \
+                    mock.patch.object(k, "session", side_effect=boom), \
+                    contextlib.redirect_stdout(out):
+                rc = k.main([tmp, "/nonexistent", "cam1", "off", "1", "strict"])
+        return rc, out.getvalue()
+
+    def test_a_low_ceiling_is_refused_before_tools(self):
+        rc, out = self.run_main('{"logins_per_hour": 3}')
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ceiling logins_per_hour=3", out)
+        self.assertIn("no login tried", out)
+
+    def test_an_invalid_limits_file_is_refused_before_tools(self):
+        rc, out = self.run_main("{not json")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("source=invalid", out)
+        self.assertIn("no login tried", out)
+
+
 class EarlyTerm(unittest.TestCase):
     def test_term_right_after_mkdtemp_leaves_no_work_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

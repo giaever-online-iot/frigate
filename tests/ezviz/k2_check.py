@@ -213,6 +213,12 @@ def main(argv=None) -> int:
     if probe.child_import_error(sys.executable):                    # the helper must be THIS checkout's (probe.py S3)
         print("k2-check: wrong_checkout", flush=True)                # rev 6 (re-check N5): through test_checkout's guard
         return 2
+    lim = limits.load(Path(a.state) / "ezviz" / "limits.json")      # rev 5, I1: W-33's ceiling for this state
+    print("k2-check %s: ceiling logins_per_hour=%d source=%s" % (a.name, lim.logins_per_hour, lim.source),
+          flush=True)
+    if lim.source == "invalid" or lim.logins_per_hour < K2_MIN_CEILING:   # branch review I1: before tools(), no snap needed
+        print("k2-check %s: the ceiling is under %d; no login tried" % (a.name, K2_MIN_CEILING), flush=True)
+        return 2
     ok_pub = ("off",) if a.switch == "off" else (("on", "silent") if a.mode == "silent-ok" else ("on",))
     work = None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))          # finally: go2rtc's group, the work dir
@@ -238,12 +244,6 @@ def main(argv=None) -> int:
                                      'rtsp: {listen: "127.0.0.1:RTSP_PORT"}\nwebrtc: {listen: ""}\nsrtp: {listen: ""}\n'
                                      'streams:\n  %s: "%s"\n' % (a.name, line))
         lp = Path(a.state) / "ezviz" / "state" / ("%s.ledger" % a.name)
-        lim = limits.load(Path(a.state) / "ezviz" / "limits.json")      # rev 5, I1: W-33's ceiling for this state
-        print("k2-check %s: ceiling logins_per_hour=%d source=%s" % (a.name, lim.logins_per_hour, lim.source),
-              flush=True)
-        if lim.source == "invalid" or lim.logins_per_hour < K2_MIN_CEILING:
-            print("k2-check %s: the ceiling is under %d; no login tried" % (a.name, K2_MIN_CEILING), flush=True)
-            return 2
         env = dict(os.environ, SNAP=str(snap), SNAP_DATA=str(work / "data"), SNAP_COMMON=str(Path(a.state).resolve()))
         fps, oks = set(), 0
         for k in range(1, a.sessions + 1):
