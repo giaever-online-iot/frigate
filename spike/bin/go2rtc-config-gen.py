@@ -526,6 +526,8 @@ def main() -> int:
                     del streams[name]
                     log("WARNING operator go2rtc stream %s replaced by the snap-owned "
                         "ezviz camera" % name)
+                # Keep this literal exactly as it is: W-27's serve-ezviz.test.sh check 11m seds and diffs this exact
+                # exec text, so any rewording or reordering of it fails that check (W-25 branch review item 20).
                 line = "exec:%s/bin/ezviz-source %s {output}#killsignal=15#killtimeout=5" % (
                     snap, name)
                 if name in audio_names:   # W-25: the helper's third argument sits between {output} and the options

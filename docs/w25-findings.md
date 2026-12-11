@@ -157,7 +157,7 @@ restart-gate: FAIL source=synth sessions=v,v,v,v input=restream record=full cont
 
 The wrapper's mutant (the generic preset without `-use_wallclock_as_timestamps 1`) gave `FAIL` (P1 `pts/dts pair
 unsupported`, P2 55 s, P3 a flood of 3510 fps), rc 1. **The gate holds in the build worktree: 3 of 3 PASS with
-`preset-rtsp-generic`; today's restream input, video only, fails again (now 4 of 4).**
+`preset-rtsp-generic`; today's restream input, video only, fails again (3 earlier (R6) plus this one).**
 
 ## R7. Gate S3(d) on the built helper: FAIL on P2 and P3b (plan Task 11, Step 4)
 
@@ -362,10 +362,13 @@ S3b: K1 lines: fresh 0+0, frigate 0, at the handover 0; previous: 1026, current:
 S3b: fresh: 1950 video frames, 25.00 fps, max gap 0.040 s; Frigate-shaped: 8 complete segments judged, ffprobe-clean 8, min fps 24.88, max gap 0.547 s; timestamp warnings 0 after K1's window, 0 at the handover (2 raw); helper end: ezviz-source cam1: stop audio frames=518 silent=781 gaps=1 drops=shape:0,size:0,nometa:0,late:0,mutation:0 rebases=1 skew_ms=16 late_meta=0 errors=0
 ```
 
-K1 lines at both consumers: 0 after the 2-s window, 0 at the handover; the raw count is 2 (one is the `Non-monotonic
-DTS` line printed above, `previous: 1026, current: 1024`, 0.064 s into the audio stream at 16 kHz; the second line
-cannot be named, because that run's log was not kept, and a rerun of S3(b) alone logged 0 raw lines; K1 excused both
-in the full run). The re-check's burst at 40.3 s did not occur in this run; `HANDOVER_MAX` stays 16 for Task
+K1 lines at both consumers: 0 after the 2-s window, 0 at the handover; the raw count is 2. The raw count is the
+number of lines in the two consumers' stderr (fresh and Frigate-shaped) that match any of `non monotonically`,
+`non-monotonic`, `backward`, `timestamp` or `queue input` (the `wr` count in `serve-ezviz-audio.test.sh`). One of the
+two is the `Non-monotonic DTS` line printed above (`previous: 1026, current: 1024`, 0.064 s into the audio stream at
+16 kHz). The other is a second line of that same pattern set in one of the two consumers' logs; its text and its
+consumer are not known, because that run's log was not kept, and a rerun of S3(b) alone logged 0 raw lines. K1
+excused both in the full run. The re-check's burst at 40.3 s did not occur in this run; `HANDOVER_MAX` stays 16 for Task
 13 Part C.
 
 **The gate S3(d) on the real helper (PASS, exit 0):**
@@ -541,7 +544,7 @@ segment muxer's first `Timestamps are unset` line, and `previous: 1026, current:
 **Verdict: outside our code.** The helper's TS and the pushed stream step exactly one frame here; the consumer's
 wall-clock stamps (Frigate's `preset-rtsp-generic`, chosen by D14 2b) make the step back. The silence fill writes
 the gap's first second at once when the gap opens (spec §5.5), so its frames arrive together, which wall-clock
-stamping cannot spread. With wall-clock stamps the lines showed in 4 of 9 runs (3, 6, 4, 6 lines); with only that
+stamping cannot spread. With wall-clock stamps the lines showed in 4 of 9 runs (3, 6, 4, 6 lines; the 9 are the 3 tapped runs of Step 2 plus the 6 generic runs of the table); with only that
 option cut, in 0 of 6. `HANDOVER_MAX` stays 16 (the burst is 16 frames); the test's comment carries the reason.
 The cut arm's Frigate-shaped video is also steadier (max segment gap 0.040 s against 0.50-0.55 s), the same
 wall-clock effect on video.

@@ -319,6 +319,9 @@ class AudioDiag:
         window = lambda lo, hi: [v for t, v in sk if lo <= t <= hi]
         first_med = med(window(sk[0][0], sk[0][0] + 10)) if sk else None
         last_med = med(window(sk[-1][0] - 10, sk[-1][0])) if sk else None
+        # The literal 16000 is intended (W-25 branch review m4): the skew above is `45 * ts`, 720000 / 16000 = 45, so it
+        # is in 720 kHz units only for a 16 kHz audio clock. Any other measured rate makes that skew meaningless, so
+        # `shared` stays off and the clock choice falls to "arrival", the spec's fail-safe.
         shared = (sk != [] and abs(sk[0][1]) <= 720000 and abs(last_med - first_med) <= 14400 and rate == 16000)
         idr = [((b - a) & 0xFFFFFFFF) / 90000 for a, b in zip(self.idr_ts, self.idr_ts[1:])]
         f = self.first
