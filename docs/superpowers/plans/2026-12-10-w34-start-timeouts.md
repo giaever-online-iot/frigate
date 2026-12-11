@@ -20,10 +20,29 @@ snap file (laptop tests only).
 
 **Spec:** `docs/superpowers/specs/2026-12-10-w34-start-timeouts-design.md`, revision 3 (`161df93`), approved by
 him on 10 Dec. Read it with this plan: each task names the D-numbers it builds, and the spec gives the reasons.
-**Source read at:** W-25's `feat/w25-camera-audio` at `9ee34ce` (it contains `origin/main` `b075a32`). Every patch
-below was applied to that commit and run there, task by task (§ Dry run). Line numbers are from that commit. W-25 then
-moved to `d54772f` (a K2-check and restart-gate fix wave). All the patches apply to it unchanged, and the lock-held
-suites were run there too.
+**Source read at (rev 2, N1):** W-25's `feat/w25-camera-audio` at `3f3eb47` (PR #22, awaiting his merge; it
+contains `origin/main` `146734b`). Every patch below was made against that commit and applied and run there, task by
+task (§ Dry run). Line numbers are from that commit. Rev 1 was made against `9ee34ce` and also run on `d54772f`, and its
+patches applied to `3f3eb47` unchanged (the plan review, A4).
+
+## Revision log
+
+**Rev 2 (11 Dec), from the plan review A4** (`docs/superpowers/reviews/2026-12-11-w34-plan-review.md`, `5a02f3b` on
+`review/w34-spec`). The spec is not changed. Every patch is regenerated against W-25's `3f3eb47` and replayed there.
+- **C1:** N3 is pinned. There is a `pause_login_ok` hook in `main.on_login_ok`, the test
+  `test_call_2_starts_after_the_login_ok_hook`, and mutant N3 (the review's R5) in Task 3 step 5 and in the sweep.
+- **C2:** the time base is pinned by `assertGreater(st["imp"], 0)`, with mutant R8 in Task 3 step 5 and in the sweep.
+  The optional `published − attempt` check is left out, for the reason given in Task 3 step 1.
+- **N1:** the header and the meeting-points table name `3f3eb47` and its line numbers. They gain the generator-comment
+  row and the note on test-side exec lines without `#starttimeout`.
+- **N2:** Task 3 step 5 names the assertion that kills spec mutation 3.
+- **N3:** S15 reads `out` with ffmpeg's 0.5 s progress resolution.
+- **N4:** Task 9's and Task 10's logs go under `${TMPDIR:-/tmp}`, not `/tmp/w34-*`.
+- **N5:** S15's read filter keeps records at or after the deploy time (`SINCE`) and reads the last 2000 lines, not 40.
+- **N6** (`Output` never closes its stdout pipe) is not taken. It is harmless in the helper (`os._exit`), and at most a
+  `ResourceWarning` in the tests. Closing it is safe only after the drain thread has reached EOF, so it would add an
+  ordering rule and a test for no behaviour change.
+- **N7** needs no change: `.github/scripts` is not W-34's, and the review found it clean under shellcheck 0.11.
 
 ## Global Constraints
 
@@ -89,24 +108,25 @@ controller as a follow-up.
 ## Where W-34 meets W-25 (D13)
 
 The build merges `origin/main` after W-25 has merged, so these are the places where a W-25 change made after
-`9ee34ce`, or a conflict in the merge, can land. Resolve by adapting W-34's lines to W-25's shape. Never
+`3f3eb47`, or a conflict in the merge, can land. Resolve by adapting W-34's lines to W-25's shape. Never
 restructure W-25's code.
 
-| File | W-25 (at `9ee34ce`) | W-34 | Watch for |
+| File | W-25 (at `3f3eb47`) | W-34 | Watch for |
 |---|---|---|---|
-| `spike/bin/go2rtc-config-gen.py` | exec literal gains `" audio"` before `#killsignal` (`:529-534`) | only `STARTTIMEOUT_S = 60   # W-34 D6` (`:107`) | the `if STARTTIMEOUT_S != 30` branch (`:533-534`) must stay |
+| `spike/bin/go2rtc-config-gen.py` | exec literal gains `" audio"` before `#killsignal` (`:531`); a comment above it says to keep the literal exactly as it is, because W-27's check 11m seds it (`:529-530`) (rev 2, N1) | only `STARTTIMEOUT_S = 60   # W-34 D6` (`:107`); the literal is untouched, and Task 9's `starttimeout30` sed targets the constant | the `if STARTTIMEOUT_S != 30` branch (`:535-536`) must stay |
 | `tests/test_go2rtc_config_gen.py` | the audio literal (`:112-117`); `test_audio_keeps_its_place_with_a_start_timeout` (8033450, mocks 60) | `exec_line()` and the audio literal gain `#starttimeout=60`; `test_starttimeout_is_60` | W-25's mocked-60 test keeps passing unchanged |
 | `spike/ezviz/ezviz_source/constants.py` | appends the `AUDIO_*` constants | changes the `STARTTIMEOUT_S` line; appends `ST_*` and `LOGOUT_*` after `AUDIO_GAP_S` | an append conflict at the end of the file |
 | `spike/ezviz/ezviz_source/output.py` | `ANALYZE`, `MUXDELAY`, the audio `child_argv`, `Output(audio=)` | `PROGRESS` after `"pipe:0"`, `stdout=PIPE` plus the reader, `exit_seen()` in place of `self._proc.poll() is not None` (3 places), `first_idr_at` | a new `poll()` call site W-25 adds later should become `exit_seen()` |
-| `tests/ezviz/test_output.py` | exact argv tests (`:105-117`) and `SWITCH_ON` (`:254`) | insert `"-progress", "pipe:1", "-nostats"` after `"pipe:0"` | `[-7:-5]` slices count from the end and are unaffected |
+| `tests/ezviz/test_output.py` | exact argv tests (`:139-151`) and `SWITCH_ON` (`:285`); `AudioOutput` waits for the listener | insert `"-progress", "pipe:1", "-nostats"` after `"pipe:0"` | `[-7:-5]` slices count from the end and are unaffected |
 | `spike/ezviz/ezviz_source/main.py` | `_append`, `on_login_ok`'s audio `Output`, `_audio_end()` on the `gate.say` line in `end()` | the marks, `_st()` inside `end()`'s retry loop, and `_logout()` in a `finally` around W-25's `gate.say` line (the line itself is unchanged, only indented) | the `gate.say` line's exact text |
 | `spike/ezviz/ezviz_source/ledger.py` | docstring lists `audio` | docstring adds `st` and `logout` | docstring only |
 | `tests/ezviz/fakecam.py` | audio knobs in `Server.__init__` and argparse | `logout_mode`, `slow_steps_s`; argparse moves into `parse_args()` | the `Server(...)` call in `main()` |
 | `tests/ezviz/test_fakecam.py` | audio stats keys only with audio | `"logouts"` in the exact key list (`:81`) | |
 | `tests/hub/ezviz-ledger.sh` + test | `audio_last=`, `audio_since=` | `last=` skips logouts; `logouts_since=` appended after `audio_since=` | the expected full lines in the test |
 | `tests/ezviz/serve-ezviz-audio.test.sh` | S3(e) compares head's and origin/main's generator line (`:599`) | expects `#starttimeout=60`, compares without it | after W-34 merges, origin/main has it too, so the stripping is harmless |
-| `tests/ezviz/k2_check.py` | builds its own exec line (`:235`) | appends `#starttimeout=60` when `STARTTIMEOUT_S != 30` | |
+| `tests/ezviz/k2_check.py` | builds its own exec line (`:241`), after its ceiling check | appends `#starttimeout=60` when `STARTTIMEOUT_S != 30` | |
 | `tests/ezviz/fixtures.py`, `probe.py`, `test_helper_s1/s14/w27.py`, `test_probe.py` | — | logout-aware readers (Task 7) | new W-25 tests that read `recs[-1]` after a logged-in end |
+| `tests/ezviz/restart_gate.py`, `serve-ezviz-audio.test.sh` `ON_LINE` (`:316`) | test-side exec lines (`--exec`, `ON_LINE`) | none (rev 2, N1) | these lines carry no `#starttimeout`, so go2rtc's default 30 s applies to them. Neither is compared with the generator, so neither needs W-34's suffix |
 
 ## Files
 
@@ -126,7 +146,7 @@ restructure W-25's code.
 | Spec | Built in | Proven by |
 |---|---|---|
 | D1 `st` on every end record, fixed keys | Tasks 2, 3 | `test_normal_start_writes_st_with_11_calls`, `test_rejected_login_st_has_one_call`, `stkeys` in Task 9 |
-| D2 the marks | Tasks 2, 3, 4 | `test_timeline.py`, `test_helper_w34.py` |
+| D2 the marks | Tasks 2, 3, 4 | `test_timeline.py`, `test_helper_w34.py`; N3 by `test_call_2_starts_after_the_login_ok_hook`, the time base by `imp > 0` (rev 2, C1/C2); mutants N3, R8 |
 | D3 `st` never costs the record | Task 3 | `test_a_raising_builder_keeps_the_end_record`, `test_a_bad_mark_gives_no_st`; mutant D3 |
 | D4 bounds; parse time | Tasks 2, 8 | `test_clamp_out_of_range_values`, `test_worst_case_is_at_most_384_bytes`; Task 8 step 5 (≤ 0.5 s) |
 | D5 `out` and `fx` | Task 4; gate in Task 9 | `test_output_w34.py`, `test_push_and_exit_marks`; W5a-c |
@@ -213,8 +233,8 @@ cd .worktrees/w34-build && git merge --no-edit origin/main
 ```
 
   Expected: the merge completes. The spec branch adds only `docs/superpowers/specs/…` and this plan, so it cannot
-  conflict. Then compare W-25's merged shape with the `9ee34ce` lines this plan quotes:
-  `git diff 9ee34ce HEAD -- spike/ezviz/ezviz_source/{main,output,camera,constants}.py spike/bin/go2rtc-config-gen.py tests/ezviz/fakecam.py`.
+  conflict. Then compare W-25's merged shape with the `3f3eb47` lines this plan quotes:
+  `git diff 3f3eb47 HEAD -- spike/ezviz/ezviz_source/{main,output,camera,constants}.py spike/bin/go2rtc-config-gen.py tests/ezviz/fakecam.py`.
   Every hunk it shows is a place where a patch below may need applying by hand.
 
 - [ ] **Step 3: Run the preamble, then the baseline, under the lock.** Record the counts.
@@ -228,7 +248,7 @@ python3 -m unittest discover -s tests -p 'test_*.py' 2>&1 | tail -3
   Expected: both end in `OK`. A red baseline is reported to the controller before any change.
 
 - [ ] **Step 4: D5's gate.** The spec places this gate in Task 0. Its instrument is Task 9's W5a-c scenarios, which
-  need Tasks 1-8, so the build runs it in Task 9. The plan's dry run already ran it on `9ee34ce` + this plan:
+  need Tasks 1-8, so the build runs it in Task 9. The plan's dry runs already ran it on W-25 + this plan:
   **passed, 3 of 3: `out − launch line` = 0.499, 0.499 and 0.500 s (launch= 1.416-1.467 s) on `d54772f`; 0.491-0.500 s in both earlier runs on `9ee34ce`** (§ Dry run). If W5a-c fail in the build, do **not** invent another mark. Drop `out`: remove
   the `progress_at` line from `main._st`, the `"out"` key from the Task 3/4 tests and from W5's shape check, and
   keep the reader and `fx`. Then tell the controller; the spec must change before the build goes on.
@@ -251,10 +271,10 @@ python3 -m unittest discover -s tests -p 'test_*.py' 2>&1 | tail -3
 <!-- block: task1.test -->
 ```diff
 diff --git a/tests/ezviz/k2_check.py b/tests/ezviz/k2_check.py
-index 20c116c..d55a29a 100644
+index 241351d..f7717e6 100644
 --- a/tests/ezviz/k2_check.py
 +++ b/tests/ezviz/k2_check.py
-@@ -234,6 +234,8 @@ def main(argv=None) -> int:
+@@ -240,6 +240,8 @@ def main(argv=None) -> int:
          (work / "data" / "ezviz" / "cameras").symlink_to(Path(a.camdir).resolve())
          line = "exec:%s/bin/ezviz-source %s {output}%s#killsignal=15#killtimeout=5" % (
              snap, a.name, " audio" if a.switch == "on" else "")
@@ -264,7 +284,7 @@ index 20c116c..d55a29a 100644
                                       'rtsp: {listen: "127.0.0.1:RTSP_PORT"}\nwebrtc: {listen: ""}\nsrtp: {listen: ""}\n'
                                       'streams:\n  %s: "%s"\n' % (a.name, line))
 diff --git a/tests/ezviz/serve-ezviz-audio.test.sh b/tests/ezviz/serve-ezviz-audio.test.sh
-index c0a8429..571accc 100644
+index b63a581..93fe8c9 100644
 --- a/tests/ezviz/serve-ezviz-audio.test.sh
 +++ b/tests/ezviz/serve-ezviz-audio.test.sh
 @@ -595,8 +595,10 @@ scen_S3e() {
@@ -499,7 +519,7 @@ index a3bfed7..72319d2 100644
  - Each access unit goes to the ffmpeg child as MPEG-TS (`-f mpegts -i pipe:0`). Its PES PTS is the RTP timestamp of
    the picture's first VCL NAL, at 90 kHz. Video only (OD4); the audio PT 104 stays unused.
 diff --git a/spike/bin/go2rtc-config-gen.py b/spike/bin/go2rtc-config-gen.py
-index 8330e05..200467b 100644
+index 5ba7ba1..ae9f592 100644
 --- a/spike/bin/go2rtc-config-gen.py
 +++ b/spike/bin/go2rtc-config-gen.py
 @@ -104,7 +104,7 @@ FORCED_API_LISTEN = "127.0.0.1:1984"
@@ -856,7 +876,7 @@ git add -A && git commit -m "feat(ezviz): the start timeline, bounded to 12 call
 ### Task 3: The helper marks the start and writes `st` (D1-D3)
 
 **Files:**
-- Modify: `spike/ezviz/ezviz_source/main.py` (`Helper.__init__`, `on_attempt`, `run`, new `_st`, `end`), `camera.py` (`CameraSession.__init__`, `_factory`, `__enter__`, `packets`), `output.py` (`first_idr_at`), `signals.py` (hook `raise_st`)
+- Modify: `spike/ezviz/ezviz_source/main.py` (`Helper.__init__`, `on_attempt`, `on_login_ok` (hook `pause_login_ok`, rev 2, C1), `run`, new `_st`, `end`), `camera.py` (`CameraSession.__init__`, `_factory`, `__enter__`, `packets`), `output.py` (`first_idr_at`), `signals.py` (hook `raise_st`)
 - Create: `tests/ezviz/test_helper_w34.py`
 - Modify (test): `tests/ezviz/test_helper_s1.py:228` (the stand-in session takes `timeline=`)
 
@@ -868,7 +888,14 @@ git add -A && git commit -m "feat(ezviz): the start timeline, bounded to 12 call
   - `Helper._st() -> dict | None`;
   - `Output.first_idr_at`, a property.
 
-- [ ] **Step 1: Write the tests.**
+- [ ] **Step 1: Write the tests.** Two of them pin the timeline's frame, not only its keys:
+  - *(rev 2, C1)* `test_call_2_starts_after_the_login_ok_hook` pins N3. A `pause_login_ok` hook sleeps 2 s inside
+    `on_login_ok`. That pause must show in `hk` (≥ 2000 ms), and not in the gap between call 2's start and call 3's
+    (< 1000 ms).
+  - *(rev 2, C2)* `assertGreater(st["imp"], 0)` in `test_normal_start_writes_st_with_11_calls` pins the time base.
+    Every mark counts from the attempt, and pyEzvizApi's import alone takes about 200 ms. The review's optional check,
+    `published.t − attempt.t` against `idr`, is left out. A timeline restarted at the import shifts `idr` by only
+    that same ~200 ms, which is inside the jitter such a window would need, so `imp > 0` is the sharper pin.
 
 <!-- block: task3.test -->
 ```diff
@@ -887,10 +914,10 @@ index 9f33f14..35beeba 100644
  
 diff --git a/tests/ezviz/test_helper_w34.py b/tests/ezviz/test_helper_w34.py
 new file mode 100644
-index 0000000..54a8348
+index 0000000..ee77f16
 --- /dev/null
 +++ b/tests/ezviz/test_helper_w34.py
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,72 @@
 +"""W-34: the start timeline on the end record (D1-D3) and the clean logout (D8-D11), with real helper runs."""
 +import _path  # noqa: F401
 +import sys
@@ -917,6 +944,7 @@ index 0000000..54a8348
 +        self.assertEqual(len(st["c"]), 11, st)                           # the login + the plan's 10 steps
 +        for k in ("imp", "rsa", "hk", "pk", "idr"):
 +            self.assertIn(k, st)
++        self.assertGreater(st["imp"], 0, st)          # (rev 2, C2) the time base is the attempt: the import takes time
 +        starts = [p[0] for p in st["c"]]
 +        self.assertEqual(starts, sorted(starts))
 +        self.assertTrue(all(p[1] >= 0 for p in st["c"]), st)
@@ -924,6 +952,15 @@ index 0000000..54a8348
 +        self.assertLessEqual(starts[-1], st["pk"])
 +        self.assertLessEqual(st["pk"], st["idr"])
 +        print(f"evidence - normal start st: {st}", file=sys.stderr)
++
++    def test_call_2_starts_after_the_login_ok_hook(self):                # (rev 2, C1) D2, N3; mutant N3
++        h = Helper(self.tmp, "cam1", [], hooks="pause_login_ok")           # the hook sleeps 2 s before login_ok
++        h.wait_ev("published", 30)
++        h.term()
++        h.wait_exit(10)
++        st = self.end_of(h)["st"]
++        self.assertGreaterEqual(st["hk"], 2000, st)                       # the pause is the hook's duration...
++        self.assertLess(st["c"][2][0] - st["c"][1][0], 1000, st)          # ...and not in call 2's start
 +
 +    def test_a_raising_builder_keeps_the_end_record(self):              # D3 and its mutation
 +        h = Helper(self.tmp, "cam1", [], hooks="raise_st")
@@ -962,10 +999,10 @@ index 0000000..54a8348
 ez test_helper_w34.py 2>&1 | grep -E '^(FAIL|ERROR):|Error:' | cut -c1-150; ez test_helper_w34.py 2>&1 | tail -1
 ```
 
-  Expected: `AttributeError: 'Helper' object has no attribute 'tl'`, `KeyError: 'st'`, and `Tuples differ: ('stop', {…}) != ('stop', {…, 'st'})`; `FAILED (failures=1, errors=2)`.
+  Expected: `AttributeError: 'Helper' object has no attribute 'tl'`, `KeyError: 'st'` twice (the rejected login and the `pause_login_ok` run), and `Tuples differ: ('stop', {…}) != ('stop', {…, 'st'})`; `FAILED (failures=1, errors=3)`.
 
 - [ ] **Step 3: Add the marks.** The factory times each `create_connection`. Call 2's start is taken after the
-  `login_ok` hook (N3). `st` is built inside `end()`'s retry loop, before the critical section, so a
+  `login_ok` hook (N3). `on_login_ok` gets the inert test hook `pause_login_ok` before its ledger write (rev 2, C1). `st` is built inside `end()`'s retry loop, before the critical section, so a
   `Terminating` during the build is reclassified like any other.
 
 <!-- block: task3.code -->
@@ -1031,7 +1068,7 @@ index 686f32e..86ebb90 100644
  
      def keepalive_failed(self) -> bool:
 diff --git a/spike/ezviz/ezviz_source/main.py b/spike/ezviz/ezviz_source/main.py
-index 1cc4073..a1dad5a 100644
+index 1cc4073..946b0ea 100644
 --- a/spike/ezviz/ezviz_source/main.py
 +++ b/spike/ezviz/ezviz_source/main.py
 @@ -11,7 +11,7 @@ import signal
@@ -1051,15 +1088,18 @@ index 1cc4073..a1dad5a 100644
  
      # --- records -----------------------------------------------------------------------------------------
      def _append(self, ev: str, *, dur=None, **extra) -> None:
-@@ -38,6 +39,7 @@ class Helper:
+@@ -38,8 +39,10 @@ class Helper:
  
      def on_attempt(self, t: float, lp) -> None:          # called by gate.admit inside its critical section
          self.phase, self.attempt_t, self.lp = "P1", t, lp
 +        self.tl.start()
  
      def on_login_ok(self) -> None:                        # P2: the factory's 2nd call (plan P2)
++        signals.hook("pause_login_ok")                    # W-34 N3 test (rev 2, C1): a slow hook lands in st.hk
          with signals.critical():
-@@ -83,10 +85,11 @@ class Helper:
+             self._append("login_ok")
+             self.phase = "P2"                             # SF2: before the section can raise
+@@ -83,10 +86,11 @@ class Helper:
          camera = None
          try:
              from . import camera                          # pyezvizapi is imported only now (N5)
@@ -1072,7 +1112,7 @@ index 1cc4073..a1dad5a 100644
              reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
              last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
              with self.sess:
-@@ -149,6 +152,16 @@ class Helper:
+@@ -149,6 +153,16 @@ class Helper:
          except Exception:                                    # noqa: BLE001
              return ""
  
@@ -1089,7 +1129,7 @@ index 1cc4073..a1dad5a 100644
      def _close(self) -> None:
          """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
          signals.hook("pause_close")                          # L1 test: widen the window for a 2nd SIGTERM
-@@ -165,6 +178,7 @@ class Helper:
+@@ -165,6 +179,7 @@ class Helper:
              while True:
                  try:
                      signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
@@ -1097,7 +1137,7 @@ index 1cc4073..a1dad5a 100644
                      with signals.critical():
                          signals.mark_ended()
                          t = time.time()
-@@ -172,6 +186,8 @@ class Helper:
+@@ -172,6 +187,8 @@ class Helper:
                              r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}
                              if self._why(ev) is not None:
                                  r["why"] = self._why(ev)
@@ -1148,7 +1188,10 @@ ez test_helper_s1.py -k KeepaliveFailed 2>&1 | tail -1
   Expected: `OK` twice. A normal start logs one line like
   `evidence - normal start st: {'imp': 228, 'rsa': 69, 'hk': 14, 'c': [[302, 1], [517, 0], …], 'pk': 524, 'idr': 564}`.
 
-- [ ] **Step 5: The mutants (spec mutations 1 and 3; D3's).**
+- [ ] **Step 5: The mutants (spec mutations 1 and 3; D3's; N3 and R8, rev 2).** Spec mutation 3 (`st` written
+  through `why`) is killed by the key-set assertion `set(end) == {"t", "ev", "dur", "st"}` in
+  `test_normal_start_writes_st_with_11_calls`, which is stronger than the `ends=` line spec D14 item 3 names
+  (rev 2, N2).
 
 <!-- run: task3.mutants -->
 ```bash
@@ -1157,9 +1200,19 @@ mutate spike/ezviz/ezviz_source/main.py '                                r["st"]
 mutate spike/ezviz/ezviz_source/main.py '        except Exception:                                    # noqa: BLE001
             return None' '        finally:
             pass' -- ez test_helper_w34.py -k raising
+mutate spike/ezviz/ezviz_source/camera.py '        t0 = time.monotonic()
+        try:
+            sock = socket.create_connection(address, timeout)' '        t0 = locals().get("h0", time.monotonic())
+        try:
+            sock = socket.create_connection(address, timeout)' -- ez test_helper_w34.py -k test_call_2_starts
+mutate spike/ezviz/ezviz_source/main.py '            self.tl.mark("imp")' '            self.tl.start(); self.tl.mark("imp")' -- ez test_helper_w34.py -k test_normal_start
 ```
 
-  Expected: three `mutant killed` lines.
+  Expected: five `mutant killed` lines. The last two are new in rev 2:
+  - Mutant N3 (the review's R5): call 2's start is taken at the hook's start. The dry run printed
+    `2013 not less than 1000`.
+  - Mutant R8: the timeline restarts at the import. The dry run printed `0 not greater than 0`.
+  Both survived rev 1's tests (A4 §5).
 
 - [ ] **Step 6: Commit.**
 
@@ -1173,7 +1226,7 @@ git add -A && git commit -m "feat(ezviz): every end record carries the start tim
 
 **Files:**
 - Modify: `spike/ezviz/ezviz_source/output.py` (`PROGRESS`, `child_argv`, `Output.__init__`, new `_drain`, new `exit_seen`, three `poll()` checks), `main.py` (`_st` marks `out`, `fx`)
-- Modify (tests): `tests/ezviz/fakeffmpeg.py` (knobs `FAKEFF_PROGRESS_AFTER_S`, `FAKEFF_PROGRESS_FLOOD`, `FAKEFF_FLOODED`), `tests/ezviz/test_output.py:105-117,254`, `tests/ezviz/test_helper_w34.py`
+- Modify (tests): `tests/ezviz/fakeffmpeg.py` (knobs `FAKEFF_PROGRESS_AFTER_S`, `FAKEFF_PROGRESS_FLOOD`, `FAKEFF_FLOODED`), `tests/ezviz/test_output.py:139-151,285`, `tests/ezviz/test_helper_w34.py`
 - Create: `tests/ezviz/test_output_w34.py`
 
 **Interfaces:**
@@ -1231,7 +1284,7 @@ index c0a7778..8c4eac7 100644
          sys.exit(0)
      if eof:
 diff --git a/tests/ezviz/test_helper_w34.py b/tests/ezviz/test_helper_w34.py
-index 54a8348..daa9f32 100644
+index ee77f16..4371936 100644
 --- a/tests/ezviz/test_helper_w34.py
 +++ b/tests/ezviz/test_helper_w34.py
 @@ -14,7 +14,7 @@ class StOnEndRecord(HelperCase):
@@ -1251,12 +1304,12 @@ index 54a8348..daa9f32 100644
 +        for k in ("imp", "rsa", "hk", "pk", "idr", "out"):
              self.assertIn(k, st)
 +        self.assertNotIn("fx", st)
+         self.assertGreater(st["imp"], 0, st)          # (rev 2, C2) the time base is the attempt: the import takes time
          starts = [p[0] for p in st["c"]]
          self.assertEqual(starts, sorted(starts))
-         self.assertTrue(all(p[1] >= 0 for p in st["c"]), st)
-@@ -32,6 +33,15 @@ class StOnEndRecord(HelperCase):
-         self.assertLessEqual(st["pk"], st["idr"])
-         print(f"evidence - normal start st: {st}", file=sys.stderr)
+@@ -42,6 +43,15 @@ class StOnEndRecord(HelperCase):
+         self.assertGreaterEqual(st["hk"], 2000, st)                       # the pause is the hook's duration...
+         self.assertLess(st["c"][2][0] - st["c"][1][0], 1000, st)          # ...and not in call 2's start
  
 +    def test_push_and_exit_marks(self):                                    # D5: out, then fx on an ffmpeg exit
 +        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"progress_after_s": 0.3, "exit_after_s": 9})
@@ -1271,10 +1324,10 @@ index 54a8348..daa9f32 100644
          h = Helper(self.tmp, "cam1", [], hooks="raise_st")
          h.wait_ev("published", 30)
 diff --git a/tests/ezviz/test_output.py b/tests/ezviz/test_output.py
-index 0db6fd6..c6e38b2 100644
+index 83f0fa9..29e49b4 100644
 --- a/tests/ezviz/test_output.py
 +++ b/tests/ezviz/test_output.py
-@@ -111,8 +111,8 @@ class OutputTest(unittest.TestCase):
+@@ -145,8 +145,8 @@ class OutputTest(unittest.TestCase):
      def test_argv_rtp(self):                                           # W-23 T21; rev 4: spec D16-D18, switch off
          self.assertEqual(output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "rtp"),
                           ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts",
@@ -1285,7 +1338,7 @@ index 0db6fd6..c6e38b2 100644
          with self.assertRaises(ValueError):
              output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "pts")
  
-@@ -249,7 +249,7 @@ class OutputTest(unittest.TestCase):
+@@ -283,7 +283,7 @@ class OutputTest(unittest.TestCase):
  IDR, TRAIL = b"\x00\x00\x00\x01\x26\x01\x80abc", b"\x00\x00\x00\x01\x02\x01\x80de"
  URL = "rtsp://127.0.0.1:8554/x"
  SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0",
@@ -1390,10 +1443,10 @@ ez test_output.py -k test_argv 2>&1 | tail -1
 <!-- block: task4.code -->
 ```diff
 diff --git a/spike/ezviz/ezviz_source/main.py b/spike/ezviz/ezviz_source/main.py
-index a1dad5a..3cdf18b 100644
+index 946b0ea..4f41b94 100644
 --- a/spike/ezviz/ezviz_source/main.py
 +++ b/spike/ezviz/ezviz_source/main.py
-@@ -157,6 +157,8 @@ class Helper:
+@@ -158,6 +158,8 @@ class Helper:
          try:
              if self.out is not None:
                  self.tl.at("idr", self.out.first_idr_at)
@@ -2020,7 +2073,7 @@ index 0544707..4f9ffaa 100644
  
  def alive(pid):
 diff --git a/tests/ezviz/probe.py b/tests/ezviz/probe.py
-index be2c410..d981f4a 100644
+index f1cf6db..ee39d1e 100644
 --- a/tests/ezviz/probe.py
 +++ b/tests/ezviz/probe.py
 @@ -8,7 +8,8 @@ with $SNAP a private tree whose usr/lib/ffmpeg/8.0/bin/ffmpeg is a consumer: `<f
@@ -2033,7 +2086,7 @@ index be2c410..d981f4a 100644
  
  One login to the camera named <name>, one CameraSession on build_plan(<form>, <count>), the access units into
  `ffmpeg -v error -f hevc -i pipe:0 -f framemd5 <tmp>/hashes` (hashes only, never an image; the hash dir is deleted),
-@@ -438,7 +439,8 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
+@@ -441,7 +442,8 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
              p.kill()
              rc = p.wait()
      recs = read()[base:]
@@ -2043,7 +2096,7 @@ index be2c410..d981f4a 100644
      t = {r["ev"]: r["t"] for r in recs}
      pub_s = f"{t['published'] - t['attempt']:.3f}" if "published" in t and "attempt" in t else "-"
      txt = (lambda f: f.read_text(errors="replace") if f.exists() else "")
-@@ -450,7 +452,7 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
+@@ -453,7 +455,7 @@ def _run_helper(name, minutes, ffmpeg, work) -> int:
      print(f"probe-helper {name}: rc={rc} records={','.join(ev)} published={int('published' in ev)} published_s={pub_s} "
            f"frames={frames} decode_errors={derr} pts_step_mode_ms={mode:.3f} pts_p99_dev_ms={p99:.3f} "
            f"child_f={child_f if re.fullmatch(r'[a-z0-9]+', child_f) else '-'} stderr_lines={len(lines)} "
@@ -2160,7 +2213,7 @@ index 3b14ce0..f2d3028 100644
          self.assertNotIn("why", end)
          self.assertIn("ezviz-source cam1: stop\n", h.stderr)
 diff --git a/tests/ezviz/test_helper_w34.py b/tests/ezviz/test_helper_w34.py
-index daa9f32..d392ce3 100644
+index 4371936..4f1dcf4 100644
 --- a/tests/ezviz/test_helper_w34.py
 +++ b/tests/ezviz/test_helper_w34.py
 @@ -1,11 +1,16 @@
@@ -2181,7 +2234,7 @@ index daa9f32..d392ce3 100644
  ENDS = ("stop", "start_timeout", "session_end", "output_end", "net_fail", "auth_fail")
  
  
-@@ -60,6 +65,158 @@ class StOnEndRecord(HelperCase):
+@@ -70,6 +75,158 @@ class StOnEndRecord(HelperCase):
          self.assertNotIn("pk", end["st"])
  
  
@@ -2415,7 +2468,7 @@ index ba3b0cc..aabc240 100644
 +LOGOUT_RESERVE_S = 1.5         # W-34 D10: kept from a running alarm for the record and ffmpeg's kill
 +LOGOUT_MIN_S = 0.25            # W-34 D10: under this the frame is not sent (res skip)
 diff --git a/spike/ezviz/ezviz_source/main.py b/spike/ezviz/ezviz_source/main.py
-index 3cdf18b..efef91b 100644
+index 4f41b94..614ecde 100644
 --- a/spike/ezviz/ezviz_source/main.py
 +++ b/spike/ezviz/ezviz_source/main.py
 @@ -18,6 +18,12 @@ from .audio import AudioTrack
@@ -2431,7 +2484,7 @@ index 3cdf18b..efef91b 100644
  class _SessionEnd(Exception):
      pass
  
-@@ -164,6 +170,21 @@ class Helper:
+@@ -165,6 +171,21 @@ class Helper:
          except Exception:                                    # noqa: BLE001
              return None
  
@@ -2453,7 +2506,7 @@ index 3cdf18b..efef91b 100644
      def _close(self) -> None:
          """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
          signals.hook("pause_close")                          # L1 test: widen the window for a 2nd SIGTERM
-@@ -197,7 +218,10 @@ class Helper:
+@@ -198,7 +219,10 @@ class Helper:
                      break
                  except signals.Terminating:                  # R2-N9: raised at most once (L1), before the section
                      ev, code = self._term(ev, code)
@@ -2973,8 +3026,9 @@ index 472e73b..eda911b 100755
 
 <!-- run: task9.green -->
 ```bash
-$LOCK bash tests/ezviz/serve-ezviz.test.sh > /tmp/w34-serve.log 2>&1; tail -3 /tmp/w34-serve.log
-grep -E '^(ok|FAIL) +- W' /tmp/w34-serve.log | cut -c1-260
+LOG=${TMPDIR:-/tmp}                               # (rev 2, N4) the laptop's /tmp is shared; set TMPDIR to your scratchpad
+$LOCK bash tests/ezviz/serve-ezviz.test.sh > "$LOG/w34-serve.log" 2>&1; tail -3 "$LOG/w34-serve.log"
+grep -E '^(ok|FAIL) +- W' "$LOG/w34-serve.log" | cut -c1-260
 ```
 
   Expected: `serve-ezviz.test: all ok`, with the check count `103` (plus the count check itself). Every W line is `ok`. The dry run's W
@@ -3010,17 +3064,18 @@ $SC --severity=warning -x -e SC2148,SC2034,SC2164 spike/bin/* snap/hooks/* tests
 
 <!-- run: task10.suites -->
 ```bash
-$LOCK bash -c 'for t in tests/*.test.sh tests/*/*.test.sh; do printf "%-48s " "$t"; bash "$t" > "/tmp/w34-$(basename "$t").log" 2>&1; echo "rc=$? $(tail -1 "/tmp/w34-$(basename "$t").log" | cut -c1-90)"; done'
+$LOCK bash -c 'for t in tests/*.test.sh tests/*/*.test.sh; do printf "%-48s " "$t"; bash "$t" > "${TMPDIR:-/tmp}/w34-$(basename "$t").log" 2>&1; echo "rc=$? $(tail -1 "${TMPDIR:-/tmp}/w34-$(basename "$t").log" | cut -c1-90)"; done'
 python3 -m unittest discover -s tests -p 'test_*.py' 2>&1 | tail -3
 python3 -m unittest discover -s tests/arm64-vm -p 'test_*.py' 2>&1 | tail -3
-$LOCK "$PY" -m unittest discover -s tests/ezviz -p 'test_*.py' -v > /tmp/w34-ezviz.log 2>&1; grep -v '^[[:space:]]*$' /tmp/w34-ezviz.log | tail -2
+$LOCK "$PY" -m unittest discover -s tests/ezviz -p 'test_*.py' -v > "${TMPDIR:-/tmp}/w34-ezviz.log" 2>&1; grep -v '^[[:space:]]*$' "${TMPDIR:-/tmp}/w34-ezviz.log" | tail -2
 ```
 
   Expected: every `rc=0`, and the three unittest summaries end in `OK`. The ezviz one's last two non-empty lines
   are `Ran N tests in Xs` and a plain `OK`, which is CI's rule: no skip.
 
 - [ ] **Step 3: S10, the mutant sweep.** Re-run every Task's step 5 block on the finished branch. Each line must
-  print `mutant killed`: the ten spec mutations (1-10), plus D3, D5, D6c, D7, D9g and L. Put the 16 lines in the report.
+  print `mutant killed`: the ten spec mutations (1-10), plus D3, D5, D6c, D7, D9g, L, N3 and R8 (rev 2, C1/C2). Put
+  the 18 lines in the report.
 
 - [ ] **Step 4: S14, privacy.** It is covered by the `private` checks of W5a-c, W12, W12m and W8 (Task 9), and by
   `LogoutTiming.run_one` (Task 7): 0 hits for the fake camera's serial, port, host and code, and `st` holds only
@@ -3050,12 +3105,14 @@ does each one in turn, and the ones marked *his go* only after Joachim's own go 
    3. Restart the go2rtc unit once (his go). Both helpers end as `stop`, and each writes `st` and a `logout`.
    4. Login 2 of each camera is its natural start after the restart. Both must publish.
    5. Read each camera's records with the filter below. It prints only the keys the check needs: never a host,
-      serial, IP, login or code.
+      serial, IP, login or code. It keeps the records at or after the deploy time `SINCE` (epoch seconds), so a long
+      wait for `open=P3` cannot push login 1 out of the window (rev 2, N5).
 
       ```bash
-      M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ssh-exec.sh exec 'for n in cam1 cam2; do echo "== $n"; tail -n 40 /var/snap/frigate/common/ezviz/state/$n.ledger; done' \
+      SINCE=<the deploy time, epoch s>; M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ssh-exec.sh exec 'for n in cam1 cam2; do echo "== $n"; tail -n 2000 /var/snap/frigate/common/ezviz/state/$n.ledger; done' \
         | python3 -I -c '
       import json, sys
+      since = float(sys.argv[1])
       for line in sys.stdin:
           if line.startswith("== "):
               print(line.strip()); continue
@@ -3064,12 +3121,14 @@ does each one in turn, and the ones marked *his go* only after Joachim's own go 
           except ValueError:
               continue
           keep = {k: r[k] for k in ("t", "ev", "dur", "st", "res", "sent", "a") if k in r}
-          if r.get("ev") in ("attempt", "published", "stop", "start_timeout", "session_end", "net_fail", "logout"):
-              print(json.dumps(keep, separators=(",", ":")))'
+          if r.get("t", 0) >= since and r.get("ev") in ("attempt", "published", "stop", "start_timeout",
+                                                         "session_end", "net_fail", "logout"):
+              print(json.dumps(keep, separators=(",", ":")))' "$SINCE"
       ```
 
    6. Report for each camera:
-      - login 1's `st`, with at least 11 `c` pairs and `pk`, `idr` and `out`;
+      - login 1's `st`, with at least 11 `c` pairs and `pk`, `idr` and `out`. Read `out` with ffmpeg's 0.5 s progress
+        period: the push happened within the 0.5 s before `out`, not at it (rev 2, N3);
       - the logout's `res` and `sent`, paired by `a`, next to that session's `dur`;
       - whether login 2 published;
       - the number of logins the check caused, which must be ≤ 2.
@@ -3077,7 +3136,36 @@ does each one in turn, and the ones marked *his go* only after Joachim's own go 
       A `res` that is not `ok` is data and is not retried.
 5. **S16 — Joachim** *(yours: his eyes)*. After the deploy, both cameras show live video in Home Assistant.
 
-## Dry run (this plan, on W-25's `9ee34ce`)
+## Dry run (this plan, on W-25's `3f3eb47`; rev 1's on `9ee34ce` and `d54772f`)
+
+**Rev 2 replay, on W-25's `3f3eb47` (11 Dec).** The patches were regenerated against `3f3eb47`. The same script
+replayed this file's blocks in a fresh detached tree at `3f3eb47`, held under `flock -w 3600
+/tmp/claude-1000/chim-suites.lock`, with `/snap/bin` on `PATH` and the system `python3` first. Every block applied with
+rc 0. Every red, green and mutant line came out as printed in the tasks:
+
+| Task | Red | Green | Mutants killed |
+|---|---|---|---|
+| 1 | `failures=6`, `failures=1` ×2, `OK` | `OK` ×4 | 4 (4, 5, D6c, D7) |
+| 2 | `errors=1` | `OK` | 1 (2) |
+| 3 | `FAILED (failures=1, errors=3)` | `OK` ×2 | 5 (1, 3, D3, **N3**, **R8**) |
+| 4 | `errors=5`, `failures=2` | `OK` ×3 (`test_output.py` 117 s) | 1 (D5) |
+| 5 | `failures=1, errors=2` | `OK` | — |
+| 6 | `errors=7` | `OK` ×2 | 1 (7) |
+| 7 | `failures=5, errors=3` | `OK` | 5 (6, 9, 10, D9g, 8) |
+| 8 | `8` FAIL lines | `44` ok | 1 (L) |
+
+That is 18 of 18 mutants. The tree the blocks built is byte-equal to the reference tree, and no fake camera was left
+running. C1 and C2 were first proven in the reference tree:
+- the C1 test, red on rev 1's code: `AssertionError: 6 not greater than or equal to 2000` (`hk` 6 ms; no hook yet);
+- green with the hook;
+- mutant N3 (R5): `2013 not less than 1000`, with call 2's start taken at the hook's start (`hk` 2011);
+- mutant R8: `0 not greater than 0`, with `imp` at 0 after a timeline restarted at the import.
+
+The lock-held suites were not re-run for rev 2, because its only code change is one inert test hook. Rev 1's runs below
+stand. The plan review's own S9 on `3f3eb47` + rev 1 was green: 556 ezviz tests, 116 in `tests/`, 53 shell suites, and
+shellcheck 0.11 rc 0 (A4).
+
+**Rev 1's dry run (on `9ee34ce` and `d54772f`), kept as it was:**
 
 All of it ran on the laptop on 11 Dec. The trees were throwaway detached worktrees, never committed, and removed
 afterwards. The baseline is W-25's `9ee34ce` with no W-34 code: the `tests/ezviz` discover gave
