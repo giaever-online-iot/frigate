@@ -744,7 +744,7 @@ index 29e49b4..6037696 100644
 ut test_audio test_output.AudioOutput
 ```
 
-Expected: `Ran 60 tests`, `FAILED (failures=10, errors=46)` (the dry run's count on a58637e).
+Expected: `Ran 62 tests`, `FAILED (failures=10, errors=48)` (the dry run's count on cf07e3a).
 
 - [ ] **Step 3: The constants and `audio.py`.**
 
@@ -1008,7 +1008,7 @@ class AudioTrack:
 ut test_audio test_output.AudioOutput
 ```
 
-Expected: `Ran 60 tests`, `OK` (47 in `test_audio`, 13 in `AudioOutput`).
+Expected: `Ran 62 tests`, `OK` (49 in `test_audio`, 13 in `AudioOutput`).
 
 - [ ] **Step 5: Mutants.** Each must turn `test_audio` red:
 
@@ -1704,7 +1704,7 @@ index 5f44ee2..94b5d42 100644
 ut test_probe.AudioDiagTest
 ```
 
-Expected: `Ran 14 tests`, `FAILED (errors=9)` (`KeyError: 'd23'`, `'top'`, `'start'`).
+Expected: `Ran 16 tests`, `FAILED (errors=13)` (`KeyError: 'd23'`, `'top'`, `'start'`; the dry run's count on cf07e3a).
 
 - [ ] **Step 3: The code.**
 
@@ -1873,7 +1873,7 @@ index ee39d1e..3fb6c2b 100644
 ut test_probe
 ```
 
-Expected: `Ran 41 tests`, `OK` (about 5.5 min: the fake-camera runs).
+Expected: `Ran 43 tests`, `OK` (about 5.5 min: the fake-camera runs).
 
 - [ ] **Step 5: Mutants.**
 
@@ -2053,7 +2053,7 @@ index f74d5bd..35413dd 100644
 ut test_k2_check
 ```
 
-Expected: `FAILED (failures=2, errors=1)` (`no attribute 'aud_of'`).
+Expected: `Ran 15 tests`, `FAILED (failures=2, errors=3)` (the dry run's count on cf07e3a).
 
 - [ ] **Step 3: The code.**
 
@@ -2141,7 +2141,7 @@ index f7717e6..90cba2e 100644
 ut test_k2_check
 ```
 
-Expected: `Ran 13 tests`, `OK`.
+Expected: `Ran 15 tests`, `OK`.
 
 - [ ] **Step 5: Mutants.**
 
@@ -2703,3 +2703,35 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
 ---
 
 ## Dry run
+
+Plan revision 2, run on 2026-12-11 by the plan's writer, on the laptop, in a detached throwaway tree
+`.worktrees/w25-p9r2dr` at **cf07e3a** (W-34 merged; its tree is a58637e's), with `spec/w25-gb-findings` (a8ab22b, this
+revision's first commit: docs only) merged in clean as ec8e2ce. The driver applied the tagged blocks in order (`file`
+writes, `diff` applies, then each `red`, `green` and `mutants` run), under the suites lock, `/snap/bin` first on PATH,
+no venv ahead of `python3`, Task 0's `git fetch` included.
+- **The first pass** (copy sha256 `2abcb1ea…1c54b4`) ran Tasks 0-6 as wanted and stopped at Task 7's green:
+  `test_audio_first_late_holds_the_first_frames_then_sends_them_in_order` failed its "pictures are not held" bound
+  (`0.10008329799165949 not less than 0.1`). Rerun three times on the same tree: failed once, then `OK` twice. The bound
+  is 0.2 s now (see "Revision log"); F1 and F5 were rerun against it and killed.
+- **The second pass** (copy sha256 `d6e284a4…0b1853`; its only block that differs from the first is Task 7's test
+  diff) restored Task 7's two files to the Task 6 commit and ran from Task 7 to the end. The driver's last line:
+  `dry run: all blocks as wanted`.
+- After the run, six prose "Expected" lines (Tasks 1, 5, 6) were set to the counts below. All 54 tagged blocks are
+  byte-identical to the second pass's copy.
+
+| Task | Red | Green | Mutants | Commit (dry tree) |
+|---|---|---|---|---|
+| 0 | — | gate: `W-34 is on origin/main (cf07e3a) and this plan's 20 files are as at a58637e: go on`; baseline `Ran 183 tests`, `OK`; `ezviz-ledger.test: all ok` | — | ec8e2ce (merge) |
+| 1 | `Ran 62 tests`, `FAILED (failures=10, errors=48)` | `Ran 62 tests`, `OK` | M1-M14: 14 killed | 6594751 |
+| 2 | `Ran 12 tests`, `FAILED (failures=1, errors=2)` | `Ran 12 tests`, `OK` | A1-A3: 3 killed | 43ca0ba |
+| 3 | 2 `FAIL - aud: …` (the `bad:3` case among them), `ezviz-ledger.test: FAILURES` | `ezviz-ledger.test: all ok` | L1-L5: 5 killed | 3b6d770 |
+| 4 | `Ran 37 tests`, `FAILED (failures=2)` | `Ran 46 tests`, `OK` | B1-B3: 3 killed | 1b5569b |
+| 5 | `Ran 16 tests`, `FAILED (errors=13)` | full `test_probe`: `Ran 43 tests`, `OK` (325 s) | P1-P10: 10 killed | 77f1481 |
+| 6 | `Ran 15 tests`, `FAILED (failures=2, errors=3)` | `Ran 15 tests`, `OK` (0.09 s) | K1-K7: 7 killed | 3a2fb45 |
+| 7 | `Ran 17 tests`, `FAILED (errors=4)` | `Ran 25 tests`, `OK` | F1-F5: 5 killed | 14010c0 |
+| 8 | the old suite on the new `audio.py`: `FAIL - S2m: private helper package … [] [want >         if anchored: self._clock.shift(11520); pts += 11520   # S2m\| 0 got  0]`, and S2m's verdict not FAIL (+24 ms) | S2 `+24,+24,+24` ms, end line `window:16,start:1 … rebases=0 one=0 zero=0 resid=0..0 windows=1 anchor_ms=0`; S2m `+148,+148,+148` ms, verdict FAIL as wanted, under the new label; S2th (tick10, hold 10.045:0.5) `+24,+24,+24` ms, `one=391 resid=-64..64 anchor_ms=0`; `shellcheck-ok` | X1: killed | b8d1db9 |
+| 9 | — | whole ezviz unittest: `Ran 594 tests`, `OK` (1311 s), 0 skipped; `ezviz-ledger.test: all ok`; `serve-ezviz-audio.test`: `check count: all 74 checks ran`, `75 ok, 0 FAIL`, `all ok` | — | — |
+
+Mutants: 51 of 51 killed (plan revision 1's 35 and revision 2's 16). What the dry run does not show: the hub, the
+cameras, and Frigate on the hub (the fenced section); the fake camera's `tick10` shape stands in for cam2 until the
+repeat GB's `steps.top` confirms or replaces it.
