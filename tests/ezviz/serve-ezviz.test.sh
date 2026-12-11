@@ -86,9 +86,9 @@ def recs(p):
             pass
     return out
 cmd, path, args = sys.argv[1], sys.argv[2], sys.argv[3:]
-if cmd == "evs":            # evs LEDGER [SINCE]
+if cmd == "evs":            # evs LEDGER [SINCE]: W-34's logout records left out
     since = float(args[0]) if args else float("-inf")
-    print(" ".join(r["ev"] for r in recs(path) if r["t"] >= since))
+    print(" ".join(r["ev"] for r in recs(path) if r["t"] >= since and r["ev"] != "logout"))
 elif cmd == "count":        # count LEDGER EV [SINCE]
     since = float(args[1]) if len(args) > 1 else float("-inf")
     print(sum(1 for r in recs(path) if r["ev"] == args[0] and r["t"] >= since))
@@ -98,8 +98,8 @@ elif cmd == "why":          # why LEDGER EV SINCE: the why of the first EV at or
     print(next((r.get("why") or "" for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), ""))
 elif cmd == "last":         # last LEDGER EV: t of the last EV
     print(next((r["t"] for r in reversed(recs(path)) if r["ev"] == args[0]), ""))
-elif cmd == "lastev":
-    r = recs(path); print(r[-1]["ev"] if r else "")
+elif cmd == "lastev":       # W-34: the last record that is not a logout
+    r = [x for x in recs(path) if x["ev"] != "logout"]; print(r[-1]["ev"] if r else "")
 elif cmd == "n":
     print(len(recs(path)))
 elif cmd == "seed":         # seed LEDGER OFFSET...: finished P3 sessions (attempt, login_ok, published, stop)
@@ -347,11 +347,12 @@ scen_A() {
     "1 0 1 1 1" "$w $c $y $h $lg"
 
   # 2: kill -9 go2rtc, restart
-  a1=$(lq last "$L" attempt); l0=$(st "$E" $S logins_ok); c0=$(st "$E" $S connects)
+  a1=$(lq last "$L" attempt); l0=$(st "$E" $S logins_ok)
   gp=$(g2r_pid "$pg"); tk=$(now); kill -KILL "$gp"
   wait_until 10 no_helper "$pg" cam1
   sdt=$(sub "$(lq last "$L" stop)" "$tk")
   left=$(stop_group "$pg")
+  c0=$(st "$E" $S connects)    # W-34 D9: after the old helper is gone, so its logout is not counted as the restart's
   tr=$(now); pg=$(start_g2r "$E" 2 "http://127.0.0.1:$(cat "$E/pa")")
   pre=0; local end=$((SECONDS + 180))
   while [ "$SECONDS" -lt "$end" ]; do

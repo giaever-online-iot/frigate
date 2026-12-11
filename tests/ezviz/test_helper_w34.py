@@ -1,10 +1,15 @@
 """W-34: the start timeline on the end record (D1-D3) and the clean logout (D8-D11), with real helper runs."""
 import _path  # noqa: F401
+import os
+import subprocess
 import sys
+import time
 import unittest
 
-from fixtures import Helper, HelperCase
+import fixtures  # noqa: F401
+from fixtures import Helper, HelperCase, evs
 from ezviz_source import main
+
 
 ENDS = ("stop", "start_timeout", "session_end", "output_end", "net_fail", "auth_fail")
 
@@ -68,6 +73,158 @@ class StOnEndRecord(HelperCase):
         self.assertEqual(end["ev"], "auth_fail")
         self.assertEqual(len(end["st"]["c"]), 1)
         self.assertNotIn("pk", end["st"])
+
+
+def logout_of(recs):
+    return [r for r in recs if r["ev"] == "logout"]
+
+
+class LogoutRuns(HelperCase):                                               # D8, D9, D11 with the real helper
+    def test_stop_logs_out_once_after_the_end(self):                     # D9 order; mutations 6 and 10
+        h = Helper(self.tmp, "cam1", [])
+        h.wait_ev("published", 30)
+        h.term()
+        h.wait_exit(10)
+        recs = h.new()
+        self.assertEqual(evs(recs, logout=True)[-2:], ["stop", "logout"], recs)
+        (lo,) = logout_of(recs)
+        self.assertEqual((lo["res"], lo["sent"], lo["a"]), ("ok", 1, recs[0]["t"]))
+        self.assertEqual(set(lo), {"t", "ev", "dur", "res", "sent", "a"})
+        self.assertEqual((h.stats()["logouts"], h.stats()["logins_ok"]), (1, 1))
+        self.assertEqual(h.rc, 0)
+        self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"])   # the default leaves it out
+
+    def test_stop_logs_out_when_go2rtc_is_gone(self):                    # D9: a go2rtc unit restart (S15)
+        """go2rtc gone first: the helper's stderr pipe has no reader, so the end line's write fails (EPIPE).
+        The end record stands, and the logout still goes out after it (the dry run's W5 found it missing)."""
+        h = Helper(self.tmp, "cam1", [], start=False)
+        r, w = os.pipe()
+        h._out_path = h._err_path = self.tmp / "helper-gone.err"
+        h._err_path.write_bytes(b"")
+        h.t0 = time.monotonic()
+        h.proc = subprocess.Popen(h.argv, env=h.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=w,
+                                  start_new_session=True)
+        os.close(w)
+        h.pid = h.pgid = h.proc.pid
+        h.wait_ev("published", 30)
+        os.close(r)                                                      # go2rtc, the reader, is gone
+        h.term()
+        h.wait_exit(10)
+        recs = h.new()
+        self.assertEqual(evs(recs, logout=True)[-2:], ["stop", "logout"], recs)
+        self.assertEqual(logout_of(recs)[0]["res"], "ok")
+        self.assertEqual(h.stats()["logouts"], 1)
+
+    def test_p1_ends_send_no_logout(self):                                # D9; mutation 9
+        for args in (["--reject"], ["--silent-before-challenge"]):
+            with self.subTest(args=args):
+                h = Helper(self.tmp / args[0][2:], "cam1", args)
+                if args == ["--reject"]:
+                    h.wait_exit(30)
+                else:
+                    h.wait_stats(lambda s: s.get("connects", 0) >= 1, 30)
+                    h.term()
+                    h.wait_exit(10)
+                self.assertEqual(logout_of(h.new()), [], h.new())
+                self.assertEqual((h.stats()["logouts"], h.stats()["connects"]), (0, 1))
+
+    def test_p1_with_a_live_login_logs_out(self):                         # D9: SIGTERM between login() and call 2
+        h = Helper(self.tmp, "cam1", [], hooks="pause_call2")
+        h.wait_stats(lambda s: s.get("logins_ok") == 1, 30)
+        h.term()
+        h.wait_exit(10)
+        recs = h.new()
+        self.assertEqual(evs(recs, logout=True), ["attempt", "net_fail", "logout"], recs)
+        self.assertEqual(logout_of(recs)[0]["res"], "ok")
+        self.assertEqual(h.stats()["logouts"], 1)
+
+    def test_no_media_is_session_end_then_logout(self):                   # D14 --no-media
+        h = Helper(self.tmp, "cam1", ["--no-media"])
+        h.wait_exit(40)
+        recs = h.new()
+        self.assertEqual(evs(recs, logout=True)[-2:], ["session_end", "logout"], recs)
+        end = recs[-2]
+        self.assertEqual(len(end["st"]["c"]), 11)
+        self.assertNotIn("pk", end["st"])
+        self.assertGreaterEqual(end["dur"] - end["st"]["c"][-1][0] / 1000, 9.5)   # the 10 s media read
+
+    def test_slow_steps_term_in_p2_is_start_timeout_then_logout(self):    # D14 slow start, shortened (8 s -> 2 s)
+        h = Helper(self.tmp, "cam1", ["--slow-steps-s", "2"])
+        h.wait_ev("login_ok", 30)
+        time.sleep(5)
+        h.term()
+        h.wait_exit(10)
+        recs = h.new()
+        self.assertEqual(evs(recs, logout=True)[-2:], ["start_timeout", "logout"], recs)
+        st = recs[-2]["st"]
+        self.assertLess(len(st["c"]), 11)
+        self.assertNotIn("pk", st)
+        gaps = [b[0] - a[0] for a, b in zip(st["c"][1:], st["c"][2:])]
+        self.assertTrue(all(g >= 1900 for g in gaps), st)
+
+    def test_each_logout_mode_is_recorded(self):                          # D11 through the helper
+        for flag, res in (("--logout-nak", "nak"), ("--logout-close", "err")):
+            with self.subTest(flag=flag):
+                h = Helper(self.tmp / flag[2:], "cam1", [flag])
+                h.wait_ev("published", 30)
+                h.term()
+                h.wait_exit(10)
+                self.assertEqual(logout_of(h.new())[0]["res"], res)
+
+
+class LogoutTiming(HelperCase):                                            # D10, review S1: 20 runs in P2 and P3
+    RUNS = 20
+
+    def run_one(self, d, args, wait_ev):
+        h = Helper(d, "cam1", ["--logout-silent"] + args)
+        h.wait_ev(wait_ev, 30)
+        # P2: after the media step began, past ffmpeg's spawn. A SIGTERM inside the spawn's at-fork handler is lost
+        # (pre-existing on W-23/W-25, logged as a W-34 follow-up), and this battery measures the logout, not that.
+        h.wait_stats(lambda s: s.get("media_sessions") == 1, 30)
+        h.term()
+        h.wait_exit(10)
+        recs = h.new()
+        blob = h.ledger_path.read_bytes() + h.stderr.encode()             # S14 (card): no camera value anywhere
+        for v in (fixtures.SERIAL, fixtures.CODE, "127.0.0.1", f":{h.cam_port}"):
+            self.assertNotIn(v.encode(), blob, v)
+        ends = [r["ev"] for r in recs if r["ev"] in ("start_timeout", "stop")]
+        los = logout_of(recs)
+        return h.elapsed, h.rc, ends, [lo["res"] for lo in los]
+
+    def check(self, label, args, wait_ev, end_ev):
+        worst = 0.0
+        for i in range(self.RUNS):
+            el, rc, ends, res = self.run_one(self.tmp / f"{label}{i}", args, wait_ev)
+            worst = max(worst, el)
+            self.assertLessEqual(el, 4.5, (i, el))
+            self.assertEqual((rc, ends), (0, [end_ev]), (i, rc, ends, res))
+            self.assertEqual(len(res), 1, (i, res))
+            self.assertIn(res[0], ("tmo", "skip"), (i, res))
+        print(f"evidence - D10 {label}: {self.RUNS} runs, worst exit {worst:.2f} s after SIGTERM, rc 0, logout tmo/skip",
+              file=sys.stderr)
+
+    def test_p2_sigterm_with_a_silent_logout(self):
+        self.check("p2-", ["--no-media"], "login_ok", "start_timeout")
+
+    def test_p3_sigterm_with_a_silent_logout(self):
+        self.check("p3-", [], "published", "stop")
+
+
+class Budget(unittest.TestCase):                                           # D10 arithmetic
+    def test_logout_budget(self):
+        self.assertEqual(main.logout_budget(0.0), 1.5)                   # no alarm armed
+        self.assertEqual(main.logout_budget(4.0), 1.5)
+        self.assertAlmostEqual(main.logout_budget(2.5), 1.0)
+        self.assertAlmostEqual(main.logout_budget(1.75), 0.25)
+        self.assertIsNone(main.logout_budget(1.7))                       # under 0.25 s: skip
+        self.assertIsNone(main.logout_budget(0.5))
+
+
+class EvsDefault(unittest.TestCase):                                       # D14 (rev 2, S6)
+    def test_evs_leaves_logout_out_unless_asked(self):
+        recs = [{"ev": "attempt"}, {"ev": "stop"}, {"ev": "logout"}]
+        self.assertEqual(evs(recs), ["attempt", "stop"])
+        self.assertEqual(evs(recs, logout=True), ["attempt", "stop", "logout"])
 
 
 class StBuilder(unittest.TestCase):

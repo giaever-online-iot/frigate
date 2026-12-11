@@ -18,6 +18,12 @@ from .audio import AudioTrack
 SIG_EV = {"P1": "net_fail", "P2": "start_timeout", "P3": "stop"}      # T-END E4, E7, E13
 
 
+def logout_budget(rem: float):
+    """W-34 D10: the logout's seconds, given the armed alarm's remaining time (0: none armed); None means skip."""
+    b = C.LOGOUT_S if rem == 0 else min(C.LOGOUT_S, rem - C.LOGOUT_RESERVE_S)
+    return b if b >= C.LOGOUT_MIN_S else None
+
+
 class _SessionEnd(Exception):
     pass
 
@@ -165,6 +171,21 @@ class Helper:
         except Exception:                                    # noqa: BLE001
             return None
 
+    def _logout(self) -> None:
+        """W-34 D8-D11: one bounded logout for a captured login, after the end record, and its own record."""
+        try:
+            if self.sess is None or not self.sess.login_captured():
+                return
+            budget = logout_budget(signal.getitimer(signal.ITIMER_REAL)[0])
+            t0 = time.monotonic()
+            res, sent = ("skip", 0) if budget is None else self.sess.logout(budget)
+            t = time.time()
+            with ledger.Ledger(self.lp) as L:
+                L.append({"t": t, "ev": "logout", "dur": round(time.monotonic() - t0, 3), "res": res, "sent": sent,
+                          "a": self.attempt_t})
+        except Exception:                                    # noqa: BLE001 - D11: the end record already stands
+            pass
+
     def _close(self) -> None:
         """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
         signals.hook("pause_close")                          # L1 test: widen the window for a 2nd SIGTERM
@@ -198,7 +219,10 @@ class Helper:
                     break
                 except signals.Terminating:                  # R2-N9: raised at most once (L1), before the section
                     ev, code = self._term(ev, code)
-            gate.say(self.name, (f"{ev} {self._why(ev)}" if self._why(ev) else ev) + self._audio_end())
+            try:
+                gate.say(self.name, (f"{ev} {self._why(ev)}" if self._why(ev) else ev) + self._audio_end())
+            finally:                                         # W-34 D9: go2rtc gone (EPIPE on the line) logs out too
+                self._logout()                               # W-34 D9: after the record, before ffmpeg's close
             if self.out is not None:                         # R2-N3: ffmpeg after the record, inside the alarm budget
                 rem = signal.getitimer(signal.ITIMER_REAL)[0]    # alarm(4) and ITIMER_REAL share the timer
                 wait = 2.0 if rem == 0 else min(2.0, max(0.0, rem - 0.5))

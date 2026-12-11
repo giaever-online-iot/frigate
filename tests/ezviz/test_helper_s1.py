@@ -107,7 +107,7 @@ class HelperS1(HelperCase):
         runs[("session_end", "no_video")] = (h, env)
 
         for want, (h, environs) in runs.items():
-            ends = [r for r in h.ledger() if r["ev"] != "latch"]         # auth_fail is followed by its latch (E2)
+            ends = [r for r in h.ledger() if r["ev"] not in ("latch", "logout")]   # E2's latch; W-34's logout
             self.assertEqual((ends[-1]["ev"], ends[-1].get("why")), want, h.stderr)   # every class was driven
             if want[1]:
                 self.assertIn(f"ezviz-source cam1: {want[0]} {want[1]}\n", h.stderr)

@@ -25,6 +25,7 @@ from pyezvizapi.streaming.local.session import (
     open_hcnetsdk_command_port_generated_multi_socket_stream,
 )
 
+from . import signals
 from . import timeline as _timeline
 from .camfile import Camera
 
@@ -105,6 +106,7 @@ class CameraSession:
         # pre-login connect. The keepalive thread can reach this factory lazily after a media-socket invalidation
         # (client.connect() reconnects on demand); the hook is latched by logged_in, so that is harmless.
         if not self.logged_in and self._stream.login_session is not None:
+            signals.hook("pause_call2")         # W-34 D9 test: a SIGTERM after login() returned, before call 2
             self.logged_in = True
             h0 = time.monotonic()
             try:

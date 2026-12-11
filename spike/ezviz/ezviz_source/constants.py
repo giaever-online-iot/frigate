@@ -37,3 +37,6 @@ AUDIO_GAP_S = 1.0              # gate GB (Task 15)
 ST_MAX_MS = 600000             # W-34 D4: every st value is clamped to 0..600000 ms
 ST_MAX_CALLS = 12              # W-34 D4, R1: login + 10 plan steps + one lazy reconnect
 ST_MAX_BYTES = 384             # W-34 D4: the serialized st
+LOGOUT_S = 1.5                 # W-34 D10: connect + send + one read of the logout
+LOGOUT_RESERVE_S = 1.5         # W-34 D10: kept from a running alarm for the record and ffmpeg's kill
+LOGOUT_MIN_S = 0.25            # W-34 D10: under this the frame is not sent (res skip)

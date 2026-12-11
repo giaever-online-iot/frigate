@@ -318,8 +318,14 @@ def shift_ledger(tmp, seconds: float, name: str = "cam1") -> None:
     ledger_path(tmp, name).write_bytes(b"".join(_line(r) for r in recs))
 
 
-def evs(recs: list) -> list:
-    return [r["ev"] for r in recs]
+def evs(recs: list, logout: bool = False) -> list:
+    """The event list; W-34's `logout` records only when asked (W-34 spec D14, rev 2 S6)."""
+    return [r["ev"] for r in recs if logout or r["ev"] != "logout"]
+
+
+def plain(recs: list) -> list:
+    """The records without W-34's `logout` records, for tests that read the session's own last record."""
+    return [r for r in recs if r["ev"] != "logout"]
 
 
 def alive(pid):

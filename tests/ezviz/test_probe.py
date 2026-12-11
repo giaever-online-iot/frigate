@@ -309,7 +309,7 @@ class Probe(ProbeCase):
         r"^probe-helper cam1: rc=(?P<rc>\d+) records=(?P<recs>[a-z_,]*) published=(?P<pub>[01]) "
         r"published_s=(?P<pub_s>[\d.]+|-) frames=(?P<frames>\d+) decode_errors=(?P<derr>\d+) "
         r"pts_step_mode_ms=(?P<mode>[\d.]+) pts_p99_dev_ms=(?P<dev>[\d.]+) child_f=(?P<cf>[a-z0-9]+|-) "
-        r"stderr_lines=(?P<sl>\d+) stderr_words=(?P<sw>[a-z_,]*)$")
+        r"stderr_lines=(?P<sl>\d+) stderr_words=(?P<sw>[a-z_,]*) logout=(?P<lo>[a-z]+|-)$")      # W-34 D14
 
     def test_helper_mode_runs_the_production_path(self):              # round 9: the real helper, rtp mode, E13
         ff = real_ffmpeg()
@@ -321,6 +321,7 @@ class Probe(ProbeCase):
         m = self.HELPER_LINE.match(lines[0])
         self.assertIsNotNone(m, lines[0])
         self.assertEqual((m["rc"], m["recs"], m["pub"], m["cf"]), ("0", "attempt,login_ok,published,stop", "1", "mpegts"))
+        self.assertEqual(m["lo"], "ok", p.stdout)                         # W-34: records= skips it; logout= says it
         self.assertTrue(5.0 <= float(m["pub_s"]) < 10.0, lines[0])         # first IDR + 5 s (D22)
         self.assertGreaterEqual(int(m["frames"]), 150, lines[0])           # 15 s at 25 fps, from the first IDR
         self.assertEqual((m["derr"], m["mode"], m["dev"]), ("0", "40.000", "0.000"), lines[0])

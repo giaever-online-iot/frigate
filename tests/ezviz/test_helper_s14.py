@@ -148,7 +148,7 @@ class HelperS14(HelperCase):
         h.wait_half_written(10)
         h.term()
         h.wait_exit(10)
-        self.assertEqual([r["ev"] for r in h.ledger()], ["attempt", "login_ok", "session_end"])
+        self.assertEqual(evs(h.ledger()), ["attempt", "login_ok", "session_end"])   # W-34: not its logout
         self.assertEqual(h.rc, 75)
         self.assertNotIn("Traceback", h.stderr)
 
@@ -181,7 +181,7 @@ class HelperS14(HelperCase):
         recs = h.ledger()
         self.assertEqual(evs(recs), ["attempt", "login_ok", "published", "stop"])
         self.assertNoSyn(recs)
-        lag = recs[-1]["t"] - t_term
+        lag = fixtures.plain(recs)[-1]["t"] - t_term                     # W-34: the stop record, not its logout
         print(f"evidence - R2-N3 stop record {lag * 1000:.0f} ms after SIGTERM, exit {h.elapsed:.2f} s", file=sys.stderr)
         self.assertLess(lag, 1.0)
         end = time.monotonic() + 3
