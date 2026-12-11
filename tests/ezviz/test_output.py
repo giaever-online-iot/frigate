@@ -29,6 +29,40 @@ def wait_gone(pid, limit):
     return not alive(pid)
 
 
+def wait_listening(port, proc, timeout_s=30.0):
+    """True once 127.0.0.1:port is in LISTEN state (polled every 50 ms, from /proc/net/tcp); False at the timeout or as
+    soon as `proc` has exited. It does not connect: an ffmpeg `-rtsp_flags listen` accepts ONE connection, and a probe
+    connect would use it up (restart_gate.wait_listen, for go2rtc, connects and so cannot be reused here)."""
+    want = {"0100007F:%04X" % port, "00000000:%04X" % port}
+    end = time.monotonic() + timeout_s
+    while proc.poll() is None and time.monotonic() < end:
+        with open("/proc/net/tcp") as f:
+            for line in f.read().splitlines()[1:]:
+                cols = line.split()
+                if len(cols) > 3 and cols[1] in want and cols[3] == "0A":
+                    return True
+        time.sleep(0.05)
+    return False
+
+
+class WaitListening(unittest.TestCase):
+    def test_true_for_a_listener_false_for_none_and_for_an_exited_process(self):
+        class Proc:
+            def __init__(self, rc):
+                self.rc = rc
+
+            def poll(self):
+                return self.rc
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            self.assertFalse(wait_listening(port, Proc(None), 0.2))      # bound, not listening
+            s.listen(1)
+            self.assertTrue(wait_listening(port, Proc(None), 5))
+            self.assertFalse(wait_listening(port, Proc(1), 5))           # the process has exited: ends at once
+        self.assertFalse(wait_listening(port, Proc(None), 0.2))          # closed again
+
+
 class Clock:
     def __init__(self):
         self.t = 1000.0
@@ -387,7 +421,8 @@ class AudioOutput(unittest.TestCase):
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.addCleanup(lambda: rx.poll() is None and rx.kill())
         self.addCleanup(rx.stderr.close)
-        time.sleep(1.0)
+        self.assertTrue(wait_listening(port, rx), "the ffmpeg RTSP listener never listened on port %d (rc %s)" % (
+            port, rx.poll()))
         o = output.Output(ff, url, mode="rtp", audio=track())
         self.outs.append(o)
         o.audio_meta((16000, 1))
