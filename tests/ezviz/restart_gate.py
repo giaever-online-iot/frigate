@@ -80,6 +80,20 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def wait_listen(port: int, timeout_s: float, proc) -> bool:
+    """True once 127.0.0.1:port accepts a TCP connection (polled every 50 ms); False at the timeout or as soon as
+    `proc` (go2rtc) has exited. Under a parallel wave go2rtc can take seconds to listen; a fixed sleep let the
+    consumer connect first (connection refused, the source never started)."""
+    end = time.monotonic() + timeout_s
+    while proc.poll() is None and time.monotonic() < end:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
 def tools(work: Path) -> dict:
     """ffmpeg, ffprobe and go2rtc from the snap file, as tests/ezviz/serve-ezviz.test.sh takes them."""
     if not SNAP_FILE.is_file() or not shutil.which("unsquashfs"):
@@ -328,7 +342,9 @@ def main(argv=None) -> int:
         g = subprocess.Popen([t["g"], "-config", str(work / "g.yaml")], stdout=open(work / "go2rtc.log", "w"),
                              stderr=subprocess.STDOUT, start_new_session=True)
         procs.append(g)
-        time.sleep(1.0)
+        if not wait_listen(rtsp, 15, g):
+            print("restart-gate: go2rtc's RTSP port on 127.0.0.1 did not come up in 15 s; starting the consumer anyway",
+                  file=sys.stderr, flush=True)
         segdir = work / "segs"
         segdir.mkdir()
         url = "rtsp://127.0.0.1:%d/cam1%s" % (rtsp, "?video" if a.record == "video" else "")

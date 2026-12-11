@@ -3,7 +3,10 @@ import _path  # noqa: F401
 import contextlib
 import io
 import shutil
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -192,6 +195,41 @@ class Commands(unittest.TestCase):
     def test_switch_on_argv_is_the_spec_one(self):
         self.assertIn("500000", rg.SWITCH_ON)
         self.assertNotIn("0.5s", rg.SWITCH_ON)
+
+
+class WaitListen(unittest.TestCase):
+    """The gate waits for go2rtc's RTSP listen instead of a fixed second (W-25 Task 14: the S3dm wave)."""
+
+    def test_true_once_a_socket_starts_listening_late(self):
+        port = rg.free_port()
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+        def late():
+            time.sleep(0.5)
+            srv.bind(("127.0.0.1", port))
+            srv.listen(5)
+        th = threading.Thread(target=late)
+        th.start()
+        t0 = time.monotonic()
+        try:
+            self.assertTrue(rg.wait_listen(port, 10, mock.Mock(poll=lambda: None)))
+            self.assertGreaterEqual(time.monotonic() - t0, 0.4)      # it did wait for the listen
+            self.assertLess(time.monotonic() - t0, 2.0)
+        finally:
+            th.join()
+            srv.close()
+
+    def test_false_at_the_timeout_when_nothing_listens(self):
+        t0 = time.monotonic()
+        self.assertFalse(rg.wait_listen(rg.free_port(), 0.5, mock.Mock(poll=lambda: None)))
+        self.assertGreaterEqual(time.monotonic() - t0, 0.45)
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_false_at_once_when_the_process_has_exited(self):
+        t0 = time.monotonic()
+        self.assertFalse(rg.wait_listen(rg.free_port(), 10, mock.Mock(poll=lambda: 1)))
+        self.assertLess(time.monotonic() - t0, 0.5)
 
 
 if __name__ == "__main__":
