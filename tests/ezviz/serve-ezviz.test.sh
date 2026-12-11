@@ -21,6 +21,13 @@
 # Login budgets: each scenario has its own $SNAP_DATA/$SNAP_COMMON and its own fake camera; 6, 8b and 9 write a
 # ceiling-3 limits.json (W-33 D11) and seed the ledger with 3 finished (published, stop) sessions, so the ceiling
 # holds the camera in budget_wait at go2rtc's start.
+# W-34 (spec D5, D6, D14; card S11, S12, S14): W5a-c are D5's gate (st.out 0-1.0 s after go2rtc's debug
+# `[exec] run rtsp launch=` line, 3 of 3, plus the stop's st shape and its logout); W12 is a 4.5 s-per-step camera that
+# publishes between 30 and 60 s, and W12m the same against a private generator with STARTTIMEOUT_S = 30, which ends as
+# start_timeout; W8 is an 8 s-per-step camera that go2rtc ends at 60 s. Those scenarios add `log: {exec: debug}` to
+# their own config.yml (the generator deep-merges it). The record helpers skip W-34's `logout` records, which
+# follow a session's end; every W scenario greps its ledger and helper lines for the camera's serial, port, host
+# and code (S14).
 # Processes: every process runs in a session/process group this test created; cleanup kills those groups by PGID
 # and the last check asserts that no process naming the temp dir is left. Needs: the local amd64 frigate file and
 # its sha256, unsquashfs (else SKIP), python3 with PyYAML, curl, the W-23 venv (tests/ezviz/venv.sh).
@@ -86,9 +93,60 @@ def recs(p):
             pass
     return out
 cmd, path, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+END = {"auth_fail", "net_fail", "session_end", "output_end", "stop", "start_timeout", "unknown_end", "protocol_fail"}
+def end_of(path, since):    # W-34: the first end record at or after SINCE, and its session's attempt time
+    rs = recs(path)
+    for i, r in enumerate(rs):
+        if r["ev"] in END and r["t"] >= since:
+            return r, next((x["t"] for x in reversed(rs[:i]) if x["ev"] == "attempt"), None)
+    return None, None
 if cmd == "evs":            # evs LEDGER [SINCE]: W-34's logout records left out
     since = float(args[0]) if args else float("-inf")
     print(" ".join(r["ev"] for r in recs(path) if r["t"] >= since and r["ev"] != "logout"))
+elif cmd == "end":          # end LEDGER SINCE: "ev dur npairs pk idr out fx" of the first end at or after SINCE
+    r, _ = end_of(path, float(args[0]))
+    st = (r or {}).get("st") or {}
+    print("-" if r is None else " ".join([r["ev"], "%.1f" % (r["dur"] or 0), str(len(st.get("c", [])))]
+                                       + [str(st.get(k, "-")) for k in ("pk", "idr", "out", "fx")]))
+elif cmd == "gaps":         # gaps LEDGER SINCE LO HI: "n_in n_short max" of the start gaps (s) between the plan's calls
+    r, _ = end_of(path, float(args[0]))   # 2..n of that end: how many lie in [LO, HI], how many under 0.5 s, the largest
+    lo_, hi_ = float(args[1]), float(args[2])
+    c = [p[0] for p in ((r or {}).get("st") or {}).get("c", [])][1:]
+    g = [(b - a) / 1000 for a, b in zip(c, c[1:])]
+    print("%d %d %.2f" % (sum(lo_ <= x <= hi_ for x in g), sum(x < 0.5 for x in g), max(g)) if g else "- - -")
+elif cmd == "lo":           # lo LEDGER SINCE: "res sent paired" of the first logout after that end (paired: a = attempt)
+    r, a = end_of(path, float(args[0]))
+    lo = next((x for x in recs(path) if r is not None and x["ev"] == "logout" and x["t"] >= r["t"]), None)
+    print("-" if lo is None else "%s %s %d" % (lo.get("res"), lo.get("sent"), int(lo.get("a") == a)))
+elif cmd == "outtod":       # outtod LEDGER SINCE: the local time of day (s) of attempt + st.out of that end
+    import datetime
+    r, a = end_of(path, float(args[0]))
+    out = ((r or {}).get("st") or {}).get("out")
+    if out is None or a is None:
+        print("")
+    else:
+        d = datetime.datetime.fromtimestamp(a + out / 1000)
+        print("%.3f" % (d.hour * 3600 + d.minute * 60 + d.second + d.microsecond / 1e6))
+elif cmd == "stkeys":       # stkeys LEDGER: 1 iff every st holds only D1's keys and integers ([int, int] pairs in c)
+    ok = True
+    for r in recs(path):
+        for k, v in (r.get("st") or {}).items():
+            ok = ok and k in ("imp", "rsa", "hk", "c", "pk", "idr", "out", "fx") and (
+                all(isinstance(p, list) and len(p) == 2 and all(type(x) is int for x in p) for p in v)
+                if k == "c" else type(v) is int)
+    print(int(ok))
+elif cmd == "launch":       # launch GLOG: "tod_s launch_s" of go2rtc's first `[exec] run rtsp launch=` debug line
+    import re
+    m = next((m for m in (re.search(r"^(\d\d):(\d\d):(\d\d)\.(\d{3}) .*\[exec\] run rtsp launch=(\S+)", ln)
+                          for ln in open(path, errors="replace")) if m), None)
+    if m is None:
+        print("- -")
+    else:
+        h, mi, s, ms, dur = m.groups()
+        g = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)(s|ms|µs|us))?", dur)
+        secs = 0.0 if g is None else (int(g.group(1) or 0) * 3600 + int(g.group(2) or 0) * 60
+                                      + float(g.group(3) or 0) * {"s": 1, "ms": 1e-3, "µs": 1e-6, "us": 1e-6}.get(g.group(4), 1))
+        print("%.3f %.3f" % (int(h) * 3600 + int(mi) * 60 + int(s) + int(ms) / 1000, secs))
 elif cmd == "count":        # count LEDGER EV [SINCE]
     since = float(args[1]) if len(args) > 1 else float("-inf")
     print(sum(1 for r in recs(path) if r["ev"] == args[0] and r["t"] >= since))
@@ -180,7 +238,8 @@ ceiling3() { mkdir -p "$1/common/ezviz" && chmod 700 "$1/common/ezviz"; printf '
 # mkenv ID MUTATION: a fake $SNAP, $SNAP_DATA and $SNAP_COMMON with private copies of the snap's scripts.
 #   MUTATION none | no_rearm (6m: go2rtc-run without the ezviz-rearm line) | no_api_override (9m: generator step 7
 #   cut) | no_killsignal (11m: the generator's exec line without #killsignal=15#killtimeout=5) | no_stall_deadline
-#   (12m: the helper runs a private copy of ezviz_source with W-27 D2's deadline check disabled)
+#   (12m: the helper runs a private copy of ezviz_source with W-27 D2's deadline check disabled) | starttimeout30
+#   (W12m: the generator's STARTTIMEOUT_S = 30, so the exec line has no #starttimeout and go2rtc waits 30 s)
 mkenv() {
   local E=$T/$1 mut=$2 s
   s=$E/snap
@@ -200,6 +259,7 @@ mkenv() {
     sed -i '/^    # --- 7\. force the API settings/,/^    # --- 5\. write/{/^    # --- 5\. write/!d}' "$s/bin/go2rtc-config-gen.py"
   fi
   if [ "$mut" = no_killsignal ]; then sed -i 's/ {output}#killsignal=15#killtimeout=5" % (/ {output}" % (/' "$s/bin/go2rtc-config-gen.py"; fi
+  if [ "$mut" = starttimeout30 ]; then sed -i 's/^STARTTIMEOUT_S = 60   # W-34 D6$/STARTTIMEOUT_S = 30/' "$s/bin/go2rtc-config-gen.py"; fi
   if [ "$mut" = no_stall_deadline ]; then
     # 12m: the deadline CHECK disabled (plan rev 2, B2), so poll() gets a negative timeout and waits forever, as the
     # hub's helper waited in its blocking write. The module name stays an argv word, so the helper's cmdline still
@@ -237,6 +297,9 @@ EOF
     local addl; addl=$(diff spike/bin/go2rtc-config-gen.py "$s/bin/go2rtc-config-gen.py" | grep '^>' | sed 's/^> //')
     check "$1: private generator = the real one with only #killsignal=15#killtimeout=5 cut from the exec line (11m)" \
       "1 1 1 1" "$hunks $add $(case "$del" in *'{output}#killsignal=15#killtimeout=5" % ('*) echo 1;; *) echo 0;; esac) $(case "$addl" in *'{output}" % ('*) echo 1;; *) echo 0;; esac)"
+  elif [ "$mut" = starttimeout30 ]; then
+    check "$1: private generator = the real one with only STARTTIMEOUT_S = 30 (W12m)" "1 1 1" \
+      "$hunks $add $(diff spike/bin/go2rtc-config-gen.py "$s/bin/go2rtc-config-gen.py" | grep -c '^> STARTTIMEOUT_S = 30$')"
   elif [ "$mut" = no_api_override ]; then
     check "$1: private generator = the real one minus step 7 (D20), one deleted hunk, nothing added (9m) [$(diff spike/bin/go2rtc-config-gen.py "$s/bin/go2rtc-config-gen.py" | grep -c '^<') lines cut]" \
       "1 0 1" "$hunks $add $(case "$del" in *"# --- 7. force the API settings"*) echo 1;; *) echo 0;; esac)"
@@ -250,11 +313,12 @@ EOF
   return 0
 }
 
-# start_fake ENV CAM: one fake camera on 127.0.0.1 (a random port; camfile accepts any port), and its camera file.
+# start_fake ENV CAM [ARGS...]: one fake camera on 127.0.0.1 (a random port; camfile accepts any port), and its camera
+# file; ARGS go to fakecam.py (W-34: --slow-steps-s).
 start_fake() {
-  local E=$1 cam=$2
+  local E=$1 cam=$2; shift 2
   spawn "$E/pg.fake.$cam" "$E/fake.$cam.err" "$PY" -I "$REPO/tests/ezviz/fakecam.py" --code "$CODE" --es "$CLIP" \
-    --stats "$E/fake.$cam.json" --port-file "$E/fake.$cam.port" --ledger-at-accept "$(ledger "$E" "$cam")" > /dev/null
+    --stats "$E/fake.$cam.json" --port-file "$E/fake.$cam.port" --ledger-at-accept "$(ledger "$E" "$cam")" "$@" > /dev/null
   wait_until 15 test -s "$E/fake.$cam.port"
   printf 'host=127.0.0.1\nport=%s\nserial=TESTCAM-0001\nlogin=%s\n' "$(cat "$E/fake.$cam.port")" "$CODE" \
     > "$E/data/ezviz/cameras/$cam.conf"
@@ -598,6 +662,87 @@ scen_10() {
   check "10: teardown, groups empty" "0 0 0" "$left $lf1 $lf2"
 }
 
+# ---------------------------------------------------------------- W-34: the start timeline, D5's gate, 60 s starts
+# debug ENV: go2rtc's exec module at debug, so its `[exec] run rtsp launch=` line is logged (exec.go L205-209)
+debug() { printf '  log:\n    exec: debug\n' >> "$1/data/config/config.yml"; }
+# private ENV LEDGER: S14, the helper's lines and the ledger hold no serial, camera host:port or code: prints the hits.
+# The fake camera listens on loopback, and so does go2rtc's own RTSP server, whose URL (the exec line's {output}) go2rtc
+# logs with an exec timeout; so the bare host is no marker here, and the camera's host:port is.
+private() {
+  { cat "$2"; grep -h 'ezviz-source cam1' "$1"/run.*.log "$1/data/go2rtc-logs/current" 2>/dev/null; } \
+    | grep -c -e TESTCAM-0001 -e "$CODE" -e ":$(cat "$1/fake.cam1.port")\b"
+}
+first_end() { [ "$(lq end "$1" "$2")" != - ]; }
+# has_lo LEDGER SINCE: the logout after that end is on the ledger (it follows the end record by milliseconds)
+has_lo() { [ "$(lq lo "$1" "$2")" != - ]; }
+
+# W5 ID: D5's gate on one fresh start (3 instances: 3 of 3), and the stop's st shape and its logout (D14, D8)
+scen_W5() {
+  local id=$1 E=$T/$1 L pg t0 gp lt ls ot d e lo left lf
+  mkenv "$id" none; debug "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1
+  t0=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
+  wait_until 60 has_ev "$E" cam1 published; sleep 2
+  gp=$(g2r_pid "$pg"); kill -TERM "$gp"; wait_until 10 no_helper "$pg" cam1; wait_until 5 first_end "$L" "$t0"
+  wait_until 5 has_lo "$L" "$t0"
+  read -r lt ls < <(lq launch "$E/data/go2rtc-logs/current"); ot=$(lq outtod "$L" "$t0")
+  d=$(awk -v a="$ot" -v b="$lt" 'BEGIN { if (a == "" || b == "-") print "x"; else printf "%.3f", a - b }')
+  check "$id (S11, D5 gate): st.out comes 0-1.0 s after go2rtc's [exec] run rtsp launch= line [launch line at $lt (launch=$ls s), out at $ot, out - line = $d s]" \
+    "1 1" "$(ge "$d" 0) $(le "$d" 1.0)"
+  e=$(lq end "$L" "$t0"); lo=$(lq lo "$L" "$t0")
+  check "$id (D14, D8): the stop's st has 11 c pairs, pk, idr and out, no fx; then one logout ok, sent 1, paired by a [end: $e; logout: $lo]" \
+    "stop 11 1 1 1 - | ok 1 1 | 1" "$(set -- $e; echo "$1 $3 $([ "$4" != - ] && echo 1 || echo 0) $([ "$5" != - ] && echo 1 || echo 0) $([ "$6" != - ] && echo 1 || echo 0) $7") | $lo | $(lq count "$L" logout)"
+  check "$id (S14): no serial, camera port, host or code in its ledger or helper lines; st holds only D1's keys and integers [hits=$(private "$E" "$L")]" \
+    "0 1" "$(private "$E" "$L") $(lq stkeys "$L")"
+  left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
+  check "$id: teardown, groups empty" "0 0" "$left $lf"
+}
+
+# W12 ID MUTATION: a camera with 4.5 s per control step (D14, card S12): with #starttimeout=60 (none) go2rtc's launch
+# line comes between 30 and 60 s and the session publishes; with STARTTIMEOUT_S = 30 (starttimeout30) go2rtc ends the
+# start at 30 s and the helper writes start_timeout, then its logout.
+scen_W12() {
+  local id=$1 mut=$2 E=$T/$1 L pg gp t0 lt ls e g to left lf
+  mkenv "$id" "$mut"; debug "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1 --slow-steps-s 4.5
+  t0=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
+  if [ "$mut" = none ]; then
+    wait_until 75 has_ev "$E" cam1 published
+    read -r lt ls < <(lq launch "$E/data/go2rtc-logs/current"); to=$(glog "$E" | grep -c '\[exec\].*timeout')
+    check "$id (S12): 4.5 s per step, #starttimeout=60: go2rtc's launch= is 30-60 s, the session published, no exec timeout [launch=$ls s; published +$(sub "$(lq first "$L" published "$t0")" "$(lq first "$L" attempt "$t0")") s after the attempt; timeout lines=$to]" \
+      "1 1 1 0" "$(ge "$ls" 30) $(le "$ls" 60) $(has_ev "$E" cam1 published && echo 1 || echo 0) $to"
+    gp=$(g2r_pid "$pg"); kill -TERM "$gp"; wait_until 10 no_helper "$pg" cam1; wait_until 5 first_end "$L" "$t0"
+    g=$(lq gaps "$L" "$t0" 4.3 6.0)
+    # 8 of the 9 gaps between the plan's calls are the 4.5 s steps; one step answers with a body, not a bare header, so
+    # the fake does not slow it, and the next call follows at once (the dry run at 0.5 s: 8 x ~501 ms, then 1 ms)
+    check "$id (D14): the st call gaps show the 4.5 s steps [gaps in 4.3-6.0 s, gaps under 0.5 s, largest: $g; end: $(lq end "$L" "$t0")]" \
+      "8 1 1" "$(set -- $g; echo "$1 $2 $(le "$3" 6.0)")"
+  else
+    wait_until 75 first_end "$L" "$t0"; wait_until 5 has_lo "$L" "$t0"
+    e=$(lq end "$L" "$t0"); to=$(glog "$E" | grep -c '\[exec\].*timeout')
+    check "$id (S12): the same camera against #starttimeout 30 ends as start_timeout at about 30 s, then a logout [end: $e; logout: $(lq lo "$L" "$t0"); go2rtc exec timeout lines=$to]" \
+      "start_timeout 1 1 1" "$(set -- $e; echo "$1 $(ge "$2" 29) $(le "$2" 36)") $([ "$(lq lo "$L" "$t0")" != - ] && echo 1 || echo 0)"
+  fi
+  check "$id (S14): no serial, camera port, host or code in its ledger or helper lines; st holds only D1's keys and integers [hits=$(private "$E" "$L")]" \
+    "0 1" "$(private "$E" "$L") $(lq stkeys "$L")"
+  left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
+  check "$id: teardown, groups empty" "0 0" "$left $lf"
+}
+
+# W8: a camera with 8 s per control step (D14, rev 3 S10): the 8 steps before the media step take >= 64 s, so go2rtc
+# ends the start at 60 s; the helper writes start_timeout with fewer than 11 c pairs and no pk, then its logout.
+scen_W8() {
+  local E=$T/W8 L pg t0 e lo left lf
+  mkenv W8 none; debug "$E"; L=$(ledger "$E" cam1); start_fake "$E" cam1 --slow-steps-s 8
+  t0=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
+  wait_until 90 first_end "$L" "$t0"; wait_until 5 has_lo "$L" "$t0"
+  e=$(lq end "$L" "$t0"); lo=$(lq lo "$L" "$t0")
+  check "W8 (D14, D6): 8 s per step ends at 60 s as start_timeout, fewer than 11 c pairs, no pk; then a logout paired by a [end: $e; logout: $lo]" \
+    "start_timeout 1 1 1 - 1" "$(set -- $e; echo "$1 $(ge "$2" 59) $(le "$2" 66) $([ "$3" -lt 11 ] && echo 1 || echo 0) $4") $(set -- $lo; echo "${3:-0}")"
+  check "W8 (S14): no serial, camera port, host or code in its ledger or helper lines; st holds only D1's keys and integers [hits=$(private "$E" "$L")]" \
+    "0 1" "$(private "$E" "$L") $(lq stkeys "$L")"
+  left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
+  check "W8: teardown, groups empty" "0 0" "$left $lf"
+}
+
 # ---------------------------------------------------------------- run: A beside the re-arm scenarios, then 10
 TS=$SECONDS
 scen_A > "$T/out.A" 2>&1 & PA_=$!
@@ -613,16 +758,26 @@ scen_12 12 none > "$T/out.12" 2>&1 & P12=$!
 scen_12 12m no_stall_deadline > "$T/out.12m" 2>&1 & P12M=$!
 wait "$PA_" "$P6" "$P6M" "$P8A" "$P8B" "$P9" "$P9M" "$P11" "$P11M" "$P12" "$P12M"
 scen_10 > "$T/out.10" 2>&1
-for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m 10; do cat "$T/out.$s"; done
+# W-34: the start scenarios, after the others, so their timing (4.5 s and 8 s steps, 30/60 s budgets) runs unloaded
+scen_W5 W5a > "$T/out.W5a" 2>&1 & PW5A=$!
+scen_W5 W5b > "$T/out.W5b" 2>&1 & PW5B=$!
+scen_W5 W5c > "$T/out.W5c" 2>&1 & PW5C=$!
+scen_W12 W12 none > "$T/out.W12" 2>&1 & PW12=$!
+scen_W12 W12m starttimeout30 > "$T/out.W12m" 2>&1 & PW12M=$!
+scen_W8 > "$T/out.W8" 2>&1 & PW8=$!
+wait "$PW5A" "$PW5B" "$PW5C" "$PW12" "$PW12M" "$PW8"
+for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m 10 W5a W5b W5c W12 W12m W8; do cat "$T/out.$s"; done
 
 # --- nothing of ours is left: no process names the temp dir (every go2rtc, helper, ffmpeg, fake and proxy does) ---
 for pg in $(cat "$T/pgs"); do kill -KILL -- "-$pg" 2>/dev/null; done; sleep 0.5
 check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -- "$T")"
-# M1: every check must have run (a scenario that aborts early leaves its checks out). 69 checks before this one:
+# M1: every check must have run (a scenario that aborts early leaves its checks out). 103 checks before this one:
 # 3 setup, A 9, 6 4, 6m 5, 8a 4, 8b 4, 9 4, 9m 5, 11 4, 11m 5, 10 4, cleanup 1,
 # 12 9 (mkenv 2, precondition, no-early, fill, recovery, ladder wait, log volume, teardown), 12m 8 (mkenv 2,
 # package diff, precondition, no-early, verdict, wedge, teardown).
-EXPECTED=69
+# W-34 adds 34: W5a, W5b, W5c 6 each (mkenv 2, gate, shape, privacy, teardown), W12 6 (mkenv 2, launch, gaps,
+# privacy, teardown), W12m 5 (mkenv 2, start_timeout, privacy, teardown), W8 5 (mkenv 2, end, privacy, teardown).
+EXPECTED=103
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
