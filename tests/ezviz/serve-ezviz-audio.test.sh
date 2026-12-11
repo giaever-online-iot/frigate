@@ -709,7 +709,7 @@ if [ -n "${W25_ONLY:-}" ]; then
   read -r -a only <<< "$W25_ONLY"
   case "${only[0]}" in scen_*) ;; *) echo "W25_ONLY must name a scen_ function" >&2; exit 2 ;; esac
   "${only[@]}"
-  if [ -n "${W25_KEEP:-}" ]; then mkdir -p "$W25_KEEP" && cp -r "$T/${only[1]}" "$W25_KEEP/"; fi
+  if [ -n "${W25_KEEP:-}" ]; then mkdir -p "$W25_KEEP" && cp -r "$T/${only[1]:-${only[0]#scen_}}" "$W25_KEEP/"; fi   # no-argument scenarios (S3a, S3c, S3e): their id is the name
   ! grep -q '^FAIL' "$T/results"
   exit
 fi
