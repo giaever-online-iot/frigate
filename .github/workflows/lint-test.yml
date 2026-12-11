@@ -21,6 +21,8 @@ on:
       # W-31 D7: w31-workflows.test.sh checks every workflow for secrets in script text, so any
       # workflow change runs it. The two entries above stay: A8 and W7 match them literally.
       - '.github/workflows/**'
+      # W-35 D13(d): named as well, so N14 holds even if the line above narrows.
+      - '.github/workflows/native-build.yml'
   workflow_dispatch:
 
 permissions:

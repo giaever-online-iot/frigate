@@ -16,15 +16,21 @@
 #   A4  continue-on-error is true
 #   A5  if-no-files-found is error
 #   A6  no other upload-artifact `uses:` (any case) in ANY workflow file of the
-#       directory; no local action (`uses: ./...`) in any workflow, since a local
-#       composite action could wrap an upload; and no file under .github/actions
-#       mentions upload-artifact (there is no .github/actions directory today)
+#       directory, except native-build.yml's two (W-35 D16: a dispatch is the same
+#       kind of explicit act as the label, with the same one-day window and the same
+#       delete-on-download, his W-23 Q7.a1/Q8.a1); no local action (`uses: ./...`) in
+#       any workflow, since a local composite action could wrap an upload; and no file
+#       under .github/actions mentions upload-artifact (there is no .github/actions
+#       directory today)
 #   A7  the path is the release step's own snaps (${SNAP_NAME}*.snap, SNAP_NAME frigate)
 #   A8  lint-test.yml's path filters include pr-build-snap.yml, so a PR that
 #       changes only that file still runs this test
 #   A9  pr-build-snap runs on pull_request types opened, synchronize, reopened
 #       only: with `labeled`, every label change would start a rebuild and a
 #       Store release, and the docs say the workflow does not run on labeled
+#   A10 native-build.yml's two uploads are exactly upload-snap (1 day, the checked
+#       snap and its .sha256) and upload-logs (3 days, the collected *.log files,
+#       never a .snap) (W-35 D16)
 #
 # Usage: artifact-step.test.sh [workflow.yml]   (default: ../workflows/pr-build-snap.yml)
 # The other workflows are read from the directory of that file, and the actions
@@ -69,8 +75,9 @@ all_uses="$(for f in "${WFS[@]}"; do
     | sed "s|^|$(basename "$f"): |" || echo "$(basename "$f"): YQ-ERROR"
 done)"
 check "A6 yq read the uses of every workflow" "" "$(grep 'YQ-ERROR' <<<"$all_uses")"
-check "A6 exactly one upload-artifact uses, in any case, across all workflows" \
-  "$(basename "$WF"): actions/upload-artifact@v7" "$(grep 'upload-artifact' <<<"$all_uses")"
+check "A6 exactly three upload-artifact uses, in any case: pr-build-snap's one, native-build's two (W-35 D16)" \
+  "$(printf '%s\n' "native-build.yml: actions/upload-artifact@v7" "native-build.yml: actions/upload-artifact@v7" \
+    "$(basename "$WF"): actions/upload-artifact@v7")" "$(grep 'upload-artifact' <<<"$all_uses")"
 check "A6 no local action (uses: ./...) in any workflow" "" "$(grep -E '^[^:]+: \./' <<<"$all_uses")"
 check "A6 no file under .github/actions mentions upload-artifact" "" \
   "$([ -d "$ACTIONS" ] && grep -rli 'upload-artifact' "$ACTIONS")"
@@ -121,6 +128,26 @@ fi
 
 check "A9 pull_request types are opened, reopened, synchronize (no labeled)" \
   "opened,reopened,synchronize" "$(y '.on.pull_request.types // [] | sort | join(",")')"
+
+# A10 (W-35 D16): what native-build.yml's two uploads may keep, and for how long.
+NB="$WFDIR/native-build.yml"
+if [ -f "$NB" ]; then
+  nb() { yf "$1" "$NB"; }
+  ups='.jobs.build.steps[] | select((.uses // "") | downcase | test("upload-artifact"))'
+  check "A10 native-build's uploads are upload-snap then upload-logs" "upload-snap,upload-logs" "$(nb "[$ups | .id] | join(\",\")")"
+  snap='.jobs.build.steps[] | select(.id == "upload-snap")'
+  logs='.jobs.build.steps[] | select(.id == "upload-logs")'
+  check "A10 upload-snap keeps 1 day" "1" "$(nb "$snap | .with.\"retention-days\" // \"unset\"")"
+  # shellcheck disable=SC2016  # the ${{ }} expressions are literal YAML text, not shell expansions
+  check "A10 upload-snap keeps the checked snap and its .sha256" \
+    "$(printf '%s\n' '${{ steps.check.outputs.snap }}' '${{ steps.check.outputs.snap }}.sha256')" "$(nb "$snap | .with.path // \"unset\"")"
+  check "A10 upload-logs keeps 3 days" "3" "$(nb "$logs | .with.\"retention-days\" // \"unset\"")"
+  # shellcheck disable=SC2016
+  check "A10 upload-logs keeps the collected *.log files" '${{ runner.temp }}/snapcraft-logs/*.log' "$(nb "$logs | .with.path // \"unset\"")"
+  check "A10 upload-logs never names a .snap" "0" "$(nb "$logs | .with.path // \"\"" | grep -c '\.snap')"
+else
+  check "A10 native-build.yml exists next to the workflow" "yes" "no"
+fi
 
 [ "$fail" -eq 0 ] && echo "All artifact-step tests passed." || echo "Some artifact-step tests FAILED."
 exit "$fail"
