@@ -48,6 +48,10 @@ H=$(snapctl get ezviz.logins-per-hour) || H=""
 R=$(snapctl get rtsp.access) || R=""
 [ -z "$R" ] || rtsp_access_valid "$R" || fail "rtsp.access must be auth|loopback|open"
 
+# W-25 §5.7 (A3 m6): the per-camera sound switch ezviz.<name>.audio = on|off. Checked BEFORE the unlatch, so a snap set
+# that this refuses has applied nothing (no latch removal, no ledger record).
+"$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.audiokeys check || fail "ezviz audio settings refused"
+
 # W-23 §4.2 / plan P6: clear a camera's latch on purpose: snap set frigate ezviz.<name>.unlatch=$(date +%s).
 # It acts once per new value (a seen-file), so a later, unrelated snap set never clears a new latch.
 "$SNAP/opt/ezviz-py/bin/python3.12" -I -B -m ezviz_source.unlatch || fail "ezviz unlatch failed"

@@ -84,13 +84,19 @@ for name in order:
     n = lambda ev, t0=float("-inf"): sum(1 for r in recs if r["ev"] == ev and r["t"] >= t0)
     ends = collections.Counter(r["ev"] + ("+" + r["why"] if isinstance(r.get("why"), str) else "")
                                for r in recs if r["ev"] in C.END_EVENTS)
+    pubs = [r for r in recs if r["ev"] == "published"]
+    aval = lambda r: (r.get("audio") if r.get("audio") in ("on", "silent", "off")
+                      else "none" if "audio" not in r else "other")
+    alast = aval(pubs[-1]) if pubs and "audio" in pubs[-1] else "-"
+    asince = collections.Counter(aval(r) for r in pubs if r["t"] >= since)
     last = "none"
     if recs:
         ts = datetime.datetime.fromtimestamp(recs[-1]["t"], datetime.timezone.utc)
         last = recs[-1]["ev"] + "@" + ts.strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"ledger {name}: attempts={len(att)} login_ok={n('login_ok')} published={n('published')} "
           f"ends={','.join(f'{k}:{v}' for k, v in sorted(ends.items())) or '-'} open={op} latched={int(latched)} "
-          f"max_attempts_any_60min={mx} attempts_since={n('attempt', since)} login_ok_since={n('login_ok', since)} last={last}")
+          f"max_attempts_any_60min={mx} attempts_since={n('attempt', since)} login_ok_since={n('login_ok', since)} last={last} "
+          f"audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'}")
     bad = bad or latched or mx > lim.logins_per_hour
 print(f"limits logins_per_hour={lim.logins_per_hour} source={lim.source}")
 sys.exit(1 if bad else 0)
