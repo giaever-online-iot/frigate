@@ -20,6 +20,7 @@
 #   N15 copy-logs and upload-logs: if always() && pack not success/skipped, 10 min, 3 days, *.log; C1
 #   N16 the network step fails loudly when egress stays blocked; E1-E3 run it
 #   N17 the disk guard step runs native-disk-guard.sh on the pool's filesystem, no threshold override
+#   N18 D5/D8 stay fatal: no step from guard through upload-snap has if: or continue-on-error:, nor the job
 # Usage: w35-workflows.test.sh [workflows-dir]   (default: ../workflows)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -97,6 +98,12 @@ check "N16 the network step's loud failure" "1" "$(runof lxd-net | grep -c '::er
 check "N17 the disk guard runs on the pool's filesystem" "1" "$(runof diskguard | grep -cx '\.github/scripts/native-disk-guard\.sh "\$POOL_FS"')"
 check "N17 no threshold override" "0" "$(grep -cE '(FLOOR|NEED)_GB' "$NB")"
 check "N17 the disk guard runs before pack" "yes" "$([ "$(idx diskguard)" -lt "$(idx pack)" ] && echo yes || echo no)"
+g="$(idx guard)"; u="$(idx upload-snap)"
+if [ "$g" = none ] || [ "$u" = none ]; then lax="guard or upload-snap missing"
+else lax="$(n "[$S | to_entries | .[] | select(.key >= $g and .key <= $u) | select(.value | (has(\"if\") or has(\"continue-on-error\"))) | (.value.id // .value.name)] | join(\",\")")"; fi
+check "N18 no step from guard through upload-snap has if or continue-on-error" "" "$lax"
+check "N18 the job has no if or continue-on-error" "false false" \
+  "$(n '.jobs.build | (has("if") | tostring) + " " + (has("continue-on-error") | tostring)')"
 }
 
 # Behavioural cases: the step's own script, run as GitHub runs it (bash -eo pipefail), with stubs.

@@ -58,6 +58,12 @@ mutate "M21 the disk guard overridden"                 $N "N17 no threshold over
 mutate "M22 the concurrency cancels"                   $N "N13 concurrency"  's/cancel-in-progress: false/cancel-in-progress: true/'
 mutate "M24 snapcraft from another channel"            $N "N9 snapcraft 9.x/stable"  's/snapcraft --classic --channel=9\.x\/stable/snapcraft --classic --channel=latest\/stable/g'
 mutate "M25 a second job escapes the build job's rules" $N "N4 exactly one job"  's/(\njobs:\n)/$1  other:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: echo hi\n/'
+mutate "M26 the guard made non-fatal"                  $N "N18 no step"  's/(\n        id: guard\n)/$1        continue-on-error: true\n/'
+mutate "M27 the guard skipped by if: false"            $N "N18 no step"  's/(\n        id: guard\n)/$1        if: false\n/'
+mutate "M28 the HEAD re-check made non-fatal"          $N "N18 no step"  's/(\n        id: head\n)/$1        continue-on-error: true\n/'
+mutate "M29 the snap check made non-fatal"             $N "N18 no step"  's/(\n        id: check\n)/$1        continue-on-error: true\n/'
+mutate "M30 the whole job made non-fatal"              $N "N18 the job"  's/(\n    timeout-minutes: 300\n)/$1    continue-on-error: true\n/'
+mutate "M31 upload-snap runs always()"                 $N "N18 no step"  's/(\n        id: upload-snap\n)/$1        if: \${{ always() }}\n/'
 L=lint-test.yml
 mutate "M23 lint-test no longer watches native-build"  $L "N14"  's/\n *# W-35 D13[^\n]*\n *- \x27\.github\/workflows\/native-build\.yml\x27//; s/\n *- \x27\.github\/workflows\/\*\*\x27//'
 [ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }
