@@ -1,4 +1,4 @@
-# W-25 Hub camera audio, revision 9: build plan (plan revision 2)
+# W-25 Hub camera audio, revision 9: build plan (plan revision 3)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -1917,7 +1917,8 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 probe steps, d23 with the 
 - `fmt` adds ` aud=anchor_ms:…,skew_ms:…,rebases:…,one:…,zero:…,windows:…` or ` aud=-` before the verdict.
 - `session()`'s dict gains `"aud": aud_of(new())`: this session's records only. Review I1: the class `Session` runs the
   real `session()` against a real ledger file with `subprocess.Popen`, `os.killpg`, `medias`, `reference`,
-  `frames_in_10s`, `time.sleep` and `time.monotonic` faked (no process, no port used, under 0.1 s): this session's end
+  `frames_in_10s`, `time.sleep` and `time.monotonic` faked (no process started; `restart_gate.free_port()` still binds
+  and closes two ephemeral localhost ports; under 0.1 s): this session's end
   record's `aud` is read and judged, and a session without its own end record is `unread`, not the older session's.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -2181,12 +2182,14 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 K2 reads aud; a missing au
 - `holds` / `--hold AT:LEN` (repeatable): nothing, pictures or audio, goes out from `AT` for `LEN` s, then everything
   due, in order.
 
-- [ ] **Step 1: Write the failing tests.**
+- [ ] **Step 1: Write the failing tests.** The fake camera's own start comes about 0.1 s after the client's open on
+  the laptop, so the hold test measures from the stream's first packet (plan revision 3, re-check N1), and the
+  first-late test's "pictures are not held" bound is 0.2 s from the open (plan revision 2).
 
 <!-- dry:T7:diff -->
 ```diff
 diff --git a/tests/ezviz/test_fakecam.py b/tests/ezviz/test_fakecam.py
-index 0e025fe..5da4809 100644
+index 0e025fe..2f58eae 100644
 --- a/tests/ezviz/test_fakecam.py
 +++ b/tests/ezviz/test_fakecam.py
 @@ -198,6 +198,56 @@ class FakeCamAudio(unittest.TestCase):
@@ -2228,7 +2231,7 @@ index 0e025fe..5da4809 100644
 +        gaps = [(b[0] - a[0], a[0]) for a, b in zip(got, got[1:])]
 +        g, at = max(gaps)
 +        self.assertGreater(g, 0.4)
-+        self.assertAlmostEqual(at, 1.0, delta=0.1)
++        self.assertAlmostEqual(at - got[0][0], 1.0, delta=0.1)              # from the first packet: the camera's start
 +        aud = [p.timestamp for _, p in got if p.payload_type == 104]
 +        self.assertEqual(aud, sorted(aud))
 +
@@ -2375,9 +2378,11 @@ mut F2-no-hold $F 's/                    if a <= due - t0 < a + n:/             
 mut F3-tick-1024 $F 's|    "tick10": lambda j: 160 \* ((64 \* j) // 10),|    "tick10": lambda j: j * AAC_SAMPLES,|' -- q $T.test_audio_steps_tick10_is_cam2s_stand_in
 mut F4-cli-drop $F 's/audio_first_late=a.audio_first_late, holds=a.hold)/audio_first_late=a.audio_first_late)/' -- q $T.test_rev9_options_reach_the_server
 mut F5-first-late-all-events $F 's/                due = min(t_pic, t_aud)$/                due = max(min(t_pic, t_aud), t0 + self.audio_first_late)/' -- q $T.test_audio_first_late_holds_the_first_frames_then_sends_them_in_order
+mut F6-hold-late $F 's/                    if a <= due - t0 < a + n:/                    if a + 0.3 <= due - t0 < a + n + 0.3:/; s/                        due = t0 + a + n$/                        due = t0 + a + n + 0.3/' -- q $T.test_hold_stops_everything_then_sends_it_in_order
 ```
 
-Expected: five `killed`.
+Expected: six `killed`. F6 keeps the 0.5-s gap but starts it 0.3 s late, so only the hold's timing check
+(`at - got[0][0]`) catches it (`1.28 != 1.0 within 0.1 delta`).
 
 - [ ] **Step 6: Commit.**
 
@@ -2606,7 +2611,8 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 S2 matrix, every-click ver
 ```bash
 o=$(mktemp); trap 'rm -f "$o"' EXIT
 (cd tests/ezviz && "${LOCK[@]}" timeout 3600 "$PY" -m unittest discover -s . -p 'test_*.py' > "$o" 2>&1); rc=$?
-grep -v '^[[:space:]]*$' "$o" | tail -n 2; grep -c '^skipped\|skipped ' "$o"; [ "$rc" = 0 ]
+grep -v '^[[:space:]]*$' "$o" | tail -n 2; grep -c '^skipped\|skipped ' "$o"
+[ "$rc" = 0 ] || { grep -E '^(FAIL|ERROR):' "$o"; exit 1; }              # a red names its tests (re-check n2)
 ```
 
 - [ ] **Step 2: The hub tool and the laptop end-to-end suite, whole.**
@@ -2672,8 +2678,8 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
   - **I1, taken.** `test_k2_check.Session` runs the real `session()` (Popen and the network faked, a real ledger
     file): the session's own end record's `aud` is read and judged; with no end record of its own it is `unread`,
     never an older session's. Mutants K5-K7 (key dropped, `[]`, whole ledger) are killed (Task 6). The laptop K2
-    run against the fake camera was the other option; the unit test reaches the same line with no process and no
-    port, and runs in CI.
+    run against the fake camera was the other option; the unit test reaches the same line with no process started
+    (only `free_port()`'s two ephemeral localhost binds), and runs in CI.
   - **I2, taken.** Case `ad` gains a dict with a key missing and one with `"zero":"0"`; `bad:3`. L4/L5 (the
     review's EL1/EL2) are killed (Task 3).
   - **M1, taken.** Every ledger-test run takes `"${LOCK[@]}"` (Tasks 0, 3, 9).
@@ -2699,6 +2705,16 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
     killed.
   - **M11, taken.** Fenced item 2 names `d23.to512_h` as the number judged and `resid_med` as recorded; spec §7 and
     §13 say the same, recorded as the review's finding (with M4, in spec §17's last paragraph).
+
+- **Plan revision 3**, after the controller's re-check of revision 2 (the "Revision 2 re-check (2586436)" section
+  of the same report, at 76d083f): approve_with_changes; I1, I2 and M1-M11 held, 48/48 mutants killed.
+  - **N1, taken.** `test_hold_stops_everything_then_sends_it_in_order` measured the hold from the client's open and
+    failed at 1.10 and 1.12 s (twice in three reruns), the same 0.1-s stream-start cause as revision 2's picture
+    bound. It now measures from the first packet received (`at - got[0][0]`). New mutant F6 (the hold 0.3 s late,
+    the same 0.5-s gap) is killed by that check alone; F2 (no hold) still by the gap check.
+  - **n1, taken.** Task 6's I1 prose and this log say what `session()` does: no process started, but
+    `free_port()`'s two ephemeral localhost binds.
+  - **n2, taken.** Task 9 Step 1 prints the `FAIL:`/`ERROR:` lines before it exits red, so a red names its tests.
 
 ---
 
