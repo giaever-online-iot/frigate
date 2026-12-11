@@ -667,10 +667,11 @@ scen_10() {
 debug() { printf '  log:\n    exec: debug\n' >> "$1/data/config/config.yml"; }
 # private ENV LEDGER: S14, the helper's lines and the ledger hold no serial, camera host:port or code: prints the hits.
 # The fake camera listens on loopback, and so does go2rtc's own RTSP server, whose URL (the exec line's {output}) go2rtc
-# logs with an exec timeout; so the bare host is no marker here, and the camera's host:port is.
+# logs with an exec timeout; so the bare host is no marker here, and the camera's host:port is. No helper line at all
+# prints `no-helper-lines` (a FAIL), so that half cannot pass on an empty stream.
 private() {
-  { cat "$2"; grep -h 'ezviz-source cam1' "$1"/run.*.log "$1/data/go2rtc-logs/current" 2>/dev/null; } \
-    | grep -c -e TESTCAM-0001 -e "$CODE" -e ":$(cat "$1/fake.cam1.port")\b"
+  local h; h=$(grep -h 'ezviz-source cam1' "$1"/run.*.log "$1/data/go2rtc-logs/current" 2>/dev/null) || { echo no-helper-lines; return; }
+  { cat "$2"; printf '%s\n' "$h"; } | grep -c -e TESTCAM-0001 -e "$CODE" -e ":$(cat "$1/fake.cam1.port")\b"
 }
 first_end() { [ "$(lq end "$1" "$2")" != - ]; }
 # has_lo LEDGER SINCE: the logout after that end is on the ledger (it follows the end record by milliseconds)
@@ -684,10 +685,11 @@ scen_W5() {
   wait_until 60 has_ev "$E" cam1 published; sleep 2
   gp=$(g2r_pid "$pg"); kill -TERM "$gp"; wait_until 10 no_helper "$pg" cam1; wait_until 5 first_end "$L" "$t0"
   wait_until 5 has_lo "$L" "$t0"
-  read -r lt ls < <(lq launch "$E/data/go2rtc-logs/current"); ot=$(lq outtod "$L" "$t0")
+  # go2rtc runs under env -i, so it stamps its log in /etc/localtime's zone; outtod drops any TZ of ours to match
+  read -r lt ls < <(lq launch "$E/data/go2rtc-logs/current"); ot=$(unset TZ; lq outtod "$L" "$t0")
   d=$(awk -v a="$ot" -v b="$lt" 'BEGIN { if (a == "" || b == "-") print "x"; else printf "%.3f", a - b }')
   check "$id (S11, D5 gate): st.out comes 0-1.0 s after go2rtc's [exec] run rtsp launch= line [launch line at $lt (launch=$ls s), out at $ot, out - line = $d s]" \
-    "1 1" "$(ge "$d" 0) $(le "$d" 1.0)"
+    "1 1 1" "$([ "$d" != x ] && echo 1 || echo 0) $(ge "$d" 0) $(le "$d" 1.0)"
   e=$(lq end "$L" "$t0"); lo=$(lq lo "$L" "$t0")
   check "$id (D14, D8): the stop's st has 11 c pairs, pk, idr and out, no fx; then one logout ok, sent 1, paired by a [end: $e; logout: $lo]" \
     "stop 11 1 1 1 - | ok 1 1 | 1" "$(set -- $e; echo "$1 $3 $([ "$4" != - ] && echo 1 || echo 0) $([ "$5" != - ] && echo 1 || echo 0) $([ "$6" != - ] && echo 1 || echo 0) $7") | $lo | $(lq count "$L" logout)"
