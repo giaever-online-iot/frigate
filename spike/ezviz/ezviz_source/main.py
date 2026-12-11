@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 
-from . import aac, annexb, gate, ledger, output, paths, signals
+from . import aac, annexb, gate, ledger, output, paths, signals, timeline
 from . import constants as C
 from .audio import AudioTrack
 
@@ -30,6 +30,7 @@ class Helper:
         self.phase, self.attempt_t, self.lp = "P0", None, None
         self.cam, self.sess, self.out = None, None, None
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
+        self.tl = timeline.Timeline()                     # W-34 D2: the start timeline, time base = the attempt
 
     # --- records -----------------------------------------------------------------------------------------
     def _append(self, ev: str, *, dur=None, **extra) -> None:
@@ -38,8 +39,10 @@ class Helper:
 
     def on_attempt(self, t: float, lp) -> None:          # called by gate.admit inside its critical section
         self.phase, self.attempt_t, self.lp = "P1", t, lp
+        self.tl.start()
 
     def on_login_ok(self) -> None:                        # P2: the factory's 2nd call (plan P2)
+        signals.hook("pause_login_ok")                    # W-34 N3 test (rev 2, C1): a slow hook lands in st.hk
         with signals.critical():
             self._append("login_ok")
             self.phase = "P2"                             # SF2: before the section can raise
@@ -83,10 +86,11 @@ class Helper:
         camera = None
         try:
             from . import camera                          # pyezvizapi is imported only now (N5)
+            self.tl.mark("imp")
             camera.silence_library_logging()
             plan = camera.build_plan(C.KEEPALIVE_FORM, C.KEEPALIVE_COUNT)
             self.sess = camera.CameraSession(self.cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S,
-                                             on_login_ok=self.on_login_ok)
+                                             on_login_ok=self.on_login_ok, timeline=self.tl)
             reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
             last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
             with self.sess:
@@ -149,6 +153,16 @@ class Helper:
         except Exception:                                    # noqa: BLE001
             return ""
 
+    def _st(self):
+        """W-34 D3: the end record's st, built before its critical section; None on any error (the record goes on)."""
+        try:
+            if self.out is not None:
+                self.tl.at("idr", self.out.first_idr_at)
+            signals.hook("raise_st")                         # W-34 D3 test
+            return self.tl.build()
+        except Exception:                                    # noqa: BLE001
+            return None
+
     def _close(self) -> None:
         """The camera session only (R2-N3): ffmpeg is closed by end(), after the record (D17 order)."""
         signals.hook("pause_close")                          # L1 test: widen the window for a 2nd SIGTERM
@@ -165,6 +179,7 @@ class Helper:
             while True:
                 try:
                     signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
+                    st = self._st()                          # W-34 D3: inside the retry, before the section
                     with signals.critical():
                         signals.mark_ended()
                         t = time.time()
@@ -172,6 +187,8 @@ class Helper:
                             r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}
                             if self._why(ev) is not None:
                                 r["why"] = self._why(ev)
+                            if st:
+                                r["st"] = st                 # W-34 D1
                             L.append(r)
                             if ev == "auth_fail":            # E2: the latch, in the same section (P9)
                                 gate.write_latch(paths.state_dir(), self.name)

@@ -163,6 +163,11 @@ class Output:
             view = view[n:]
             deadline = time.monotonic() + OUTPUT_STALL_S       # progress restarts the clock (D2)
 
+    @property
+    def first_idr_at(self):
+        """W-34 D2: the monotonic time the first IDR was written to ffmpeg, or None."""
+        return self._first_idr
+
     def published_due(self) -> bool:
         if self._reported or self._first_idr is None:
             return False

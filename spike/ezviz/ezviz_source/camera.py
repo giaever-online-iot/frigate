@@ -23,6 +23,7 @@ from pyezvizapi.streaming.local.session import (
     open_hcnetsdk_command_port_generated_multi_socket_stream,
 )
 
+from . import timeline as _timeline
 from .camfile import Camera
 
 LOGIN_FAILED = "HCNetSDK command-port login failed"     # hcnetsdk/discovery.py L436
@@ -78,9 +79,10 @@ class _HookFailed(BaseException):
 class CameraSession:
     """One login and one plan run against one camera. Not reusable."""
 
-    def __init__(self, cam: Camera, *, plan, timeout: float, on_login_ok: Callable[[], None]):
+    def __init__(self, cam: Camera, *, plan, timeout: float, on_login_ok: Callable[[], None], timeline=None):
         self.logged_in = False
         self._on_login_ok = on_login_ok
+        self._tl = timeline if timeline is not None else _timeline.Timeline()   # W-34 D2: rsa, hk, c, pk
         endpoint = HcNetSdkLanEndpoint(serial=cam.serial, host=cam.host, command_port=cam.port)
         self._stream = open_hcnetsdk_command_port_generated_multi_socket_stream(
             endpoint, plan, password=cam.login, username="admin", timeout=timeout, socket_factory=self._factory)
@@ -93,15 +95,26 @@ class CameraSession:
         # (client.connect() reconnects on demand); the hook is latched by logged_in, so that is harmless.
         if not self.logged_in and self._stream.login_session is not None:
             self.logged_in = True
+            h0 = time.monotonic()
             try:
                 self._on_login_ok()
             except Exception as e:  # noqa: BLE001 - carried past the library's step wrapping, re-raised as is
                 raise _HookFailed(e) from None
-        return socket.create_connection(address, timeout)
+            self._tl.dur("hk", time.monotonic() - h0)              # W-34 N3: call 2's start is after the hook
+        t0 = time.monotonic()
+        try:
+            sock = socket.create_connection(address, timeout)
+        except BaseException:
+            self._tl.call(t0, None)
+            raise
+        self._tl.call(t0, time.monotonic() - t0)                   # W-34 D2: [start, connect] per call
+        return sock
 
     def __enter__(self) -> "CameraSession":
         try:
+            t0 = time.monotonic()
             self._stream.prepare_startup()      # the RSA key, as iter_packets() would do (session.py L1593)
+            self._tl.dur("rsa", time.monotonic() - t0)
             self._stream.start()                # login + plan + first media (P1)
         except _HookFailed as h:
             hook_err = h.err
@@ -117,6 +130,7 @@ class CameraSession:
 
     def packets(self) -> Iterator[bytes]:
         for pkt in self._stream.iter_packets():
+            self._tl.mark("pk")                 # W-34 D2: the first media packet (later marks are ignored)
             yield pkt.body
 
     def keepalive_failed(self) -> bool:

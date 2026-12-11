@@ -229,7 +229,7 @@ class KeepaliveFailedEndsTheSession(unittest.TestCase):
     class Session:
         made = []
 
-        def __init__(self, cam, *, plan, timeout, on_login_ok):
+        def __init__(self, cam, *, plan, timeout, on_login_ok, timeline=None):     # W-34: the start timeline
             self.served, self.sampled, self.exited = 0, 0, False
             type(self).made.append(self)
 

@@ -87,6 +87,8 @@ def hook(name: str) -> None:
         return
     if name == "enospc_append":
         raise OSError(errno.ENOSPC, "test hook")
+    if name == "raise_st":                              # W-34 D3: a builder that raises
+        raise RuntimeError("test hook")
     if name == "stall_close":
         time.sleep(60)
     elif name == "pause_close":
