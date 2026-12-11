@@ -34,3 +34,6 @@ AUDIO_CHANNELS = 1             # gate GB (Task 15)
 AUDIO_CLOCK = "arrival"        # gate GB (Task 15)
 AUDIO_BITRATE = 32000          # gate GB (Task 15)
 AUDIO_GAP_S = 1.0              # gate GB (Task 15)
+ST_MAX_MS = 600000             # W-34 D4: every st value is clamped to 0..600000 ms
+ST_MAX_CALLS = 12              # W-34 D4, R1: login + 10 plan steps + one lazy reconnect
+ST_MAX_BYTES = 384             # W-34 D4: the serialized st
