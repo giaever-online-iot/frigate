@@ -9,6 +9,9 @@ set +x +o xtrace   # first: no trace of any value, even under `bash -x` or an in
 #   env            M7C_KEYFILE=<path of the key file>                                         (0600)
 # The key file is YAML (CRLF allowed). Login user `admin`; password = .["original QR Code keys"]["<camera id>"].
 # Nothing else in the key file is used.
+# ezviz mode (W-25): M7C_RECORD_AUDIO (the cameras whose recording keeps sound, "cam1", "cam2" or both, each once,
+#   read as words without globbing) and M7C_RETENTION (empty or q5) are read ONLY from the private env file, never
+#   from the shell. A camera not listed gets output_args.record preset-record-generic (no sound).
 # Stream paths: main (record) M7C_RTSP_MAIN, default /Streaming/Channels/101; sub (detect) M7C_RTSP_SUB, default
 #   /Streaming/Channels/102. These defaults are UNVERIFIED for these camera models. A missing sub stream makes
 #   Frigate log errors; the logins are correct, so it does not lock the camera out.
@@ -78,8 +81,13 @@ RECAUDIO=""; RETENTION=""; RA1=0; RA2=0
 if [ "$SOURCE" != clip ]; then read_cameras
   # W-25 (spec 5.8, D10, Q5 option 1): both values are the env file's, never the shell's (A3 m8); ezviz mode applies them.
   RA1=0; RA2=0
-  for p in $RECAUDIO; do
-    case "$p" in cam1) RA1=1 ;; cam2) RA2=1 ;; *) die 2 "M7C_RECORD_AUDIO in the env file must name cam1 and/or cam2" ;; esac
+  read -ra RAL <<< "$RECAUDIO"   # words, never globbed: a `*` or `?` in the list stays a bad name (branch review item 21)
+  for p in "${RAL[@]}"; do
+    case "$p" in
+      cam1) [ "$RA1" = 1 ] && die 2 "M7C_RECORD_AUDIO in the env file names cam1 more than once"; RA1=1 ;;
+      cam2) [ "$RA2" = 1 ] && die 2 "M7C_RECORD_AUDIO in the env file names cam2 more than once"; RA2=1 ;;
+      *) die 2 "M7C_RECORD_AUDIO in the env file must name cam1 and/or cam2" ;;
+    esac
   done
   case "$RETENTION" in ''|q5) ;; *) die 2 "M7C_RETENTION in the env file must be empty or q5" ;; esac
   if [ "$SOURCE" != ezviz ]; then RA1=0; RA2=0; RETENTION=""; fi
@@ -140,10 +148,13 @@ if [ "$SOURCE" = clip ]; then
     "detect": {"enabled": true, "fps": 5}}'
 elif [ "$SOURCE" = ezviz ]; then   # §6.3, P11: one loopback input per camera, detect+record, native size
   # W-25 (spec 5.8, D14 2b): a camera that records audio gets the generic input preset (its -use_wallclock_as_timestamps
-  # is what passes the restart gate; Task 1) and the audio-copy record output; the others are today's block.
-  IA1=preset-rtsp-restream; IA2=preset-rtsp-restream; OA=""
-  if [ "$RA1" = 1 ]; then IA1=preset-rtsp-generic; OA+=' | .cameras.cam1.ffmpeg.output_args.record = "preset-record-generic-audio-copy"'; fi
-  if [ "$RA2" = 1 ]; then IA2=preset-rtsp-generic; OA+=' | .cameras.cam2.ffmpeg.output_args.record = "preset-record-generic-audio-copy"'; fi
+  # is what passes the restart gate; Task 1) and the audio-copy record output. Every other camera keeps the restream
+  # input and gets preset-record-generic (no sound; spec 5.8, D10, branch review I2): Frigate's default record preset
+  # would otherwise record re-encoded sound through the restream input once the camera's live switch is on.
+  IA1=preset-rtsp-restream; IA2=preset-rtsp-restream; OR1=preset-record-generic; OR2=preset-record-generic
+  if [ "$RA1" = 1 ]; then IA1=preset-rtsp-generic; OR1=preset-record-generic-audio-copy; fi
+  if [ "$RA2" = 1 ]; then IA2=preset-rtsp-generic; OR2=preset-record-generic-audio-copy; fi
+  OA=' | .cameras.cam1.ffmpeg.output_args.record = "'"$OR1"'" | .cameras.cam2.ffmpeg.output_args.record = "'"$OR2"'"'
   CAMS='.cameras.cam1 = {"ffmpeg": {"inputs": [
       {"path": "rtsp://127.0.0.1:8554/cam1", "input_args": "'"$IA1"'", "roles": ["detect", "record"]}]},
     "detect": {"enabled": true, "fps": 5}} |
@@ -197,6 +208,8 @@ if [ "$SOURCE" = ezviz ]; then
   [ "$ci" = "1:detect,record 1:detect,record" ] || die 5 "the built ezviz config failed its own check (inputs)"
   ia=$(printf '%s' "$CFG" | yq -r '[.cameras.cam1.ffmpeg.inputs[0].input_args, .cameras.cam2.ffmpeg.inputs[0].input_args] | join(" ")' - 2>/dev/null)
   [ "$ia" = "$IA1 $IA2" ] || die 5 "the built ezviz config failed its own check (input_args)"
+  oa=$(printf '%s' "$CFG" | yq -r '[.cameras.cam1.ffmpeg.output_args.record, .cameras.cam2.ffmpeg.output_args.record] | join(" ")' - 2>/dev/null)
+  [ "$oa" = "$OR1 $OR2" ] || die 5 "the built ezviz config failed its own check (output_args.record)"
 fi
 RAN="${RECAUDIO:-none}"
 say "built: 2 cameras$KIND, $NS go2rtc streams, testclip 0, hwaccel_args empty, mqtt off, continuous.days $CDAYS, alerts/detections retain.days $RD, detector coral, go2rtc rtsp ${RL:-baseline :8554} webrtc ${WL:-baseline :8555}$([ "$SOURCE" = ezviz ] && echo ", record audio: $RAN, retention ${RETENTION:-days}")"
