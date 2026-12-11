@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test of the W-35 native build workflow (spec docs/superpowers/specs/2026-12-10-w35-arm64-build-design.md,
 # §8). No network: it parses the workflow with yq, and runs the guard, head, network, check and
-# log-copy scripts from the workflow text with bash against stubs (G, H, E, K and C cases below).
+# log-copy scripts from the workflow text with bash against stubs (G, H, E, K and C cases below),
+# and the job summary's (J cases).
 # Rules:
 #   N1  on: exactly workflow_dispatch
 #   N2  input sha: required string; input arch: choice of exactly arm64,amd64, default arm64
@@ -185,6 +186,18 @@ check "K4 one right snap: checked, sha256 file, outputs" \
 # C: the log copy with no snapcraft logs at all (pack failed before snapcraft wrote one).
 mkdir -p "$T/home" "$T/rt"
 check "C1 no logs: the copy still succeeds" "rc=0|snapcraft logs collected: 0" "$(runstep copy-logs "$T" HOME="$T/home" RUNNER_TEMP="$T/rt")"
+
+# J: the always() job summary after a run that stopped at the guard: no step outputs, no disk samples.
+js() { # sha -> "rc=..|<source row>"
+  : >"$T/summary.md"
+  local r; r="$(runstep summary "$T" WANT_SHA="$1" ARCH=arm64 GITHUB_REF=refs/heads/main \
+    GITHUB_STEP_SUMMARY="$T/summary.md" RUNNER_TEMP="$T/rt")"
+  printf '%s|%s' "${r%%|*}" "$(grep '^| source |' "$T/summary.md")"
+}
+check "J1 no disk samples: the summary is still written" "rc=0|| source | \`$H40\` (refs/heads/main) |" "$(js "$H40")"
+printf '%s\n' 900 300 700 >"$T/rt/disk-samples"; js "$H40" >/dev/null
+check "J2 with disk samples: their minimum" "| minimum free | 300 bytes |" "$(grep '^| minimum free |' "$T/summary.md")"
+rm -f "$T/rt/disk-samples"
 
 [ "$fail" -eq 0 ] && echo "All w35-workflows tests passed." || echo "Some w35-workflows tests FAILED."
 exit "$fail"

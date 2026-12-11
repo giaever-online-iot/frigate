@@ -218,6 +218,7 @@ jobs:
           if-no-files-found: error
 
       - name: Job summary
+        id: summary
         if: ${{ always() }}
         timeout-minutes: 5
         env:
@@ -233,7 +234,9 @@ jobs:
         run: |
           set -uo pipefail
           if [ -f "$RUNNER_TEMP/disk-sampler.pid" ]; then kill "$(cat "$RUNNER_TEMP/disk-sampler.pid")" 2>/dev/null || true; fi
-          min_free="$(sort -n "$RUNNER_TEMP/disk-samples" 2>/dev/null | head -n 1)"
+          # GitHub's shell adds -e: a run that stopped before the sampler has no samples file.
+          min_free=""
+          if [ -s "$RUNNER_TEMP/disk-samples" ]; then min_free="$(sort -n "$RUNNER_TEMP/disk-samples" | awk 'NR == 1')"; fi
           {
             echo "## Native snap build"
             echo ""
