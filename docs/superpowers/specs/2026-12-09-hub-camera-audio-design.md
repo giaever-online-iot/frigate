@@ -505,15 +505,17 @@ sets that constant, the way gate GA set `TIMESTAMP_MODE`:
     `vpts` the picture's PTS: the least-late audio frame against the least-late picture of the same second;
   - `"shared"`: the shared formula above on the frame that closes the window, minus its position (its fallback is the
     arrival base).
-  The frame's PTS is then `base + pos`. The silence fill stops at the close. A real frame whose PTS would be at or
-  before the last PTS written is **dropped** (`start` before the first real frame after the close, `late` after),
-  never snapped forward. Silence written ahead of the real audio is at most the video-audio arrival difference, so a
+  The frame's PTS is then `base + pos`. The silence fill stops at the close. A real frame whose PTS would be ~~at or
+  before the last PTS written~~ less than one frame after the last PTS written, real or silent *(plan review M4,
+  recorded: the floor is the last PTS + one frame, as the code has it)*, is **dropped** (`start` before the first
+  real frame after the close, `late` after), never snapped forward. Silence written ahead of the real audio is at most the video-audio arrival difference, so a
   frame or two are dropped at a close (findings GB2 d).
 - *(rev 8, D24)* One mode for both cameras, by D4's rule: cam1's epoch is shared and cam2's is not (skew720 about
   1.05·10⁹, about 1458 s), so `AUDIO_CLOCK` is `"arrival"`. That is the constant the build already has.
 
 The audio re-anchors by the same rule after any video or audio re-base, and after a silence fill (§5.5). The audio
-never gets a PTS at or before the last audio PTS written: a frame that would is dropped and counted as `late`.
+never gets a PTS less than one frame after the last PTS written *(plan review M4)*: a frame that would is dropped
+and counted as `late`.
 *(rev 9, D26)* Re-anchoring opens a start window as above; the built shift of a freshly anchored frame onto the
 written floor (a "snap", counted in `rebases`) is gone.
 
@@ -1165,8 +1167,10 @@ decoded duration. It writes no payload byte, and no address or id (D11). It prin
 - ~~steps are 1024 samples (±1 ms), apart from any counted re-base;~~ *(rev 8, D25)* the camera's timestamps meet
   D23's rule: the helper's own `AudioClock`, run by the probe over the session's timestamps, re-bases ~~at most 3 times~~
   *(rev 9, A6 I2)* **0 times** in the 3 minutes (the first anchor is not a re-base), and the residual stays within ±512
-  samples; *(rev 9, A6 I1)* `zero` is 0; *(rev 9, I2)* the residual's drift, `resid_med` last − first over the run,
-  extrapolated linearly, takes at least 1 hour to reach ±512 (a flat residual passes). Why 1 hour: D23 re-bases at
+  samples; *(rev 9, A6 I1)* `zero` is 0; *(rev 9, I2)* the residual's drift, ~~`resid_med` last − first over the run,~~
+  *(plan review M11, recorded: the least-squares slope over all frames of re-check r1, `d23.slope`; the number judged
+  is `d23.to512_h`; `resid_med` is recorded, not judged)* extrapolated linearly, takes at least 1 hour to reach ±512
+  (a flat residual passes). Why 1 hour: D23 re-bases at
   ±512, and under D26 each re-base costs about 1 s of silence; more often than hourly would be heard. A residual that
   drifts means the camera's stamping clock and its sample clock disagree, and the stamps, not the frame count, then
   hold the sync; the spec then comes back with the rounding alternative of §13;
@@ -1546,7 +1550,8 @@ R7's data run), and it is the follow-up the plan's Task 11 data run is kept for.
   first second is not known beyond GB's two numbers.
 - *(rev 9)* **The rounding alternative to D23, if the residual drifts.** PTS = the anchor + 5760 × round((stamp −
   first stamp) / 1024): the stamps hold the sync, and a drift shows as an occasional step of 0 frames (a drop) or
-  2 frames (a 64-ms hole). Not prototyped; only if the repeat's `resid_med` shows a drift under 1 hour to ±512.
+  2 frames (a 64-ms hole). Not prototyped; only if the repeat's ~~`resid_med`~~ `d23.to512_h` *(plan review M11)* shows
+  a drift under 1 hour to ±512.
 
 ## 14. Builder check (rev 2)
 
@@ -1646,3 +1651,10 @@ REVISE. Each finding was checked against its source before it was taken:
   additions; `fakecam.py` the late-first-frame option; `serve-ezviz-audio.test.sh` S2's runs; `test_audio.py` the
   tests of §8.
 
+**Plan review of 2c458f1** (the controller's, `docs/superpowers/reviews/2026-12-11-w25-plan9-review.md` on
+`review/w25-plan9` at f702bf5): two of its findings were spec text, recorded here with no design change.
+- **M4.** §5.2's floor read "at or before the last PTS written"; the code, revision 7's and revision 9's, drops a
+  frame less than one frame after it. The text now says what the code does, and a §8 test pins it.
+- **M11.** §7's drift rule read "`resid_med` last − first, extrapolated"; re-check r1 made the judged number the
+  least-squares slope over all frames (`d23.to512_h`). §7 and §13 now name `to512_h`; `resid_med` stays a recorded
+  field.

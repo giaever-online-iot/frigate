@@ -1,4 +1,4 @@
-# W-25 Hub camera audio, revision 9: build plan
+# W-25 Hub camera audio, revision 9: build plan (plan revision 2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -17,15 +17,16 @@ carries the new counters to the end line and the end record. Everything else is 
 bash, the snap's ffmpeg n8.1.1 and go2rtc 1.9.14 (laptop end-to-end), shellcheck 0.11 (CI's).
 
 **Spec:** `docs/superpowers/specs/2026-12-09-hub-camera-audio-design.md`, **revision 9** (34452a8), re-approved with
-changes r1-r4 (`review/w25-spec8` 2de4e02, "Rev 9 re-check", R9.4). This plan's commit also writes r4 into the
-spec's S4 row (one sentence; nothing else in the spec changes). The old plan,
+changes r1-r4 (`review/w25-spec8` 2de4e02, "Rev 9 re-check", R9.4). Plan revision 1 (2c458f1) wrote r4 into the
+spec's S4 row; plan revision 2 records the plan review's M4 (§5.2's floor wording) and M11 (§7's drift number) in the
+spec's text, with no design change (see "Revision log"). The old plan,
 `docs/superpowers/plans/2026-12-09-hub-camera-audio.md`, is built and merged (PR #22) and stays the record; its
 H1-H5 text is the base of this plan's fenced hub section.
 
 **Base:** `origin/main` after W-34 (PR #23, `feat/w34-start-timeouts`, head a58637e), which changes `main.py`, the
-end records (`st`, the `logout` record) and `ezviz-ledger.sh`. **W-34 merges first.** Task 0 stops unless W-34 is on
-`origin/main`. Every block below was applied and run, in order, on W-34's head a58637e plus this branch (see
-"Dry run" at the end).
+end records (`st`, the `logout` record) and `ezviz-ledger.sh`. W-34 is merged: `cf07e3a` (its tree is a58637e's).
+Task 0 stops unless W-34 is on `origin/main` **and** none of this plan's files changed on `origin/main` since
+a58637e. Every block below was applied and run, in order, on cf07e3a plus this branch (see "Dry run" at the end).
 
 ## Global Constraints
 
@@ -37,8 +38,9 @@ end records (`st`, the `logout` record) and `ezviz-ledger.sh`. **W-34 merges fir
 - No change to the login budget, the locks, the ledger's existing records or W-34's code; fit W-25's change to
   W-34's shape (the meeting points below). Do not touch files outside the Files table.
 - Laptop only. No hub, no camera, no secret, except the fenced section on his go.
-- Suites run under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`, with `/snap/bin` on PATH and no venv ahead of
-  the system `python3`. Never under nohup; reap your own PIDs.
+- Suites run under `flock -w 3600 /tmp/claude-1000/chim-suites.lock` (the helpers' `LOCK`, the ledger test included),
+  with `/snap/bin` on PATH and no venv ahead of the system `python3`. Never under nohup; reap your own PIDs. Scratch
+  output goes to a `mktemp` file removed by a `trap`, never a fixed shared path.
 
 ## Review Focus
 
@@ -50,7 +52,8 @@ Inputs the spec implies but its S-rows do not name, each pinned by a test in the
 3. **A switch-on session with no `aud`**: a lost SIGTERM (the item's F3), or an older helper. K2 calls it `unread`, not
    a pass (r2). The ledger prints `-`. `test_aud`, `test_aud_of` (Task 6); ledger case `ad` (Task 3).
 4. **A malformed `aud`** (a string, a missing key, a non-integer): never a number from it, never a crash. The ledger
-   counts it as `bad:<n>`; K2 calls it `unread` (Tasks 3, 6).
+   counts it as `bad:<n>` (case `ad`'s three, mutants L4/L5); K2 calls it `unread` (`test_aud_of`, mutant K3)
+   (Tasks 3, 6).
 5. **A probe session whose first audio comes before any picture**: `d23` begins at the first frame after a picture, as
    the helper anchors (D25). `test_d23_begins_at_the_first_frame_after_a_picture` (Task 5).
 
@@ -68,7 +71,7 @@ Inputs the spec implies but its S-rows do not name, each pinned by a test in the
 | `tests/ezviz/restart_gate.py`, `test_restart_gate.py`, `test_runtime.py` | 4 | `64k`; D24's constants test |
 | `tests/ezviz/probe.py`, `test_probe.py` | 5 | `steps.top/min/max`, `d23` (with r1), `start` |
 | `tests/ezviz/k2_check.py`, `test_k2_check.py` | 6 | `aud` read and judged (r2) |
-| `tests/ezviz/fakecam.py`, `test_fakecam.py` | 7 | `--audio-steps`, `--audio-first-late`, `--hold` |
+| `tests/ezviz/fakecam.py`, `test_fakecam.py` | 7 | `--audio-steps {1024,tick10}`, `--audio-first-late`, `--hold` |
 | `tests/ezviz/serve-ezviz-audio.test.sh` | 8 | S2 matrix, `W25_S2_T`, every-click verdict, `anchor_ms` check, S2m port |
 
 ## Meeting points with W-34's code
@@ -83,7 +86,7 @@ Inputs the spec implies but its S-rows do not name, each pinned by a test in the
 | `test_runtime.py` | `test_constants_match_findings` leaves `STARTTIMEOUT_S` out; `test_starttimeout_is_w34s` | `test_audio_constants_match_findings` added before `test_starttimeout_is_w34s` |
 | `fakecam.py` | `logout_mode`, `slow_steps_s` (D8, D11, D14) | `audio_steps`, `audio_first_late`, `holds` appended after them, in `Server.__init__`, `parse_args` and `main` |
 | `probe.py` | `_run_helper`: `records=` leaves the logout out, `logout=` (D14) | `AudioDiag` only |
-| `k2_check.py` | the generator line gets `#starttimeout=60` (D6) | `aud_of`, `judge`'s `unread`/`anchor_ms`/`aud`, `fmt`'s `aud=`; the session's records come from the same `new()` |
+| `k2_check.py` | the generator line gets `#starttimeout=60` (D6) | `aud_of`, `judge`'s `unread`/`anchor_ms`/`aud`, `fmt`'s `aud=`; the session's records come from the same `new()` (pinned by `Session`, review I1) |
 | `serve-ezviz-audio.test.sh` | S3(e)'s generator compare strips `#starttimeout=60` | S2, the matrix waves, the S2m sed, `EXPECTED`; S3(e) untouched |
 | `output.py`, `test_output.py` | `first_idr_at`, `progress_at`, `exit_seen` (D2) | `output.py` unchanged; `test_output.py`'s `track()`, three AudioOutput tests and `SWITCH_ON` |
 
@@ -119,18 +122,31 @@ q() { (cd tests/ezviz && "${LOCK[@]}" timeout 1800 "$PY" -m unittest "$@"); }   
 
 **Files:** none (a worktree and a branch).
 
-- [ ] **Step 1: Stop unless W-34 is on `origin/main`.**
+- [ ] **Step 1: Stop unless W-34 is on `origin/main` and this plan's files are as W-34 left them** (review M10: not
+  ancestry only). The files are the 18 this plan patches, plus `output.py` and `ledger.py`, the two meeting points it
+  reads without patching. This is the builder's one networked step (`git fetch`).
 
-<!-- dry:T0:info -->
+<!-- dry:T0:green -->
 ```bash
 git fetch -q origin main
-if git merge-base --is-ancestor a58637e origin/main; then echo "W-34 is on origin/main: go on"
-else echo "STOP: W-34 (a58637e) is not on origin/main yet; the build waits for its merge"; exit 1; fi
+F="spike/ezviz/ezviz_source/audio.py spike/ezviz/ezviz_source/constants.py spike/ezviz/ezviz_source/main.py
+   spike/ezviz/ezviz_source/output.py spike/ezviz/ezviz_source/ledger.py tests/ezviz/test_audio.py
+   tests/ezviz/test_output.py tests/ezviz/test_helper_w25.py tests/hub/ezviz-ledger.sh tests/hub/ezviz-ledger.test.sh
+   tests/ezviz/restart_gate.py tests/ezviz/test_restart_gate.py tests/ezviz/test_runtime.py tests/ezviz/probe.py
+   tests/ezviz/test_probe.py tests/ezviz/k2_check.py tests/ezviz/test_k2_check.py tests/ezviz/fakecam.py
+   tests/ezviz/test_fakecam.py tests/ezviz/serve-ezviz-audio.test.sh"
+# shellcheck disable=SC2086
+if ! git merge-base --is-ancestor a58637e origin/main; then
+  echo "STOP: W-34 (a58637e) is not on origin/main yet; the build waits for its merge"; exit 1
+elif [ -n "$(git diff --stat a58637e origin/main -- $F)" ]; then
+  echo "STOP: origin/main changed this plan's files after W-34's a58637e:"; git diff --stat a58637e origin/main -- $F; exit 1
+fi
+echo "W-34 is on origin/main ($(git rev-parse --short origin/main)) and this plan's 20 files are as at a58637e: go on"
 ```
 
-Expected (when the build starts): `W-34 is on origin/main: go on`. Anything else: stop, report on the item, build
-nothing. (W-34's head may change before it merges; then the check names its merge commit's second parent, and
-the meeting points above are re-read against what merged.)
+Expected: `W-34 is on origin/main (…) and this plan's 20 files are as at a58637e: go on`. Anything else: stop, report
+on the item with the printed file list, build nothing. The meeting points and the blocks were written against
+a58637e's copies of exactly these files.
 
 - [ ] **Step 2: The worktree, from this branch, with `origin/main` merged in.** From the main checkout:
 
@@ -140,13 +156,13 @@ cd .worktrees/w25-rev9 && git merge --no-edit origin/main
 ```
 
 Expected: the merge is clean. This branch changes only `docs/` (the spec, `docs/w25-findings.md`, `docs/w25-gb2/`,
-this plan), and W-34 changes none of those. A conflict means `main` moved somewhere unexpected: stop and report.
+this plan, the reviews' reports are not on it), and W-34 changes none of those. A conflict means `main` moved somewhere unexpected: stop and report.
 
 - [ ] **Step 3: Baseline.** The suites this plan changes pass before any change:
 <!-- dry:T0:green -->
 ```bash
 ut test_audio test_output test_helper_w25 test_k2_check test_fakecam test_runtime test_restart_gate test_probe
-bash tests/hub/ezviz-ledger.test.sh | tail -n 1
+"${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh | tail -n 1
 ```
 
 Expected: `OK` (the last line), then `ezviz-ledger.test: all ok`.
@@ -184,14 +200,18 @@ The algorithm, for the reviewer:
   clock at position 0 and opens a window. Real frames inside `anchor_s` are dropped as `window` while the silence fill
   goes on. The first frame past it commits `base`: the shared epoch in `"shared"` mode, else
   `round(90000·(min_a − min_v))`, with `min_a` the least-late real frame (`now − pos/90000`) and `min_v` the
-  least-late picture (`now − pts/90000`) since the window opened. A frame's PTS is `base + pos`. A PTS at or behind
-  the last one written is dropped (`start` before the first real write after a commit, `late` after), never snapped.
+  least-late picture (`now − pts/90000`) since the window opened. A frame's PTS is `base + pos`. A PTS less than one
+  frame after the last one written, real or silent, is dropped (`start` before the first real write after a commit,
+  `late` after), never snapped (review M4: the code's floor, now the spec's words too).
 - **D27 (`_check`).** In arrival mode, `anchor_ms` is the largest `|base − estimate|/90` over the window plus 10 s of
   check period. It is taken at each re-open and at `counters()`.
 
 - [ ] **Step 1: Write the failing tests.** `test_audio.py` in full (r3: `:105` and `:120` become
   `test_step_of_1000_samples_is_one_frame` and `test_step_off_a_frame_by_more_than_a_millisecond_is_one_frame`; the
-  negative test is `test_an_on_time_cam1_session_counts_nothing_absorbed`):
+  negative test is `test_an_on_time_cam1_session_counts_nothing_absorbed`). Plan revision 2 adds: `session()` returns
+  `fed`, and the handover test asserts frames + Σdrops = fed (review M3, R4's "no drop counted invisibly");
+  `test_a_frame_less_than_one_frame_past_the_last_pts_is_dropped` (M4); `test_anchor_ms_reads_the_check_period_after_the_window`
+  (M5, D27's 10 s, both edges):
 
 <!-- dry:T1:file=tests/ezviz/test_audio.py -->
 ```python
@@ -266,7 +286,7 @@ def session(shape="1024", mode="arrival", seconds=30, first_late=0.0, vlate=0.0,
         a = held(c, max(c + rnd.uniform(0, jitter), t0 + first_late if c < t0 + first_late else 0.0))
         prev[1] = a = max(a, prev[1] + 1e-4)
         ev.append((a, 1, k))
-    out, err, started = [], {}, False
+    out, err, started, fed = [], {}, False, 0
     for t, kind, x in sorted(ev):
         clk.t = t
         if kind == 0:
@@ -276,10 +296,11 @@ def session(shape="1024", mode="arrival", seconds=30, first_late=0.0, vlate=0.0,
                 started = True
             out += [p for _, p in tr.on_video(pts, (V0 + 3600 * x) % 2**32, False)]
         elif started:
+            fed += 1
             for _, p in tr.on_audio(b"\x01" * 9, f(x)):
                 out.append(p)
                 err[0.03 + 0.064 * x] = (p - 90000 - (0.03 + 0.064 * x) * 90000) / 90
-    return err, out, tr.counters()
+    return err, out, {**tr.counters(), "fed": fed}       # fed: the audio frames the track was given
 
 
 def lip(err, lo=5.0, hi=25.0):
@@ -522,6 +543,7 @@ class Track(unittest.TestCase):
                 _, out, c = session("tick10", seconds=30, **kw)
                 self.assertTrue(all(b > a for a, b in zip(out, out[1:])))
                 self.assertEqual(c["drops"].get("late", 0), 0)
+                self.assertEqual(c["frames"] + sum(c["drops"].values()), c["fed"])   # R4: no frame lost uncounted
 
     def test_real_audio_resumes_after_a_gap_through_a_new_window(self):          # review m1, D26
         err, out, c = session("1024", seconds=30, gap=(10.0, 12.5))
@@ -597,6 +619,34 @@ class Track(unittest.TestCase):
         self.assertEqual(c["windows"], 1)
         self.assertEqual(len(wrote) + c["drops"].get("start", 0), 4)
         self.assertGreaterEqual(wrote[0][1], 90000 + 5760 * 16)   # never at or behind the fill
+
+    def test_a_frame_less_than_one_frame_past_the_last_pts_is_dropped(self):   # plan review M4: the floor is last + frame
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        for k in range(20):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            t.on_audio(b"\x01", 1024 * k)
+        last = t._last_pts
+        clk.t += 0.064
+        self.assertEqual(t.on_audio(b"\x02", 1024 * 19 + 1008), [])   # a whole step 16 samples short: last + 5670 ticks
+        self.assertEqual(t.counters()["drops"].get("late"), 1)
+        self.assertEqual(t._last_pts, last)
+
+    def run_late_window(self, on_time_from):
+        """Audio 50 ms late until frame on_time_from, then on time; pictures on time throughout."""
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        for k in range(on_time_from + 20):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            clk.t += 0.05 if k < on_time_from else 0.0
+            t.on_audio(b"\x01", 1024 * k)
+        return t.counters()
+
+    def test_anchor_ms_reads_the_check_period_after_the_window(self):   # plan review M5: D27's window + 10 s
+        self.assertEqual(self.run_late_window(20)["anchor_ms"], 50)     # on time 0.2 s after the commit: counted
+        self.assertEqual(self.run_late_window(180)["anchor_ms"], 0)     # on time only past the 10 s: not counted
 
     def test_a_window_whose_audio_stops_starts_over(self):
         t, clk = make_track_clock()
@@ -811,8 +861,8 @@ class AudioTrack:
     D26: at every anchor point (the first real frame, after a gap, a video re-base or a clock re-base) a start window of
     `anchor_s` seconds of real frames is watched, not written (`window` drops), while the fill goes on; at its close the
     anchor is the least-late frame against the least-late picture of the window (arrival) or the shared epoch (shared).
-    A real frame at or behind the last PTS written is dropped (`start` before the first real write after a close,
-    `late` after), never shifted. Phases: fill (no window, or a window open), wait (closed, nothing real written yet),
+    A real frame less than one frame after the last PTS written (real or silent) is dropped (`start` before the first
+    real write after a close, `late` after), never shifted. Phases: fill (no window, or a window open), wait (closed, nothing real written yet),
     real."""
 
     def __init__(self, rate=C.AUDIO_RATE, channels=C.AUDIO_CHANNELS, clock=C.AUDIO_CLOCK, gap_s=C.AUDIO_GAP_S,
@@ -974,10 +1024,16 @@ mut M6-anchorms0 $A 's/            self._anchor_ms = max(self._anchor_ms, abs(se
 mut M7-noresidreset $A 's/        self._pos, self._last, self.resid, self.needs_anchor = 0, audio_rtp, 0, False/        self._pos, self._last, self.needs_anchor = 0, audio_rtp, False/' -- q test_audio
 mut M8-minv-latest $A 's/            self._win\["min_v"\] = min(self._win\["min_v"\], now - pts \/ TICKS)/            self._win["min_v"] = now - pts \/ TICKS/' -- q test_audio
 mut M9-noreopen-on-rebase $A 's/        if rebased:/        if False:/' -- q test_audio
+mut M10-bound-whole-frame $A 's/        elif abs(self.resid + step - SAMPLES_PER_FRAME) <= SAMPLES_PER_FRAME \/\/ 2:     # D23/        elif abs(self.resid + step - SAMPLES_PER_FRAME) <= SAMPLES_PER_FRAME:     # D23/' -- q test_audio
+mut M11-rebase-frame-lost $A 's/                return self.on_audio(au, rtp_ts)/                return []/' -- q test_audio
+mut M12-floor-at-last $A 's/        if self._last_pts is not None and pts < self._last_pts + self._frame:/        if self._last_pts is not None and pts <= self._last_pts:/' -- q test_audio
+mut M13-no-check-period $A 's/        return self._win is not None and (self._phase == "fill" or now - self._commit_t <= self._check_s)/        return self._win is not None and self._phase == "fill"/' -- q test_audio
+mut M14-check-period-endless $A 's/ or now - self._commit_t <= self._check_s)/ or True)/' -- q test_audio
 ```
 
-Expected: nine `killed` lines. M2 anchors at the first frame (C1's inheritance), M3 snaps as revision 7 did, M7 is
-r3's prototype-slip class, M8 takes the latest picture instead of the least late.
+Expected: fourteen `killed` lines. M2 anchors at the first frame (C1's inheritance), M3 snaps as revision 7 did, M7 is
+r3's prototype-slip class, M8 takes the latest picture instead of the least late. M10 is spec §8's "the residual bound
+widened to a whole frame" (review M6); M11-M14 are the review's E2, E3 and E8 (M3-M5) and E8's other edge.
 
 - [ ] **Step 6: Commit.**
 
@@ -1163,13 +1219,13 @@ git add -A && git commit -qm "feat(ezviz): W-25 rev 9 end line counters and aud 
   zero:<sum>,windows:<sum>[,bad:<n>]`, or `-`. It is read on end records since `--since`; the exit code is unchanged.
 
 - [ ] **Step 1: Write the failing tests.** The ten existing line assertions gain ` aud_since=-` before their `$`; one
-  new case `ad` covers an older session (left out), two valid ones, a malformed one (`bad:1`) and a switch-off ledger
-  (`-`).
+  new case `ad` covers an older session (left out), two valid ones, three malformed ones (a string, a dict with a key
+  missing, a dict with `"zero":"0"`: `bad:3`, review I2) and a switch-off ledger (`-`).
 
 <!-- dry:T3:diff -->
 ```diff
 diff --git a/tests/hub/ezviz-ledger.test.sh b/tests/hub/ezviz-ledger.test.sh
-index a1abde0..90798da 100755
+index a1abde0..b98adcc 100755
 --- a/tests/hub/ezviz-ledger.test.sh
 +++ b/tests/hub/ezviz-ledger.test.sh
 @@ -16,8 +16,8 @@ run() {  # run NAME -- args; PRE seeds $T/$n/st/common/ezviz/state
@@ -1218,9 +1274,9 @@ index a1abde0..90798da 100755
 +check "logout: skip has its own bucket, an unknown res is other" 1 "$(O lk | grep -c '^ledger cam1: .* last=stop@2026-11-06T22:10:30Z .* logouts_since=skip:1,other:1 aud_since=-$')"
 +# W-25 rev 9 (spec D28): the end records' aud, summed per camera since --since; never more than its six numbers
 +LD() { printf '{"t":%s,"ev":"stop","dur":1.0,"aud":{"skew_ms":%s,"anchor_ms":%s,"rebases":%s,"one":%s,"zero":%s,"windows":%s}}\n' "$(( E + $1 ))" "$2" "$3" "$4" "$5" "$6" "$7"; }   # LD <offset> skew anchor rebases one zero windows
-+PRE="{ L 0 attempt; L 2 login_ok; LA 9 on; LD 100 99 77 5 5 5 5; L 3010 attempt; L 3012 login_ok; LA 3020 on; LD 3100 -8 12 0 100 0 1; L 3200 attempt; L 3202 login_ok; LA 3210 on; LD 3300 40 3 1 200 0 2; L 3400 attempt; L 3402 login_ok; LA 3410 on; printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"aud\":\"x\"}\n' \$(( E + 3500 )); } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; LA 9 off; L 100 stop; } > $S/cam2.ledger" run ad -- --since $((E + 3005))
++PRE="{ L 0 attempt; L 2 login_ok; LA 9 on; LD 100 99 77 5 5 5 5; L 3010 attempt; L 3012 login_ok; LA 3020 on; LD 3100 -8 12 0 100 0 1; L 3200 attempt; L 3202 login_ok; LA 3210 on; LD 3300 40 3 1 200 0 2; L 3400 attempt; L 3402 login_ok; LA 3410 on; printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"aud\":\"x\"}\n' \$(( E + 3500 )); printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"aud\":{\"skew_ms\":1,\"anchor_ms\":1,\"rebases\":0,\"one\":0,\"zero\":0}}\n' \$(( E + 3510 )); printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"aud\":{\"skew_ms\":1,\"anchor_ms\":1,\"rebases\":0,\"one\":0,\"zero\":\"0\",\"windows\":1}}\n' \$(( E + 3520 )); } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; LA 9 off; L 100 stop; } > $S/cam2.ledger" run ad -- --since $((E + 3005))
 +check "aud: exit 0" 0 "$(rc ad)"
-+check "aud: two sessions since, the older one left out, a malformed aud counted as bad" 1 "$(O ad | grep -c '^ledger cam1: .* aud_since=n:2,anchor_ms_max:12,skew_ms:-8..40,rebases:1,one:300,zero:0,windows:3,bad:1$')"
++check "aud: two sessions since, the older one left out; a string, a missing key and a string number each counted as bad, never summed" 1 "$(O ad | grep -c '^ledger cam1: .* aud_since=n:2,anchor_ms_max:12,skew_ms:-8..40,rebases:1,one:300,zero:0,windows:3,bad:3$')"
 +check "aud: a switch-off ledger (no aud) reads -" 1 "$(O ad | grep -c '^ledger cam2: .* aud_since=-$')"
  [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
  exit "$fail"
@@ -1230,7 +1286,7 @@ index a1abde0..90798da 100755
 
 <!-- dry:T3:red -->
 ```bash
-bash tests/hub/ezviz-ledger.test.sh | tail -n 3
+"${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh | tail -n 3
 ```
 
 Expected: `FAIL` lines, then `ezviz-ledger.test: FAILURES`.
@@ -1286,7 +1342,7 @@ index f2b2cee..e9e27ac 100755
 
 <!-- dry:T3:green -->
 ```bash
-bash tests/hub/ezviz-ledger.test.sh | tail -n 1
+"${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh | tail -n 1
 ```
 
 Expected: `ezviz-ledger.test: all ok`.
@@ -1296,12 +1352,14 @@ Expected: `ezviz-ledger.test: all ok`.
 <!-- dry:T3:mutants -->
 ```bash
 L=tests/hub/ezviz-ledger.sh
-mut L1-no-since $L 's/ and "aud" in r and r\["t"\] >= since\]/ and "aud" in r]/' -- bash tests/hub/ezviz-ledger.test.sh
-mut L2-no-bad $L 's/    if len(auds) > len(good):/    if False:/' -- bash tests/hub/ezviz-ledger.test.sh
-mut L3-min-anchor $L 's/max(a\[.anchor_ms.\] for a in good)/min(a["anchor_ms"] for a in good)/' -- bash tests/hub/ezviz-ledger.test.sh
+mut L1-no-since $L 's/ and "aud" in r and r\["t"\] >= since\]/ and "aud" in r]/' -- "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh
+mut L2-no-bad $L 's/    if len(auds) > len(good):/    if False:/' -- "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh
+mut L3-min-anchor $L 's/max(a\[.anchor_ms.\] for a in good)/min(a["anchor_ms"] for a in good)/' -- "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh
+mut L4-no-int-check $L 's/            and all(type(a\[k\]) is int for k in AUD)\]/            and True]/' -- "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh
+mut L5-no-key-check $L 's/isinstance(a, dict) and sorted(a) == sorted(AUD)$/isinstance(a, dict) and True/' -- "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh
 ```
 
-Expected: three `killed`.
+Expected: five `killed`. L4 and L5 are the review's EL1 and EL2 (I2), which survived plan revision 1's case `ad`.
 
 - [ ] **Step 6: Commit.**
 
@@ -1477,12 +1535,15 @@ The repeat's pass rules (D25, as re-checked) read `d23.rebases` 0, `d23.zero` 0,
 dry run's 300-ppm tick10 drift gave `round` drops 41 and holes 42 in 120 s, where D23 re-based once. Read `round`
 together with `slope`, not alone.
 
-- [ ] **Step 1: Write the failing tests.**
+- [ ] **Step 1: Write the failing tests.** Plan revision 2 adds: a 142-ms late first frame in the `start` test (review
+  M6, cam2's GB value); `test_d23_equals_a_direct_run_of_the_helpers_clock` (M6, spec §8's "a direct run of
+  AudioClock over the same timestamps"); a backward step in the `steps` test (M7: `steps.top`/`min` are signed);
+  `test_drift_caps_the_hours_at_999` (M7).
 
 <!-- dry:T5:diff -->
 ```diff
 diff --git a/tests/ezviz/test_probe.py b/tests/ezviz/test_probe.py
-index 5f44ee2..2470bd8 100644
+index 5f44ee2..94b5d42 100644
 --- a/tests/ezviz/test_probe.py
 +++ b/tests/ezviz/test_probe.py
 @@ -5,7 +5,9 @@ probe.py <state-dir> <camdir> <name> <minutes> <form> <count> <ffmpeg>; its ledg
@@ -1514,7 +1575,7 @@ index 5f44ee2..2470bd8 100644
  
      def test_kbps_and_bitrate_from_the_unrounded_value(self):        # Task 3b M7: 32.04 kbit/s -> 40000, not 32000
          d = probe.AudioDiag(fixtures.real_ffmpeg())
-@@ -619,6 +624,92 @@ class AudioDiagTest(unittest.TestCase):
+@@ -619,6 +624,119 @@ class AudioDiagTest(unittest.TestCase):
          d.video(0.0, rtp_ts=0, idr=True)
          self.assertEqual(d.result()["desc43_before_idr"], 0)
  
@@ -1548,6 +1609,13 @@ index 5f44ee2..2470bd8 100644
 +        r = self._session("pair")
 +        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (0, 2048))
 +        self.assertEqual(self._session("1024")["steps"]["top"], [[1024, r["pkts"] - 1]])
++        SHAPES["back"] = lambda k: (B + 1024 * k - (2048 if k == 30 else 0)) % 2**32   # one stamp a frame behind
++        try:
++            r = self._session("back")
++        finally:
++            del SHAPES["back"]
++        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (-1024, 3072))    # plan review M7: signed, not 2**32-1024
++        self.assertIn([-1024, 1], r["steps"]["top"])
 +
 +    def test_d23_is_the_helpers_clock_over_the_session(self):
 +        want = {"1024": (0, 0, 0, 0, 0, 0), "tick10": (0, 0, -128, 0, 0, 0)}
@@ -1560,6 +1628,24 @@ index 5f44ee2..2470bd8 100644
 +                self.assertLess(abs(d23["slope"]), 0.05)               # samples per second
 +                self.assertGreaterEqual(d23["to512_h"], 24)          # no drift worth a re-base
 +        self.assertGreater(self._session("tick10")["d23"]["one"], 800)
++
++    def test_d23_equals_a_direct_run_of_the_helpers_clock(self):    # plan review M6 (spec 8): the same stamps, by hand
++        from ezviz_source import audio
++        for shape in ("tick10", "pair", "90k"):
++            with self.subTest(shape=shape):
++                c = audio.AudioClock(16000, "arrival")
++                c.begin(SHAPES[shape](0))                            # _session's first audio frame follows a picture
++                for k in range(1, int(60 / 0.064)):
++                    if c.pos(SHAPES[shape](k)) is None:
++                        c.begin(SHAPES[shape](k))
++                d23 = self._session(shape)["d23"]
++                self.assertEqual((d23["rebases"], d23["zero"], d23["one"], d23["rmin"], d23["rmax"]),
++                                 (c.rebases, c.zero, c.one, c.rmin, c.rmax))
++
++    def test_drift_caps_the_hours_at_999(self):                      # plan review M7
++        self.assertEqual(probe.drift([[(0.0, 0), (100.0, 0.001)]])[1], 999.0)    # 1e-5 samples/s: 14222 h, capped
++        self.assertEqual(probe.drift([[(0.0, 0), (100.0, 0)]]), (0.0, 999.0))      # flat
++        self.assertEqual(probe.drift([[(0.0, 0), (3600.0, 256)]])[1], 1.0)        # 256 samples an hour from 256: 1 h
 +
 +    def test_d23_begins_at_the_first_frame_after_a_picture(self):   # spec D25: anchored as the helper anchors
 +        d = probe.AudioDiag(fixtures.real_ffmpeg())
@@ -1596,9 +1682,11 @@ index 5f44ee2..2470bd8 100644
 +    def test_start_gives_the_first_frames_lateness_and_the_windows_anchor(self):   # C1, D26
 +        on = self._session("1024")["start"]
 +        late = self._session("1024", first_late=0.04 + 0.255)["start"]   # the first frame (captured at 0.04) 255 ms late
++        late142 = self._session("1024", first_late=0.04 + 0.142)["start"]   # plan review M6: cam2's GB value too
 +        self.assertLess(abs(on["first_ms"]), 15)
 +        self.assertAlmostEqual(late["first_ms"], -255, delta=20)
-+        for s in (on, late):
++        self.assertAlmostEqual(late142["first_ms"], -142, delta=20)
++        for s in (on, late, late142):
 +            self.assertLessEqual(s["anchor_ms"], 5)
 +            self.assertEqual(s["windows"], 1)
 +        slow = self._session("1024", slow_until=2.0)["start"]          # the window saw only audio 100 ms slow
@@ -1799,9 +1887,12 @@ mut P4-no-anchor $P 's/"anchor_ms": tc\["anchor_ms"\]/"anchor_ms": 0/' -- q test
 mut P5-first-sign $P 's|round((sk\[0\]\[1\] - first_med) / 720, 1)|round((first_med - sk[0][1]) / 720, 1)|' -- q test_probe.AudioDiagTest
 mut P6-d23-before-picture $P 's/        if self.v is not None:                                      # d23 from the first frame after a picture/        if True:/' -- q test_probe.AudioDiagTest
 mut P7-resid-lastmed $P 's/med(\[r for t, r in rows if t >= t1 - 10\])/med([r for t, r in rows if t <= t0 + 10])/' -- q test_probe.AudioDiagTest
+mut P8-unsigned-steps $P 's/            self.signed\[sstep\] += 1/            self.signed[step] += 1/' -- q test_probe.AudioDiagTest
+mut P9-no-999-cap $P 's/    return round(slope, 3), round(min(h, 999.0), 3)/    return round(slope, 3), round(h, 3)/' -- q test_probe.AudioDiagTest
+mut P10-one-plus-zero $P 's/"one": c.one, "rmin"/"one": c.one + c.zero, "rmin"/' -- q test_probe.AudioDiagTest.test_d23_equals_a_direct_run_of_the_helpers_clock
 ```
 
-Expected: seven `killed`.
+Expected: ten `killed`. P8 and P9 are the review's EP3 and EP2 (M7); P10 is caught by the direct-clock test alone.
 
 - [ ] **Step 6: Commit.**
 
@@ -1824,16 +1915,28 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 probe steps, d23 with the 
   - `anchor_ms` over `ANCHOR_MAX_MS = 40`;
   - `aud` with the switch off.
 - `fmt` adds ` aud=anchor_ms:…,skew_ms:…,rebases:…,one:…,zero:…,windows:…` or ` aud=-` before the verdict.
+- `session()`'s dict gains `"aud": aud_of(new())`: this session's records only. Review I1: the class `Session` runs the
+  real `session()` against a real ledger file with `subprocess.Popen`, `os.killpg`, `medias`, `reference`,
+  `frames_in_10s`, `time.sleep` and `time.monotonic` faked (no process, no port used, under 0.1 s): this session's end
+  record's `aud` is read and judged, and a session without its own end record is `unread`, not the older session's.
 
 - [ ] **Step 1: Write the failing tests.**
 
 <!-- dry:T6:diff -->
 ```diff
 diff --git a/tests/ezviz/test_k2_check.py b/tests/ezviz/test_k2_check.py
-index f74d5bd..6bcff16 100644
+index f74d5bd..35413dd 100644
 --- a/tests/ezviz/test_k2_check.py
 +++ b/tests/ezviz/test_k2_check.py
-@@ -28,8 +28,11 @@ MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
+@@ -1,5 +1,7 @@
+ """W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
+ import _path  # noqa: F401
++import itertools
++import json
+ import os
+ import subprocess
+ import sys
+@@ -28,8 +30,11 @@ MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
  REF = (1920, 1080, 25.0)
  
  
@@ -1847,7 +1950,7 @@ index f74d5bd..6bcff16 100644
  
  
  class InputStreams(unittest.TestCase):
-@@ -54,13 +57,33 @@ class InputStreams(unittest.TestCase):
+@@ -54,13 +59,33 @@ class InputStreams(unittest.TestCase):
  
  
  class Judge(unittest.TestCase):
@@ -1883,6 +1986,64 @@ index f74d5bd..6bcff16 100644
          self.assertEqual(k.judge(sess(), "on", (1280, 720, 25.0), ("on",)), ["video"])
          self.assertEqual(k.judge(sess(), "on", (1920, 1080, 15.0), ("on",)), ["video"])
          self.assertEqual(k.judge(sess(ON_LOG + "Could not find codec parameters\n"), "on", REF, ("on",)), ["nocodec"])
+@@ -77,6 +102,57 @@ class Frames(unittest.TestCase):
+         self.assertEqual(k.frames_in_10s(""), 0)
+ 
+ 
++
++class FakeProc:                                  # Popen's stand-in: running until communicate()/wait(), then exited
++    pid = 0
++
++    def __init__(self, *a, **kw):
++        self.done = False
++
++    def poll(self):
++        return 0 if self.done else None
++
++    def communicate(self, timeout=None):
++        self.done = True
++        return b"", None
++
++    def wait(self, timeout=None):
++        self.done = True
++        return 0
++
++
++class Session(unittest.TestCase):
++    """Review I1 (plan rev 9 r2): session()'s own `aud` read, with the ledger a real file and no process started."""
++
++    def run_session(self, lines):
++        from unittest import mock
++        with tempfile.TemporaryDirectory() as d:
++            work, lp = Path(d), Path(d) / "ledger"
++            (work / "g.yaml").write_text("api: API_PORT rtsp: RTSP_PORT\n")
++            (work / "ff.1.log").write_text(ON_LOG)
++            now = k.time.time()
++            lp.write_text("".join(json.dumps({**r, "t": now + dt}) + "\n" for dt, r in lines))
++            with mock.patch.object(k.subprocess, "Popen", FakeProc), mock.patch.object(k.os, "killpg"), \
++                    mock.patch.object(k, "medias", return_value=MEDIAS_ON), \
++                    mock.patch.object(k, "reference", return_value=REF), \
++                    mock.patch.object(k, "frames_in_10s", return_value=250), \
++                    mock.patch.object(k.time, "sleep"), \
++                    mock.patch.object(k.time, "monotonic", side_effect=itertools.count(0, 10)):   # each wait: 10 s
++                return k.session({"g": "g", "ff": "ff", "fp": "fp"}, work, "cam1", lp, {})
++
++    def test_the_sessions_end_record_aud_is_read_and_judged(self):
++        old = dict(AUD, anchor_ms=99)
++        s, ref, evs = self.run_session([(-30, {"ev": "stop", "aud": old}),            # an older session's end
++                                        (1, {"ev": "published", "audio": "on"}), (2, {"ev": "stop", "aud": AUD})])
++        self.assertEqual(s["aud"], AUD)
++        self.assertEqual(evs, ["published", "stop"])
++        self.assertEqual(k.judge(s, "on", ref, ("on",)), [])
++
++    def test_a_session_without_its_own_end_record_is_unread_not_the_older_sessions(self):
++        s, ref, _ = self.run_session([(-30, {"ev": "stop", "aud": AUD}), (1, {"ev": "published", "audio": "on"})])
++        self.assertIsNone(s["aud"])
++        self.assertEqual(k.judge(s, "on", ref, ("on",)), ["unread"])
++
+ CHILD = """
+ import os, signal, sys
+ import k2_check as k
 ```
 
 - [ ] **Step 2: Run them; they fail.**
@@ -1899,22 +2060,23 @@ Expected: `FAILED (failures=2, errors=1)` (`no attribute 'aud_of'`).
 <!-- dry:T6:diff -->
 ```diff
 diff --git a/tests/ezviz/k2_check.py b/tests/ezviz/k2_check.py
-index f7717e6..b365ea2 100644
+index f7717e6..90cba2e 100644
 --- a/tests/ezviz/k2_check.py
 +++ b/tests/ezviz/k2_check.py
-@@ -18,7 +18,11 @@ producer; once the session's
+@@ -18,8 +18,12 @@ producer; once the session's
  the reference size and fps) are read; the consumer ends, go2rtc stops the helper (`stop`), go2rtc stops.
  One line per session, then a verdict line; no host, serial, login, path or payload byte (D11):
    k2-check <name> s<k>/<n> switch=<on|off> video=<WxH@fps|-> audio=<rate/layout|-> ref=<WxH@fps|-> nocodec=<0|1>
 -    medias=<m|m> published=<on|silent|off|-> frames10=<N> ok|FAIL <reasons>
 +    medias=<m|m> published=<on|silent|off|-> frames10=<N> aud=<anchor_ms:N,skew_ms:N,rebases:N,one:N,zero:N,windows:N|->
 +    ok|FAIL <reasons>
+   k2-check <name>: PASS|FAIL switch=<on|off> sessions=<n> ok=<k>
 +W-25 rev 9 (spec D27, D28, S4): aud is the session's end record's `aud`. With the switch on, a missing or malformed aud
 +is `unread` (review r2: not a pass; the go's one-retry login re-runs it, or S4 fails) and anchor_ms over 40 fails;
 +with the switch off, an aud fails.
-   k2-check <name>: PASS|FAIL switch=<on|off> sessions=<n> ok=<k>
  Exit 0 PASS, 1 FAIL, 2 usage, wrong checkout or a low ceiling, 3 latched (no login tried), 77 auth_fail or a tool
  missing.
+ """
 @@ -88,6 +92,19 @@ def frames_in_10s(framecrc: str) -> int:
      return sum(1 for p in pts if pts[0] <= p < pts[0] + 10.0) if pts else 0
  
@@ -1990,9 +2152,12 @@ mut K1-missing-passes $K 's/        why.append("unread")/        pass/' -- q tes
 mut K2-bound-ge $K 's/s\["aud"\]\["anchor_ms"\] > ANCHOR_MAX_MS/s["aud"]["anchor_ms"] >= ANCHOR_MAX_MS/' -- q test_k2_check
 mut K3-no-int-check $K 's/ and all(type(a\[x\]) is int for x in AUD_KEYS)//' -- q test_k2_check
 mut K4-first-end $K 's/    a = end\[-1\].get("aud") if end else None/    a = end[0].get("aud") if end else None/' -- q test_k2_check
+mut K5-session-no-aud $K 's/         "frames10": frames_in_10s(out), "aud": aud_of(new())}/         "frames10": frames_in_10s(out)}/' -- q test_k2_check.Session
+mut K6-session-aud-empty $K 's/"aud": aud_of(new())}/"aud": aud_of([])}/' -- q test_k2_check.Session
+mut K7-session-whole-ledger $K 's/"aud": aud_of(new())}/"aud": aud_of(records(lp))}/' -- q test_k2_check.Session
 ```
 
-Expected: four `killed`.
+Expected: seven `killed`. K5-K7 are review I1's: the key dropped, `[]` passed, the whole ledger read.
 
 - [ ] **Step 6: Commit.**
 
@@ -2009,8 +2174,9 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 K2 reads aud; a missing au
 - Modify: `tests/ezviz/fakecam.py`, `tests/ezviz/test_fakecam.py`
 
 **Interfaces:** in `Server(...)`, the CLI and `main`:
-- `audio_steps` / `--audio-steps {1024,tick10,90k}`. `tick10` is `160·⌊64j/10⌋` samples from the epoch: findings
-  GB2 a's stand-in, UNVERIFIED until the repeat's `steps.top`.
+- `audio_steps` / `--audio-steps {1024,tick10}`. `tick10` is `160·⌊64j/10⌋` samples from the epoch: findings
+  GB2 a's stand-in, UNVERIFIED until the repeat's `steps.top`. (Plan revision 1's `90k` is dropped: no spec item,
+  test or S2 run used it, review M8.)
 - `audio_first_late` / `--audio-first-late S`: the audio due before `t0 + S` is held until then and sent in order.
 - `holds` / `--hold AT:LEN` (repeatable): nothing, pictures or audio, goes out from `AT` for `LEN` s, then everything
   due, in order.
@@ -2095,7 +2261,7 @@ Expected: `FAILED (errors=4)` (`unexpected keyword argument`).
 <!-- dry:T7:diff -->
 ```diff
 diff --git a/tests/ezviz/fakecam.py b/tests/ezviz/fakecam.py
-index ac34e20..c761196 100644
+index ac34e20..926b0ba 100644
 --- a/tests/ezviz/fakecam.py
 +++ b/tests/ezviz/fakecam.py
 @@ -190,7 +190,8 @@ class Server:
@@ -2144,14 +2310,13 @@ index ac34e20..c761196 100644
                      sock.sendall(media_frame(j, ts, True, body, pt=104))
                      with self._lock:
                          self._stats["audio_bodies"] += 1
-@@ -496,6 +506,19 @@ class Server:
+@@ -496,6 +506,18 @@ class Server:
          return out, seq + len(pkts)
  
  
 +AUDIO_STEPS = {                                    # W-25 rev 9: frame j's offset in samples from the audio epoch
 +    "1024": lambda j: j * AAC_SAMPLES,                 # cam1 (GB)
 +    "tick10": lambda j: 160 * ((64 * j) // 10),        # cam2: findings GB2 a stand-in, UNVERIFIED until the repeat
-+    "90k": lambda j: 5760 * j,                         # a 90-kHz audio clock (D23 re-bases every frame)
 +}
 +
 +
@@ -2164,7 +2329,7 @@ index ac34e20..c761196 100644
  def desc43_sessions(v: str) -> list:
      """--desc43-sessions 1,0,1,1: one 0 or 1 per media session."""
      out = [int(x) for x in v.split(",")]
-@@ -533,6 +556,12 @@ def parse_args(argv=None):
+@@ -533,6 +555,12 @@ def parse_args(argv=None):
      ap.add_argument("--bad-aac-every", type=int, default=0, help="every Nth PT-104 body has AU-headers-length 32")
      ap.add_argument("--desc43-sessions", type=desc43_sessions, default=[], metavar="1,0,1",
                      help="with --audio: per media session, send the 0x43 (1) or not (0); past the list, its last value")
@@ -2177,7 +2342,7 @@ index ac34e20..c761196 100644
      ap.add_argument("--click-at", type=float,
                      help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
      lo = ap.add_mutually_exclusive_group()           # W-34 D8/D11: the reply to a logout frame
-@@ -559,7 +588,8 @@ def main(argv=None) -> int:
+@@ -559,7 +587,8 @@ def main(argv=None) -> int:
                   ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                   no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                   no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
@@ -2240,6 +2405,7 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 fake camera tick10, hold, 
 - S2m seds D26's one PTS line, `pts = self._base + pos`, to `+ 11520`. The package check proves the sed matched:
   an empty diff fails it (r3).
 - `EXPECTED` goes from 55 to 74: S2 +1, the matrix 18.
+- S2m's verdict label says what the sed now does: every real frame's PTS + 11520 (review M9).
 
 - [ ] **Step 1: The red.** Today's S2m seds a line that Task 1 deleted (`self._real, self._in_gap = True, False`), so
   its package check fails. That is the r3 failure this task fixes, and the guard that would catch a silent one:
@@ -2249,14 +2415,16 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 fake camera tick10, hold, 
 "${LOCK[@]}" env W25_ONLY="scen_S2 S2m anchor" timeout 900 bash tests/ezviz/serve-ezviz-audio.test.sh 2>&1 | grep -E '^(ok|FAIL)' | cut -c1-200
 ```
 
-Expected: `FAIL - S2m: private helper package = the real one with only the anchor lines changed [|]`, exit non-zero.
+Expected: `FAIL - S2m: private helper package = the real one with only the anchor lines changed [] [want >         if anchored: self._clock.shift(11520); pts += 11520   # S2m| 0 got  0]`
+(the empty `[]`: the old sed changed nothing), then S2m's verdict check FAILs too (+24 ms: nothing was mutated); exit
+non-zero.
 
 - [ ] **Step 2: The change.**
 
 <!-- dry:T8:diff -->
 ```diff
 diff --git a/tests/ezviz/serve-ezviz-audio.test.sh b/tests/ezviz/serve-ezviz-audio.test.sh
-index 93fe8c9..f9afaa1 100644
+index 93fe8c9..f2e670b 100644
 --- a/tests/ezviz/serve-ezviz-audio.test.sh
 +++ b/tests/ezviz/serve-ezviz-audio.test.sh
 @@ -18,7 +18,8 @@
@@ -2334,7 +2502,7 @@ index 93fe8c9..f9afaa1 100644
    wait_until 60 published "$E"; sleep 3
    mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$REPO/tests/ezviz")
    fpg=$(spawn "$E/pg.fr" /dev/null "$E/fr.err" timeout 180 "${fc[@]}")
-@@ -490,11 +515,17 @@ scen_S2() {
+@@ -490,13 +515,19 @@ scen_S2() {
    seg=$(find "$E/segs" -name '*.mp4' | sort | head -1)
    timeout 120 "$FF" -hide_banner -nostdin -v error -i "$seg" -vf "${VPAT}$E/fv.txt" -af "${APAT}$E/fa.txt" -f null - 2> "$E/fseg.err"
    read -r tv ta d < <(t offset "$E/v.txt" "$E/a.txt"); read -r ftv fta fd < <(t offset "$E/fv.txt" "$E/fa.txt")
@@ -2353,8 +2521,11 @@ index 93fe8c9..f9afaa1 100644
 +    check "$id: lip-sync: every white frame and its click within 100 ms at the fresh consumer, the first in the Frigate-shaped recording [$info]" 1 "$pred"
 +    check "$id: the helper's end line gives anchor_ms <= 40 (D27) [$end]" 1 "$([ -n "$an" ] && [ "$an" -le 40 ] && echo 1 || echo 0)"
    else
-     check "S2m: S2's own verdict is FAIL with the audio anchor + 11520 after the floor (2 audio frames) [$info]" 0 "$pred"
+-    check "S2m: S2's own verdict is FAIL with the audio anchor + 11520 after the floor (2 audio frames) [$info]" 0 "$pred"
++    check "S2m: S2's own verdict is FAIL with every real frame's PTS + 11520 (2 audio frames, D26's base + pos line) [$info]" 0 "$pred"
    fi
+   teardown "$E" "$id"
+ }
 @@ -727,6 +758,16 @@ wait "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7"
  for s in S1 S1m S2 S2m S3a S3c S3e; do cat "$T/out.$s"; done
  check "S3(a): the producer medias equal S1's [S1: $(cat "$T/S1/medias" 2>/dev/null); S3(a): $(cat "$T/S3a/medias" 2>/dev/null)]" \
@@ -2393,11 +2564,11 @@ index 93fe8c9..f9afaa1 100644
 
 <!-- dry:T8:green -->
 ```bash
-for o in "scen_S2 S2 none" "scen_S2 S2m anchor" "scen_S2 S2th none --audio-steps tick10 --hold 10.045:0.5"; do
-  "${LOCK[@]}" env W25_ONLY="$o" timeout 900 bash tests/ezviz/serve-ezviz-audio.test.sh > /tmp/claude-1000/w25-s2.out 2>&1; rc=$?
-  grep -E '^(ok|FAIL|evidence)' /tmp/claude-1000/w25-s2.out | grep -E 'S2|FAIL' | cut -c1-400; [ "$rc" = 0 ] || exit 1
+o=$(mktemp); trap 'rm -f "$o"' EXIT
+for s in "scen_S2 S2 none" "scen_S2 S2m anchor" "scen_S2 S2th none --audio-steps tick10 --hold 10.045:0.5"; do
+  "${LOCK[@]}" env W25_ONLY="$s" timeout 900 bash tests/ezviz/serve-ezviz-audio.test.sh > "$o" 2>&1; rc=$?
+  grep -E '^(ok|FAIL|evidence)' "$o" | grep -E 'S2|FAIL' | cut -c1-400; [ "$rc" = 0 ] || exit 1
 done
-rm -f /tmp/claude-1000/w25-s2.out
 ```
 
 Expected: `ok` for S2's three checks (every pair `+24,+24,+24` ms on the laptop, `anchor_ms=0`), S2m's three
@@ -2432,17 +2603,19 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 S2 matrix, every-click ver
 
 <!-- dry:T9:green -->
 ```bash
-(cd tests/ezviz && "${LOCK[@]}" timeout 3600 "$PY" -m unittest discover -s . -p 'test_*.py' > /tmp/claude-1000/w25-ut.log 2>&1); rc=$?
-grep -v '^[[:space:]]*$' /tmp/claude-1000/w25-ut.log | tail -n 2; grep -c '^skipped\|skipped ' /tmp/claude-1000/w25-ut.log; rm -f /tmp/claude-1000/w25-ut.log; [ "$rc" = 0 ]
+o=$(mktemp); trap 'rm -f "$o"' EXIT
+(cd tests/ezviz && "${LOCK[@]}" timeout 3600 "$PY" -m unittest discover -s . -p 'test_*.py' > "$o" 2>&1); rc=$?
+grep -v '^[[:space:]]*$' "$o" | tail -n 2; grep -c '^skipped\|skipped ' "$o"; [ "$rc" = 0 ]
 ```
 
 - [ ] **Step 2: The hub tool and the laptop end-to-end suite, whole.**
 
 <!-- dry:T9:green -->
 ```bash
-bash tests/hub/ezviz-ledger.test.sh | tail -n 1
-"${LOCK[@]}" timeout 3600 bash tests/ezviz/serve-ezviz-audio.test.sh > /tmp/claude-1000/w25-sea.out 2>&1; rc=$?
-grep -E '^FAIL|check count|serve-ezviz-audio.test:' /tmp/claude-1000/w25-sea.out | cut -c1-300; rm -f /tmp/claude-1000/w25-sea.out; [ "$rc" = 0 ]
+o=$(mktemp); trap 'rm -f "$o"' EXIT
+"${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh | tail -n 1
+"${LOCK[@]}" timeout 3600 bash tests/ezviz/serve-ezviz-audio.test.sh > "$o" 2>&1; rc=$?
+grep -E '^FAIL|check count|serve-ezviz-audio.test:' "$o" | cut -c1-300; [ "$rc" = 0 ]
 ```
 
 Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… all ok`.
@@ -2476,6 +2649,8 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
    - Lines into `docs/w25-findings.md` with the canary grep (0). Then `test_audio_constants_match_findings` reads
      the repeat's lines, and the fake camera's `tick10` is checked against cam2's `steps.top`. If it differs, the fake
      gains cam2's real shape and S2's tick10 cases rerun.
+   - The drift number judged is `d23.to512_h`, from the least-squares slope over all frames (r1); `resid_med` is
+     recorded, not judged (spec §7 as amended from review M11).
    - A failed repeat on drift (`to512_h` < 1) sends the spec back with §13's rounding alternative (the `round`
      numbers are its evidence). A K2 failure drops K2 (D16) and does not send the spec back.
 3. **His merge** of the PR (his own act).
@@ -2487,28 +2662,39 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
 
 ---
 
+## Revision log
+
+- **Plan revision 1** (2c458f1): approved with changes by the controller's plan review,
+  `docs/superpowers/reviews/2026-12-11-w25-plan9-review.md` on `review/w25-plan9` at f702bf5 (its dry run on a58637e:
+  all 54 blocks as printed, 35/35 mutants killed).
+- **Plan revision 2** (this file). W-34 merged as cf07e3a in the meantime. Each finding, taken or declined:
+  - **I1, taken.** `test_k2_check.Session` runs the real `session()` (Popen and the network faked, a real ledger
+    file): the session's own end record's `aud` is read and judged; with no end record of its own it is `unread`,
+    never an older session's. Mutants K5-K7 (key dropped, `[]`, whole ledger) are killed (Task 6). The laptop K2
+    run against the fake camera was the other option; the unit test reaches the same line with no process and no
+    port, and runs in CI.
+  - **I2, taken.** Case `ad` gains a dict with a key missing and one with `"zero":"0"`; `bad:3`. L4/L5 (the
+    review's EL1/EL2) are killed (Task 3).
+  - **M1, taken.** Every ledger-test run takes `"${LOCK[@]}"` (Tasks 0, 3, 9).
+  - **M2, taken.** Tasks 8 and 9 write to a `mktemp` file removed by an EXIT `trap` (also on Task 8's `exit 1`).
+  - **M3, taken.** `session()` returns `fed`; the handover test asserts frames + Σdrops = fed. M11 (E2) killed.
+  - **M4, taken.** The code's floor stays (less than one frame after the last PTS written); `audio.py`'s docstring,
+    this plan and spec §5.2 now say so; `test_a_frame_less_than_one_frame_past_the_last_pts_is_dropped`, M12 (E3)
+    killed.
+  - **M5, taken.** `test_anchor_ms_reads_the_check_period_after_the_window` (both edges of D27's 10 s); M13 (E8) and
+    M14 killed by `test_audio` alone.
+  - **M6, taken.** The 142-ms first frame in Task 5's `start` test; `test_d23_equals_a_direct_run_of_the_helpers_clock`
+    (P10 killed by it alone); M10, spec §8's "bound widened to a whole frame" mutant, in Task 1's list.
+  - **M7, taken.** A backward step pins `steps.min`/`top` as signed (P8, the review's EP3); `test_drift_caps_the_hours_at_999`
+    (P9, EP2).
+  - **M8, taken.** The fake camera's `90k` shape is dropped (no spec item, test or S2 run used it).
+  - **M9, taken.** S2m's verdict label; Task 8 Step 1's expected line is the actual one; `k2_check.py`'s W-25
+    paragraph moves after the verdict line's format.
+  - **M10, taken.** Task 0's gate also stops when `origin/main` changed any of this plan's 18 files, or `output.py`
+    or `ledger.py`, after a58637e.
+  - **M11, taken.** Fenced item 2 names `d23.to512_h` as the number judged and `resid_med` as recorded; spec §7 and
+    §13 say the same, recorded as the review's finding (with M4, in spec §17's last paragraph).
+
+---
+
 ## Dry run
-
-Run on 2026-12-11 by the plan's writer, on the laptop, in a detached throwaway tree `.worktrees/w25-p9dr2` at W-34's
-head `a58637e` (PR #23, not yet on origin/main) with `spec/w25-gb-findings` (`34452a8`) merged in (`f3ac6e3`, Task
-0's merge, clean). The driver applied all 54 tagged blocks of this file in order (`file` writes, `diff` applies,
-then each `red`, `green` and `mutants` run), under the suites lock, `/snap/bin` first on PATH, no venv ahead of
-`python3`. The copy it ran had sha256 `db68a1ae2d1b92c7df37f19e2be8ad68073a6a96bee85252c12f65c22e6c7d81`. After the
-run, four prose "Expected" lines (Tasks 1, 4, 5) were corrected to the counts below; all 54 tagged blocks are
-byte-identical to that copy. The driver's last line: `dry run: all blocks as wanted`.
-
-| Task | Red | Green | Mutants | Commit (dry tree) |
-|---|---|---|---|---|
-| 0 | `STOP: W-34 (a58637e) is not on origin/main yet` (rc 1, expected before his merge) | baseline `Ran 183 tests`, `OK` (510 s); `ezviz-ledger.test: all ok` | — | `f3ac6e3` (merge) |
-| 1 | `Ran 60 tests`, `FAILED (failures=10, errors=46)` | `Ran 60 tests`, `OK` | M1-M9: 9 killed | `8315faf` |
-| 2 | `Ran 12 tests`, `FAILED (failures=1, errors=2)` | `Ran 12 tests`, `OK` | A1-A3: 3 killed | `4fe73cb` |
-| 3 | 2 `FAIL - aud: …`, `ezviz-ledger.test: FAILURES` | `ezviz-ledger.test: all ok` | L1-L3: 3 killed | `a8f6335` |
-| 4 | `Ran 37 tests`, `FAILED (failures=2)` | `Ran 46 tests`, `OK` | B1-B3: 3 killed | `a563f91` |
-| 5 | `Ran 14 tests`, `FAILED (errors=9)` | full `test_probe`: `Ran 41 tests`, `OK` (327 s) | P1-P7: 7 killed | `d58087a` |
-| 6 | `Ran 13 tests`, `FAILED (failures=2, errors=1)` | `Ran 13 tests`, `OK` | K1-K4: 4 killed | `9c43f29` |
-| 7 | `Ran 17 tests`, `FAILED (errors=4)` | `Ran 25 tests`, `OK` | F1-F5: 5 killed | `8526d18` |
-| 8 | the old suite on the new `audio.py`: its S2m sed no longer matches (`FAIL - S2m: private helper package = the real one with only the anchor lines changed`), so nothing is mutated and S2m's verdict is not FAIL (+24 ms) | S2 `+24,+24,+24` ms, `anchor_ms=0`; S2m `+148,+148,+148` ms, verdict FAIL as wanted; S2th (tick10, hold 10.045:0.5) `+24,+24,+24` ms, `one=391 resid=-64..64 anchor_ms=0`; `shellcheck-ok` | X1 (anchor bound): killed | `0a902bf` |
-| 9 | — | whole ezviz unittest: `Ran 588 tests`, `OK` (1324 s); `ezviz-ledger.test: all ok`; `serve-ezviz-audio.test`: `check count: all 74 checks ran`, `75 ok, 0 FAIL`, `all ok` | — | — |
-
-What the dry run does not show: the hub, the cameras, and Frigate on the hub (the fenced section); the fake camera's
-`tick10` shape stands in for cam2 until the repeat GB's `steps.top` confirms or replaces it.
