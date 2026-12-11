@@ -23,7 +23,7 @@ def check(cfg: dict) -> list:
         if not has:
             continue
         if not re.fullmatch(C.NAME_RE, name):
-            problems.append(f"ezviz.{name}.audio: not a camera name")
+            problems.append(f"ezviz.{name!r}.audio: not a camera name")   # repr: a bad name is not printed verbatim
         elif not (isinstance(val, str) and val in ("on", "off")):
             problems.append(f"ezviz.{name}.audio must be on or off")
     return problems
@@ -65,6 +65,9 @@ def main(argv=None) -> int:
     except (RuntimeError, ValueError, OSError):
         if argv[0] == "enabled":
             return 1
+        # `check` stays fail-open when `snapctl get` itself fails: `enabled` honours only the literal "on", so an
+        # unreadable config can never switch sound on, and failing closed here would block every `snap set`
+        # (W-25 branch review m1). Do not "fix" this toward fail-closed.
         cfg = {}
     if argv[0] == "enabled":
         sys.stdout.write(",".join(enabled(cfg)))

@@ -229,6 +229,7 @@ check "audiokeys fails: no option, today's argv" 8 "$(sed -n 1p "$D/gen.argv")"
 check "audiokeys fails: its stderr is not in the log" 0 "$(grep -c Traceback "$T/w2.out")"
 runcase w3 STUB_AUDIO='cam1;x'
 check "a malformed answer: video only, one line" 1 "$(grep -c '^go2rtc-run: ezviz audio switch unreadable' "$T/w3.out")"
+check "a malformed answer: no option, today's argv (8 words, as w2)" 8 "$(sed -n 1p "$D/gen.argv")"
 runcase m3 STUB_ACCESS=bogus
 check "m3: rc 1" 1 "$(RC m3)"; check "m3: message" 1 "$(grep -cF 'go2rtc-run: ERROR rtsp.access is not auth|loopback|open; refusing to start' "$T/m3.out")"
 check "m3: no go2rtc.pid" no "$(EX "$D/go2rtc.pid")"; check "m3: no gen.argv" no "$(EX "$D/gen.argv")"

@@ -15,7 +15,13 @@ class Check(unittest.TestCase):
                 self.assertEqual(audiokeys.check({"cam1": {"audio": v}}), ["ezviz.cam1.audio must be on or off"])
 
     def test_a_bad_name_is_refused(self):
-        self.assertEqual(audiokeys.check({"Cam-1": {"audio": "on"}}), ["ezviz.Cam-1.audio: not a camera name"])
+        self.assertEqual(audiokeys.check({"Cam-1": {"audio": "on"}}), ["ezviz.'Cam-1'.audio: not a camera name"])
+
+    def test_a_bad_name_is_printed_with_repr_not_verbatim(self):    # branch review item 12: no raw control bytes
+        out = audiokeys.check({"a\nb\x1b[31m": {"audio": "on"}})
+        self.assertEqual(out, ["ezviz.'a\\nb\\x1b[31m'.audio: not a camera name"])
+        self.assertNotIn("\n", out[0])
+        self.assertNotIn("\x1b", out[0])
 
     def test_no_audio_key_is_no_problem(self):
         self.assertEqual(audiokeys.check({"cam1": {"unlatch": 5}, "cam2": "x"}), [])
