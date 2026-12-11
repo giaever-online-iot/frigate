@@ -549,6 +549,50 @@ option cut, in 0 of 6. `HANDOVER_MAX` stays 16 (the burst is 16 frames); the tes
 The cut arm's Frigate-shaped video is also steadier (max segment gap 0.040 s against 0.50-0.55 s), the same
 wall-clock effect on video.
 
+## GB. Gate GB on the real cameras (plan Task 4, spec §7), 2026-12-11
+
+On his go (W-25 Q7). The laptop's suite lock was held from 13:06:43Z. go2rtc on the hub was stopped once for both
+cameras, from 13:06:52Z to 13:13:21Z (6.5 min). The probe ran from main `c21b3db` with `PROBE_AUDIO=1`, 3 minutes
+per camera, cam1 then cam2. Each output line is the probe's only line. Neither holds an address, serial, login or
+payload (canary grep: 0).
+
+```
+probe cam1: end=stop login_ok=1 published=1 session_s=180.205 first_irap_s=0.865 render_s=0.225 keepalive_sent=35 keepalive_failed=0 frames=4486 decode_errors=0 rtp_ts_monotonic=1.0000 rtp_ts_step_mode=3600 rtp_ts_step_p99_dev=2 pts_seen=[96, 104, 112] audio={"pkts":2805,"ext4000":0,"desc43":{"len":10,"rate":16000,"ch":1,"n":45},"bad":{"shape":0,"size":0},"au":{"min":160,"med":247,"max":401},"steps":{"1024":2804,"other":0,"jitter":729},"kbps":31.1,"first":{"desc43_s":0.549,"aac_s":0.863,"idr_s":0.551},"desc43_before_idr":1,"skew720":{"first":-180543,"last":-3056,"first_med":2903,"last_med":-5979},"decode":{"errors":0,"s":179.52,"frames":2805},"idr":{"n":44,"med_s":4.0,"max_s":4.0},"chosen":{"rate":16000,"ch":1,"clock":"shared","bitrate":32000}}
+probe cam2: end=stop login_ok=1 published=1 session_s=180.140 first_irap_s=1.154 render_s=0.265 keepalive_sent=35 keepalive_failed=0 frames=4477 decode_errors=0 rtp_ts_monotonic=1.0000 rtp_ts_step_mode=3600 rtp_ts_step_p99_dev=0 pts_seen=[96, 104, 112] audio={"pkts":2799,"ext4000":0,"desc43":{"len":10,"rate":16000,"ch":1,"n":90},"bad":{"shape":0,"size":0},"au":{"min":512,"med":512,"max":512},"steps":{"1024":1,"other":2797,"jitter":0},"kbps":64.0,"first":{"desc43_s":0.928,"aac_s":0.928,"idr_s":0.929},"desc43_before_idr":1,"skew720":{"first":1049452979,"last":1049552758,"first_med":1049555318,"last_med":1049555437},"decode":{"errors":0,"s":179.072,"frames":2798},"idr":{"n":89,"med_s":2.0,"max_s":2.0},"chosen":{"rate":16000,"ch":1,"clock":"arrival","bitrate":64000}}
+```
+
+**Verdict: cam1 passes; cam2 fails the step rule, so GB fails.** The start check (§7.1) was not run.
+
+| | cam1 | cam2 |
+|---|---|---|
+| PT-104 packets | 2805 | 2799 |
+| bad shape / size | 0 / 0 | 0 / 0 |
+| 0x43 | len 10, 16000 Hz, 1 ch | len 10, 16000 Hz, 1 ch |
+| 0x43 before the first IDR | yes (0.549 s vs 0.551 s) | yes (0.928 s vs 0.929 s) |
+| AU size min/med/max | 160 / 247 / 401 (VBR) | 512 / 512 / 512 (CBR) |
+| bitrate | 31.1 kbps | 64.0 kbps |
+| RTP step 1024 / other | 2804 / 0 | **1 / 2797**, jitter 0 |
+| skew720 first / last | -180543 / -3056 | 1049452979 / 1049552758 |
+| decode errors, decoded s / session s | 0, 179.52 / 180.205 | 0, 179.072 / 180.140 |
+| IDR interval med / max | 4.0 s / 4.0 s | 2.0 s / 2.0 s |
+| `chosen` | 16000/1, clock **shared**, 32000 | 16000/1, clock **arrival**, 64000 |
+
+What it shows:
+- The sound itself is good on both cameras: RFC 3640 shape every time, no extension, 0 decode errors, and the
+  decoded time within 1 % of the session (0.4 % and 0.6 %). The 0x43 always comes before the first IDR, so
+  `audio=silent` should not be expected at start on either camera.
+- cam2's audio RTP timestamps do not step by 1024 samples per AU. Their steps are constant (jitter 0), but they are
+  not 1024, and their base is far from the video's (skew720 about 1.05e9). The probe's histogram counts only `1024`
+  or `other`, so the actual step size is not recorded. A 90 kHz audio clock (5760 per AU) would fit, but that is
+  unverified.
+- The two cameras disagree on `AUDIO_CLOCK` (shared vs arrival), `AUDIO_BITRATE` (32000 vs 64000) and the IDR
+  interval (4 s vs 2 s). Task 15's `test_constants_match_findings` asserts that the two lines agree, so the build's
+  single set of constants cannot hold both cameras.
+
+Per spec §7 ("If it fails: stop. The spec comes back to review with what GB found"), the hub install waits for a spec
+revision. After the start, both cameras published (13:13:29Z, 13:13:30Z) with 1 `login_ok` each, latched 0, and
+`limits logins_per_hour=60 source=file`.
+
 ## What these runs do not show
 
 The real cameras' audio (gate GB in the spec), the hub's CPU, Frigate's own record ffmpeg as a long-lived consumer
