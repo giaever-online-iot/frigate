@@ -158,6 +158,8 @@ class Helper:
         try:
             if self.out is not None:
                 self.tl.at("idr", self.out.first_idr_at)
+                self.tl.at("out", self.out.progress_at)
+                self.tl.at("fx", self.out.exit_seen())
             signals.hook("raise_st")                         # W-34 D3 test
             return self.tl.build()
         except Exception:                                    # noqa: BLE001

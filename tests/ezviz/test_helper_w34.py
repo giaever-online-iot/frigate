@@ -14,7 +14,7 @@ class StOnEndRecord(HelperCase):
         return next(r for r in h.new() if r["ev"] in ENDS)
 
     def test_normal_start_writes_st_with_11_calls(self):                 # D1, D2, R1; mutations 1 and 3
-        h = Helper(self.tmp, "cam1", [])
+        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"progress_after_s": 0.3})
         h.wait_ev("published", 30)
         h.term()
         h.wait_exit(10)
@@ -22,8 +22,9 @@ class StOnEndRecord(HelperCase):
         self.assertEqual((end["ev"], set(end)), ("stop", {"t", "ev", "dur", "st"}), end)   # st, never a why
         st = end["st"]
         self.assertEqual(len(st["c"]), 11, st)                           # the login + the plan's 10 steps
-        for k in ("imp", "rsa", "hk", "pk", "idr"):
+        for k in ("imp", "rsa", "hk", "pk", "idr", "out"):
             self.assertIn(k, st)
+        self.assertNotIn("fx", st)
         self.assertGreater(st["imp"], 0, st)          # (rev 2, C2) the time base is the attempt: the import takes time
         starts = [p[0] for p in st["c"]]
         self.assertEqual(starts, sorted(starts))
@@ -41,6 +42,15 @@ class StOnEndRecord(HelperCase):
         st = self.end_of(h)["st"]
         self.assertGreaterEqual(st["hk"], 2000, st)                       # the pause is the hook's duration...
         self.assertLess(st["c"][2][0] - st["c"][1][0], 1000, st)          # ...and not in call 2's start
+
+    def test_push_and_exit_marks(self):                                    # D5: out, then fx on an ffmpeg exit
+        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"progress_after_s": 0.3, "exit_after_s": 9})
+        h.wait_exit(40)
+        end = self.end_of(h)
+        self.assertEqual(end["ev"], "output_end")
+        st = end["st"]
+        self.assertLessEqual(st["idr"], st["out"])
+        self.assertLess(st["out"], st["fx"])
 
     def test_a_raising_builder_keeps_the_end_record(self):              # D3 and its mutation
         h = Helper(self.tmp, "cam1", [], hooks="raise_st")

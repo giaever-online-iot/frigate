@@ -145,8 +145,8 @@ class OutputTest(unittest.TestCase):
     def test_argv_rtp(self):                                           # W-23 T21; rev 4: spec D16-D18, switch off
         self.assertEqual(output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "rtp"),
                          ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts",
-                          "-i", "pipe:0", "-c", "copy", "-an", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport",
-                          "tcp", "rtsp://127.0.0.1:8554/x"])
+                          "-i", "pipe:0", "-progress", "pipe:1", "-nostats", "-c", "copy", "-an", "-muxdelay", "0",
+                          "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/x"])   # W-34 D5: -progress
         with self.assertRaises(ValueError):
             output.child_argv("/f", "rtsp://127.0.0.1:8554/x", "pts")
 
@@ -283,7 +283,7 @@ class OutputTest(unittest.TestCase):
 IDR, TRAIL = b"\x00\x00\x00\x01\x26\x01\x80abc", b"\x00\x00\x00\x01\x02\x01\x80de"
 URL = "rtsp://127.0.0.1:8554/x"
 SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0",
-             "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac",
+             "-progress", "pipe:1", "-nostats", "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32000", "-ar", "16000", "-ac",
              "1", "-max_interleave_delta", "500000", "-muxdelay", "0", "-f", "rtsp", "-rtsp_transport", "tcp", URL]
 
 

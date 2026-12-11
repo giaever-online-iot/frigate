@@ -8,6 +8,7 @@ import os
 import select
 import signal
 import subprocess
+import threading
 import time
 
 from . import mpegts
@@ -28,6 +29,9 @@ class OutputStalled(FfmpegExited):
 ANALYZE = ["-analyzeduration", "500000"]
 # spec D17: one AAC frame per RTP packet (the default packs up to 0.7 s); both switch states (D18).
 MUXDELAY = ["-muxdelay", "0"]
+# W-34 D5: a progress block on stdout every 0.5 s, read by Output's reader thread for `out`; after the input, so the
+# argument before -i stays the input format (probe.py child_f, review N8).
+PROGRESS = ["-progress", "pipe:1", "-nostats"]
 
 
 def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
@@ -44,8 +48,8 @@ def child_argv(ffmpeg: str, url: str, mode: str, audio: bool = False) -> list:
                   "-max_interleave_delta", "500000"]       # integer µs: ffmpeg refuses "0.5s" (Invalid chars 's', exit 234: no header, no video; findings R5, spec 5.4)
     else:
         codecs = ["-c", "copy", "-an"]
-    return [ffmpeg, "-hide_banner", "-loglevel", "error", *ANALYZE, "-f", "mpegts", "-i", "pipe:0", *codecs,
-            *MUXDELAY, "-f", "rtsp", "-rtsp_transport", "tcp", url]
+    return [ffmpeg, "-hide_banner", "-loglevel", "error", *ANALYZE, "-f", "mpegts", "-i", "pipe:0", *PROGRESS,
+            *codecs, *MUXDELAY, "-f", "rtsp", "-rtsp_transport", "tcp", url]
 
 
 def child_env() -> dict:
@@ -77,23 +81,57 @@ class Output:
         self._first_idr = None
         self._idr_status = None                              # what AudioTrack.start() returned at the first IDR
         self._reported = False
+        self.progress_at = None                              # W-34 D5: first progress block with frame= above 0
+        self._exit_at = None                                 # W-34 D5: when poll() first saw ffmpeg gone
         argv = child_argv(ffmpeg, url, mode, audio is not None)   # an unsupported mode raises before any spawn
         self._clock, self._mux = ((mpegts.RtpClock(), mpegts.TsMuxer(audio=audio is not None)) if mode == "rtp"
                                   else (None, None))
         self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                       env=child_env(), preexec_fn=_make_pdeathsig(os.getpid()), close_fds=True, bufsize=0)
         self.pid = self._proc.pid
+        threading.Thread(target=self._drain, args=(self._proc.stdout.fileno(),), daemon=True).start()
         os.set_blocking(self._proc.stdin.fileno(), False)    # the helper's end only: _write polls with a deadline
         self._poll = select.poll()
         self._poll.register(self._proc.stdin.fileno(), select.POLLOUT)
+
+    def _drain(self, fd: int) -> None:
+        """W-34 D5: read ffmpeg's stdout to EOF, so the pipe never fills; note the first `frame=` above 0. Any parse
+        error ends the parsing, never the reading; nothing here raises."""
+        buf, parse = b"", True
+        try:
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    return
+                if not parse or self.progress_at is not None:
+                    continue
+                try:
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                    for ln in lines:
+                        if ln.startswith(b"frame=") and int(ln[6:]) > 0:
+                            self.progress_at = self._now()
+                            break
+                    if len(buf) > 4096:
+                        raise ValueError("no line end")
+                except Exception:                                # noqa: BLE001
+                    parse = False
+        except Exception:                                        # noqa: BLE001
+            return
+
+    def exit_seen(self):
+        """W-34 D5 (`fx`): the monotonic time poll() first saw ffmpeg exited, or None while it runs."""
+        if self._exit_at is None and self._proc.poll() is not None:
+            self._exit_at = self._now()
+        return self._exit_at
 
     def write_au(self, au: bytes, is_idr: bool, ts=None) -> None:
         """`ts`: the access unit's RTP timestamp, required in "rtp" mode (the clock starts at the first IDR
         written)."""
         if self._mux is not None and ts is None:
             raise ValueError("TIMESTAMP_MODE rtp needs the access unit's RTP timestamp")
-        if self._proc.poll() is not None:
+        if self.exit_seen() is not None:
             raise FfmpegExited("ffmpeg exited with %s" % self._proc.returncode)
         first = self._first_idr is None
         if first and not is_idr:
@@ -121,7 +159,7 @@ class Output:
         """One raw AAC access unit. Nothing before the first IDR (and nothing without an audio track)."""
         if self._audio is None or self._first_idr is None:
             return
-        if self._proc.poll() is not None:
+        if self.exit_seen() is not None:
             raise FfmpegExited("ffmpeg exited with %s" % self._proc.returncode)
         self._write_frames(self._audio.on_audio(au, rtp_ts))
 
@@ -171,7 +209,7 @@ class Output:
     def published_due(self) -> bool:
         if self._reported or self._first_idr is None:
             return False
-        if self._now() - self._first_idr < PUBLISH_HOLD_S or self._proc.poll() is not None:
+        if self._now() - self._first_idr < PUBLISH_HOLD_S or self.exit_seen() is not None:
             return False
         self._reported = True
         return True

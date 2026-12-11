@@ -7,6 +7,9 @@ W-27 knobs: FAKEFF_PIPE_SZ (bytes; F_SETPIPE_SZ on stdin at start, loud exit 70 
 that), FAKEFF_READY (a file created once start-up, the pipe size included, is done), FAKEFF_STOP_READ_AFTER_S (that
 long after the first byte read it stops reading and stays alive), FAKEFF_STOPPED (a file that gets time.time() when
 it stops reading), FAKEFF_READ_CHUNK + FAKEFF_READ_EVERY_S (a slow reader: one os.read(0, chunk) per interval).
+W-34 knobs: FAKEFF_PROGRESS_AFTER_S (a `-progress pipe:1` block on stdout every 0.5 s: frame=0 until that long after
+start, then frame=1, 2, ...), FAKEFF_PROGRESS_FLOOD (bytes of unparsable `frame=x` lines on stdout at start) and
+FAKEFF_FLOODED (a file created once the flood is written).
 """
 import fcntl
 import json
@@ -36,6 +39,14 @@ if pipe_sz:
         sys.exit(70)
 if os.environ.get("FAKEFF_READY"):
     open(os.environ["FAKEFF_READY"], "w").close()
+flood = int(os.environ.get("FAKEFF_PROGRESS_FLOOD") or 0)
+if flood:
+    line = b"frame=x\n"
+    os.write(1, line * (flood // len(line)))                   # blocks until the reader drains it
+    if os.environ.get("FAKEFF_FLOODED"):
+        open(os.environ["FAKEFF_FLOODED"], "w").close()
+progress_after = os.environ.get("FAKEFF_PROGRESS_AFTER_S")
+t_start, next_block, frames = time.monotonic(), time.monotonic(), 0
 stop_after = os.environ.get("FAKEFF_STOP_READ_AFTER_S")
 read_every = float(os.environ.get("FAKEFF_READ_EVERY_S") or 0)
 chunk = int(os.environ.get("FAKEFF_READ_CHUNK") or pipe_sz or 65536)
@@ -43,6 +54,14 @@ first_byte = None
 stopped = False
 last_read = None
 while True:
+    if progress_after is not None and time.monotonic() >= next_block:
+        next_block += 0.5
+        if time.monotonic() - t_start >= float(progress_after):
+            frames += 1
+        try:
+            os.write(1, b"frame=%d\nfps=0.00\nprogress=continue\n" % frames)
+        except OSError:
+            pass
     if deadline is not None and time.monotonic() >= deadline:
         sys.exit(0)
     if eof:
