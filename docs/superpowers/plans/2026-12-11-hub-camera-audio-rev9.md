@@ -2186,10 +2186,10 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 K2 reads aud; a missing au
 <!-- dry:T7:diff -->
 ```diff
 diff --git a/tests/ezviz/test_fakecam.py b/tests/ezviz/test_fakecam.py
-index 0e025fe..babad97 100644
+index 0e025fe..5da4809 100644
 --- a/tests/ezviz/test_fakecam.py
 +++ b/tests/ezviz/test_fakecam.py
-@@ -198,6 +198,55 @@ class FakeCamAudio(unittest.TestCase):
+@@ -198,6 +198,56 @@ class FakeCamAudio(unittest.TestCase):
          self.assertIn((16000, 1), rates)
          self.assertEqual(rates[-1], (8000, 1))
  
@@ -2220,7 +2220,8 @@ index 0e025fe..babad97 100644
 +        burst = [t for t, ts in aud if (ts - fakecam.AUDIO_TS_BASE) // 1024 < 4]   # due at 0, 64, 128, 192 ms
 +        self.assertEqual(len(burst), 4)
 +        self.assertLess(burst[-1] - burst[0], 0.03)                        # held, then sent together
-+        self.assertLess([t for t, p in got if p.payload_type == 96][0], 0.1)   # pictures are not held
++        self.assertLess([t for t, p in got if p.payload_type == 96][0], 0.2)   # pictures are not held (the
++        # stream's own start is about 0.1 s on the laptop; the audio's hold ends at 0.255)
 +
 +    def test_hold_stops_everything_then_sends_it_in_order(self):            # spec S2: cam2 with the 0.5-s hold
 +        got = self.timed(3, holds=[(1.0, 0.5)])
@@ -2692,6 +2693,10 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
     paragraph moves after the verdict line's format.
   - **M10, taken.** Task 0's gate also stops when `origin/main` changed any of this plan's 18 files, or `output.py`
     or `ledger.py`, after a58637e.
+  - **Found by this revision's own dry run, not the review:** Task 7's "pictures are not held" bound was 0.1 s, and
+    the fake camera's first picture arrives about 0.1 s after the stream opens on the laptop (one of three reruns
+    failed at 0.10008 s). The bound is 0.2 s now, still under the held audio's 0.24 s floor; F1 and F5 are still
+    killed.
   - **M11, taken.** Fenced item 2 names `d23.to512_h` as the number judged and `resid_med` as recorded; spec §7 and
     §13 say the same, recorded as the review's finding (with M4, in spec §17's last paragraph).
 
