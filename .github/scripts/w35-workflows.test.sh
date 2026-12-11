@@ -52,6 +52,7 @@ check "N3 no -latest anywhere" "0" "$(grep -c -- '-latest' "$NB")"
 check "N4 top-level permissions {}" "!!map 0" "$(n '.permissions | type + " " + (length | tostring)')"
 check "N4 job permissions" "attestations=write,contents=read,id-token=write" \
   "$(n '.jobs.build.permissions | to_entries | map(.key + "=" + .value) | sort | join(",")')"
+check "N4 exactly one job, build" "build" "$(n '.jobs | keys | join(",")')"
 check "N5 no secrets. anywhere" "0" "$(grep -c 'secrets\.' "$NB")"
 check "N5 no github.token anywhere" "0" "$(grep -ciE 'github\s*\.\s*token' "$NB")"
 check "N6 no \${{ in any run" "0" "$(n "[${S}[].run // \"\" | select(test(\"[$][{][{]\"))] | length")"
@@ -64,6 +65,8 @@ check "N8 the head step takes the sha through env" '${{ inputs.sha }}' "$(n "$(s
 check "N9 exactly one snapcraft pack" "1" "$(n "[${S}[] | select((.run // \"\") | test(\"snapcraft pack\"))] | length")"
 check "N9 pack uses LXD and --platform" "1 1" "$(runof pack | grep -c -- '--use-lxd') $(runof pack | grep -c -- '--platform \$ARCH')"
 check "N9 no --destructive-mode anywhere" "0" "$(grep -c -- '--destructive-mode' "$NB")"
+check "N9 snapcraft 9.x/stable, installed or refreshed" "2" "$(runof tools | grep -cE 'sudo snap (install|refresh) snapcraft --classic --channel=9\.x/stable')"
+check "N9 LXD 5.21/stable, installed or refreshed" "2" "$(runof tools | grep -cE 'sudo snap (install|refresh) lxd --channel=5\.21/stable')"
 order="$(for i in lxd-net pack check attest upload-snap; do idx "$i"; done | paste -sd' ')"
 check "N10 lxd-net < pack < check < attest < upload-snap" "yes" \
   "$(awk '{ ok = ($0 !~ /none/); for (i = 2; i <= NF; i++) if ($i + 0 <= $(i-1) + 0) ok = 0; print ok ? "yes" : "no" }' <<<"$order")"

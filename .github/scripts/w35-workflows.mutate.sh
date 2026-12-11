@@ -36,7 +36,7 @@ if ! run_test "$WF"; then echo "BASELINE RED - fix the tree first:"; cat "$M/out
 N=native-build.yml
 mutate "M1 the guard step dropped"                     $N "N7 the first step is the guard" 's/\n      # D5: fatal, first.*?(\n      - name: Checkout)/$1/s'
 mutate "M2 the guard compares the input with itself"   $N "G2"  's/\[ "\$GITHUB_SHA" = "\$WANT_SHA" \]/[ "\$WANT_SHA" = "\$WANT_SHA" ]/'
-mutate "M3 a pull_request trigger"                     $N "N1"  's/\non:\n/\non:\n  pull_request:\n/'
+mutate "M3 a pull_request trigger"                     $N "N1 only workflow_dispatch"  's/\non:\n/\non:\n  pull_request:\n/'
 mutate "M4 a secret in the pack step"                  $N "N5 no secrets."  's/(          ARCH: \$\{\{ inputs\.arch \}\}\n        run: \|\n          set -euo pipefail\n          start=)/          TOKEN: \${{ secrets.FOO }}\n$1/'
 mutate "M5 contents: write"                            $N "N4 job permissions"  's/contents: read/contents: write/'
 mutate "M6 the snap kept 2 days"                       $N "A10 upload-snap keeps 1 day"  's/retention-days: 1\n/retention-days: 2\n/'
@@ -56,6 +56,8 @@ mutate "M19 the check accepts two snaps"               $N "K2"  's/\[ "\$\{#snap
 mutate "M20 the HEAD re-check dropped"                 $N "H4"  's/\n          \[ "\$head" = "\$WANT_SHA" \] \|\| [^\n]*//'
 mutate "M21 the disk guard overridden"                 $N "N17 no threshold override"  's/(\n        id: diskguard\n        env:\n)/$1          FLOOR_GB: 1\n/'
 mutate "M22 the concurrency cancels"                   $N "N13 concurrency"  's/cancel-in-progress: false/cancel-in-progress: true/'
+mutate "M24 snapcraft from another channel"            $N "N9 snapcraft 9.x/stable"  's/snapcraft --classic --channel=9\.x\/stable/snapcraft --classic --channel=latest\/stable/g'
+mutate "M25 a second job escapes the build job's rules" $N "N4 exactly one job"  's/(\njobs:\n)/$1  other:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: echo hi\n/'
 L=lint-test.yml
 mutate "M23 lint-test no longer watches native-build"  $L "N14"  's/\n *# W-35 D13[^\n]*\n *- \x27\.github\/workflows\/native-build\.yml\x27//; s/\n *- \x27\.github\/workflows\/\*\*\x27//'
 [ "$ran" -gt 0 ] || { echo "no mutant selected (ONLY='${ONLY:-}')"; exit 1; }

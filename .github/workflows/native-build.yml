@@ -95,7 +95,8 @@ jobs:
         id: tools
         run: |
           set -euo pipefail
-          sudo snap install snapcraft --classic --channel=9.x/stable
+          if snap list snapcraft >/dev/null 2>&1; then sudo snap refresh snapcraft --classic --channel=9.x/stable
+          else sudo snap install snapcraft --classic --channel=9.x/stable; fi
           if snap list lxd >/dev/null 2>&1; then sudo snap refresh lxd --channel=5.21/stable
           else sudo snap install lxd --channel=5.21/stable; fi
           sudo lxd waitready --timeout=300
