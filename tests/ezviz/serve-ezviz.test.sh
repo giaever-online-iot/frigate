@@ -17,7 +17,7 @@
 #   - config.yml's go2rtc: section puts RTSP and WebRTC on free loopback ports, sets webrtc.candidates [] (no STUN
 #     lookup) and srtp.listen "" (no :8443), so several go2rtc instances can run at once and nothing leaves loopback;
 #   - EZVIZ_REARM_API points the re-arm at the test API port, or at tests/ezviz/faultproxy.py (8a, 8b).
-# The re-arm runs with its production timing everywhere (first round 30 s, period 30 s, client timeout 75 s).
+# The re-arm runs with its production timing everywhere (first round 30 s, period 30 s, client timeout 135 s).
 # Login budgets: each scenario has its own $SNAP_DATA/$SNAP_COMMON and its own fake camera; 6, 8b and 9 write a
 # ceiling-3 limits.json (W-33 D11) and seed the ledger with 3 finished (published, stop) sessions, so the ceiling
 # holds the camera in budget_wait at go2rtc's start.

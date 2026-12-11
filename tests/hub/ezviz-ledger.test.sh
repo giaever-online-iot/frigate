@@ -91,11 +91,14 @@ check "audio: the last published says silent; since: on 1, silent 1 (the off one
 check "audio: a record without the field (an older helper) reads as -" 1 "$(O au | grep -c '^ledger cam2: .* audio_last=- audio_since=- logouts_since=-$')"
 # W-34 D12: last= skips logout records; logouts_since= counts them by res; st is never printed
 LO() { printf '{"t":%s,"ev":"logout","dur":0.05,"res":"%s","sent":1,"a":%s}\n' "$(( E + $1 ))" "$2" "$(( E + $3 ))"; }   # LO <offset> <res> <attempt offset>
-LS() { printf '{"t":%s,"ev":"stop","dur":2991.0,"st":{"imp":180,"c":[[430,6]],"pk":1890}}\n' "$(( E + $1 ))"; }
+LS() { printf '{"t":%s,"ev":"stop","dur":2991.0,"st":{"imp":180,"rsa":211,"hk":3,"c":[[430,6]],"pk":1890,"idr":1907,"out":2412,"fx":2990}}\n' "$(( E + $1 ))"; }
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LS 3000; LO 3001 ok 0; L 3060 attempt; L 3062 login_ok; L 3070 start_timeout; LO 3070 tmo 3060; L 3200 attempt; L 3202 login_ok; L 3210 published; L 3300 stop; LO 3301 nak 3200; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run lo -- --since $((E + 3050))
 check "logout: exit 0" 0 "$(rc lo)"
 check "logout: last= is the session's end, not its logout; since: nak 1, tmo 1 (the ok one is older)" 1 "$(O lo | grep -c '^ledger cam1: attempts=3 login_ok=3 published=2 ends=start_timeout:1,stop:2 open=- .* last=stop@2026-11-06T22:15:00Z audio_last=- audio_since=none:1 logouts_since=nak:1,tmo:1$')"
-check "logout: st is not printed" 0 "$(O lo | grep -c 'imp\|pk')"
+check "logout: st is not printed (no st key, no st value)" 0 "$(O lo | grep -cE '(^|[^a-z_])(st|imp|rsa|hk|c|pk|idr|out|fx)["'"'"']?[:=]|1890|2412')"
 check "logout: a ledger without logouts reads -" 1 "$(O lo | grep -c '^ledger cam2: .* logouts_since=-$')"
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; L 3000 stop; LO 3001 skip 0; L 3010 attempt; L 3012 login_ok; L 3020 published; L 3030 stop; LO 3031 zzz 3010; } > $S/cam1.ledger" run lk -- --since $E
+check "logout skip/other: exit 0" 0 "$(rc lk)"
+check "logout: skip has its own bucket, an unknown res is other" 1 "$(O lk | grep -c '^ledger cam1: .* last=stop@2026-11-06T22:10:30Z .* logouts_since=skip:1,other:1$')"
 [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
 exit "$fail"

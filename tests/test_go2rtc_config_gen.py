@@ -122,7 +122,7 @@ class TestEzvizAudio(unittest.TestCase):                                   # W-2
         _, b, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio="])
         self.assertEqual(a, b)
 
-    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 will set 60
+    def test_audio_keeps_its_place_with_a_start_timeout(self):             # W-34 D6 sets 60
         with mock.patch.object(g2r, "STARTTIMEOUT_S", 60):
             rc, out, _ = run_main5(BASELINE, None, ["cam1", "cam2"], opts=["--ezviz-audio=cam1"])
         self.assertEqual(rc, 0)
