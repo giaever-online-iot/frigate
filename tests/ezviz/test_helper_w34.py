@@ -49,7 +49,9 @@ class StOnEndRecord(HelperCase):
         self.assertLess(st["c"][2][0] - st["c"][1][0], 1000, st)          # ...and not in call 2's start
 
     def test_push_and_exit_marks(self):                                    # D5: out, then fx on an ffmpeg exit
-        h = Helper(self.tmp, "cam1", [], ffmpeg_knobs={"progress_after_s": 0.3, "exit_after_s": 9})
+        # frame>0 only 0.3 s after ffmpeg's first input byte, which is the first IDR (final review M1: not from spawn)
+        h = Helper(self.tmp, "cam1", [],
+                   ffmpeg_knobs={"progress_after_s": 0.3, "progress_from_input": 1, "exit_after_s": 9})
         h.wait_exit(40)
         end = self.end_of(h)
         self.assertEqual(end["ev"], "output_end")
@@ -208,6 +210,36 @@ class LogoutTiming(HelperCase):                                            # D10
 
     def test_p3_sigterm_with_a_silent_logout(self):
         self.check("p3-", [], "published", "stop")
+
+
+class AlarmBudget(HelperCase):                                             # D10 through the helper (final review I1)
+    """The SIGTERM arms alarm(4); the logout gets min(1.5, remaining - 1.5) of it, and skips under 0.25 s."""
+
+    def run_p3(self, hooks):
+        h = Helper(self.tmp, "cam1", ["--logout-silent"], hooks=hooks)
+        h.wait_ev("published", 30)
+        h.term()
+        h.wait_exit(10)
+        return h, h.new()
+
+    def test_a_late_logout_gets_what_the_alarm_leaves(self):
+        h, recs = self.run_p3("pause_end")                                # 2.0 s before the end's section: rem ~2.0
+        self.assertEqual(evs(recs, logout=True)[-2:], ["stop", "logout"], recs)
+        (lo,) = logout_of(recs)
+        self.assertEqual((h.rc, lo["res"], lo["sent"]), (0, "tmo", 1), (h.rc, lo))
+        self.assertLess(lo["dur"], 1.0, lo)                               # ~0.5 s, not LOGOUT_S's 1.5
+        self.assertLess(h.elapsed, 4.5, h.elapsed)
+        print(f"evidence - D10 alarm budget: logout dur {lo['dur']} s, exit {h.elapsed:.2f} s after SIGTERM",
+              file=sys.stderr)
+
+    def test_no_budget_left_is_skip(self):
+        h, recs = self.run_p3("pause_close,pause_end")                    # 1.0 + 2.0 s: rem ~1.0, under 1.75
+        self.assertEqual(evs(recs, logout=True)[-2:], ["stop", "logout"], recs)
+        (lo,) = logout_of(recs)
+        self.assertEqual((h.rc, lo["res"], lo["sent"]), (0, "skip", 0), (h.rc, lo))
+        self.assertEqual(h.stats()["logouts"], 0)                         # no frame reached the camera
+        self.assertLess(h.elapsed, 4.5, h.elapsed)
+        print(f"evidence - D10 skip: exit {h.elapsed:.2f} s after SIGTERM", file=sys.stderr)
 
 
 class Budget(unittest.TestCase):                                           # D10 arithmetic
