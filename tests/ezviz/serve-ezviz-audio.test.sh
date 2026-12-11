@@ -625,7 +625,7 @@ scen_S3e() {
 # ---------------------------------------------------------------- S3(d): the GATE (D14) on the real helper
 # MODE: gate | nowallclock (S3dm1) | nosilent (S3dm2) | emptyledger (S3dm3) | slowrestart (S3dm4) | noaudioarg (S3dm5)
 scen_S3d() {
-  local id=$1 mode=$2 E=$T/$1 rg=$REPO/tests/ezviz/restart_gate.py sess=1,0,1,1,1 led rc out pred d arg=" audio"
+  local id=$1 mode=$2 E=$T/$1 rg=$REPO/tests/ezviz/restart_gate.py sess=1,0,1,1,1 led rc out pred npass np0 np4 d arg=" audio"
   [ "$mode" = noaudioarg ] && arg=""
   if [ "$mode" = slowrestart ]; then mkenv "$id" budget+slowrestart; else mkenv "$id" budget; fi
   [ "$mode" = nosilent ] && sess=1,1,1,1,1
@@ -650,16 +650,17 @@ scen_S3d() {
   printf '%s\n' "$out" | sed "s/^/evidence - $id: /"
   echo "evidence - $id: published lines in go2rtc's log: $(cat "$E"/tmp/w25-gate-*/go2rtc.log 2>/dev/null | grep -o 'published audio=[a-z]*' | sed 's/published audio=//' | tr '\n' ' ')"
   echo "evidence - $id: ledger: $(t evs "$(ledger "$E")")"
-  pred=$(( $(printf '%s\n' "$out" | grep -Ec '^restart-gate: PASS source=exec .* restarts=[3-9]$') \
-         + $(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P0 >= 3 restarts, on -> silent -> on ') \
-         + $(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P4 ') ))
+  npass=$(printf '%s\n' "$out" | grep -Ec '^restart-gate: PASS source=exec .* restarts=[3-9]$')
+  np0=$(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P0 >= 3 restarts, on -> silent -> on ')
+  np4=$(printf '%s\n' "$out" | grep -c '^restart-gate: ok   P4 ')
+  pred=$(( npass + np0 + np4 ))
   case "$mode" in
     gate)
       check "S3(d) GATE (D14): restart_gate --source exec on the real helper: PASS ... restarts=[3-9], P0 names on -> silent -> on, P4 ok (rev 5, m3), exit 0 [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
         "3 0" "$pred $rc" ;;
     noaudioarg)
-      check "S3dm5 (rev 5, review m3; controller): the exec line without ' audio' -> restart_gate passes by D22 and only that PASS line is present (pred=$pred, exactly 1), so S3(d)'s own check (pred 3) does not [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
-        1 "$pred" ;;
+      check "S3dm5 (rev 5, review m3; controller): the exec line without ' audio' -> restart_gate passes by D22: the PASS line present, the P0 'on -> silent -> on' line and the P4 line absent (PASS $npass, P0 $np0, P4 $np4), so S3(d)'s own check (pred 3) does not [rc=$rc; $(printf '%s\n' "$out" | tail -1)]" \
+        "1 0 0" "$npass $np0 $np4" ;;
     nowallclock)
       check "S3dm1: without -use_wallclock_as_timestamps 1 in INPUTS[\"generic\"] -> restart-gate: FAIL, exit 1 [rc=$rc; $(printf '%s\n' "$out" | grep -E 'FAIL' | cut -c1-140 | tr '\n' '|')]" \
         "1 1" "$(printf '%s\n' "$out" | grep -c '^restart-gate: FAIL source=exec') $rc" ;;
@@ -680,7 +681,7 @@ scen_S3d() {
 # scen_first ID MUT SWITCH (plan Task 14 Step 0; only through W25_ONLY): one gate-shaped run of 40 s against the fake,
 # and the first segment's LENGTH (segs.txt line 2 - line 1) as an evidence line. MUT: budget (K2) | budget+noK2.
 scen_first() {
-  local id=$1 mut=$2 sw=$3 E=$T/$1 arg="" len rc
+  local id=$1 mut=$2 sw=$3 E=$T/$1 arg="" len
   mkenv "$id" "$mut"
   [ "$sw" = on ] && arg=" audio"
   start_fake "$E" --es "$CLIP" --real-shape --audio "$TONE" --close-after-s 25 --desc43-sessions 1,0,1,1,1
