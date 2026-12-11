@@ -240,6 +240,8 @@ def main(argv=None) -> int:
         (work / "data" / "ezviz" / "cameras").symlink_to(Path(a.camdir).resolve())
         line = "exec:%s/bin/ezviz-source %s {output}%s#killsignal=15#killtimeout=5" % (
             snap, a.name, " audio" if a.switch == "on" else "")
+        if C.STARTTIMEOUT_S != 30:                       # W-34 D6: the generator's line has #starttimeout=60
+            line += "#starttimeout=%d" % C.STARTTIMEOUT_S
         (work / "g.yaml").write_text('log: {exec: debug}\napi: {listen: "127.0.0.1:API_PORT"}\n'
                                      'rtsp: {listen: "127.0.0.1:RTSP_PORT"}\nwebrtc: {listen: ""}\nsrtp: {listen: ""}\n'
                                      'streams:\n  %s: "%s"\n' % (a.name, line))

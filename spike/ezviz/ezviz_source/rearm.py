@@ -6,7 +6,7 @@ nothing here is a secret, but we still never log a response body, a query string
 validated camera name, or an exception message (class names only).
 
 One request in flight, ever: the round is sequential and the client timeout is
-2 * STARTTIMEOUT_S + 15 (75 s at 30 s). A failed GET skips the round: nothing is PUT.
+2 * STARTTIMEOUT_S + 15 (135 s at 60 s, W-34 D6). A failed GET skips the round: nothing is PUT.
 """
 import argparse
 import json

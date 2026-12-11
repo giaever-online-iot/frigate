@@ -595,8 +595,10 @@ scen_S3e() {
   python3 -I "$E/gen-main.py" --rtsp-access=loopback --marker-dir="$E/mk.main" spike/config/go2rtc.yaml.in \
     "$E/config.yml" "$E/snap" "$E/gen.main.yaml" "$E/data/ezviz/cameras" > "$E/gen.main.log" 2>&1
   gh=$(python3 -I "$T/t.py" gen "$E/gen.head.yaml"); gm=$(python3 -I "$T/t.py" gen "$E/gen.main.yaml")
+  # W-34 D6 appends #starttimeout=60 on purpose: the two are compared without it, until W-34 is on origin/main too
   check "S3(e): the generator's line for the camera equals origin/main's [head: $gh; origin/main: $gm]" \
-    "1 exec:$E/snap/bin/ezviz-source cam1 {output}#killsignal=15#killtimeout=5|video" "$([ "$gh" = "$gm" ] && echo 1 || echo 0) $gh"
+    "1 exec:$E/snap/bin/ezviz-source cam1 {output}#killsignal=15#killtimeout=5#starttimeout=60|video" \
+    "$([ "${gh/'#starttimeout=60'/}" = "${gm/'#starttimeout=60'/}" ] && echo 1 || echo 0) $gh"
   # that line, run: the ffmpeg child's argv is child_argv(ff, url, "rtp")
   line=${gh%|*}; g2rcfg "$E" "$line" preload; start_g2r "$E"
   wait_until 60 published "$E"
