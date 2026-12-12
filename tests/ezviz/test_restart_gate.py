@@ -196,6 +196,10 @@ class Commands(unittest.TestCase):
         self.assertIn("500000", rg.SWITCH_ON)
         self.assertNotIn("0.5s", rg.SWITCH_ON)
 
+    def test_switch_on_bitrate_follows_the_constant(self):                   # W-25 D24 (review A6): the synthetic argv
+        from ezviz_source import constants as C
+        self.assertEqual(rg.SWITCH_ON[rg.SWITCH_ON.index("-b:a") + 1], "%dk" % (C.AUDIO_BITRATE // 1000))
+
 
 class WaitListen(unittest.TestCase):
     """The gate waits for go2rtc's RTSP listen instead of a fixed second (W-25 Task 14: the S3dm wave)."""

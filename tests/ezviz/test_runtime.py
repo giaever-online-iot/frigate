@@ -54,6 +54,21 @@ class TestRuntime(unittest.TestCase):
             self.assertNotIn("PROVISIONAL", line[0], name)             # settled by gate GA (Task 21)
             self.assertIn("gate GA", line[0], name)
 
+    def test_audio_constants_match_findings(self):
+        """W-25 D24 (plan rev 9 Task 4): the audio constants are the rules applied to the latest GB line of each camera
+        in docs/w25-findings.md: one AUDIO_RATE/AUDIO_CHANNELS pair from both, AUDIO_CLOCK "shared" only if both
+        chose it (D4), AUDIO_BITRATE the larger of the two (5.4)."""
+        import json
+        doc = (_path.REPO / "docs/w25-findings.md").read_text()
+        last = {}
+        for cam, js in re.findall(r"^probe (cam[12]): .* audio=(\{.*\})$", doc, re.M):
+            last[cam] = json.loads(js)["chosen"]
+        self.assertEqual(sorted(last), ["cam1", "cam2"], "a GB line for each camera")
+        ch = list(last.values())
+        self.assertEqual({(c["rate"], c["ch"]) for c in ch}, {(C.AUDIO_RATE, C.AUDIO_CHANNELS)})
+        self.assertEqual(C.AUDIO_CLOCK, "shared" if all(c["clock"] == "shared" for c in ch) else "arrival")
+        self.assertEqual(C.AUDIO_BITRATE, max(c["bitrate"] for c in ch))
+
     def test_starttimeout_is_w34s(self):                               # W-34 D6, review N7
         self.assertEqual(C.STARTTIMEOUT_S, 60)
         src = (_path.PKG / "ezviz_source/constants.py").read_text()
