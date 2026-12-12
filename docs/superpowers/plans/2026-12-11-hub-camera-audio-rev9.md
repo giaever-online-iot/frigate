@@ -2183,8 +2183,10 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 K2 reads aud; a missing au
   due, in order.
 
 - [ ] **Step 1: Write the failing tests.** The fake camera's own start comes about 0.1 s after the client's open on
-  the laptop, so the hold test measures from the stream's first packet (plan revision 3, re-check N1), and the
-  first-late test's "pictures are not held" bound is 0.2 s from the open (plan revision 2).
+  the laptop, and later under load, so neither timing test bounds a time from the open from above: the hold test
+  measures from the stream's first packet (plan revision 3, re-check N1), and the first-late test's "pictures are not
+  held" check is the first picture's lead over the first audio packet (plan revision 3; the audio's own floor,
+  `aud[0][0] >= 0.24`, is one-sided, so a late start only helps it).
 
 <!-- dry:T7:diff -->
 ```diff
@@ -2223,8 +2225,8 @@ index 0e025fe..2f58eae 100644
 +        burst = [t for t, ts in aud if (ts - fakecam.AUDIO_TS_BASE) // 1024 < 4]   # due at 0, 64, 128, 192 ms
 +        self.assertEqual(len(burst), 4)
 +        self.assertLess(burst[-1] - burst[0], 0.03)                        # held, then sent together
-+        self.assertLess([t for t, p in got if p.payload_type == 96][0], 0.2)   # pictures are not held (the
-+        # stream's own start is about 0.1 s on the laptop; the audio's hold ends at 0.255)
++        pic0 = [t for t, p in got if p.payload_type == 96][0]             # pictures are not held: the first comes
++        self.assertGreater(aud[0][0] - pic0, 0.15)                         # well before the audio (hold 0.255 s)
 +
 +    def test_hold_stops_everything_then_sends_it_in_order(self):            # spec S2: cam2 with the 0.5-s hold
 +        got = self.timed(3, holds=[(1.0, 0.5)])
@@ -2609,20 +2611,23 @@ git add -A && git commit -qm "test(ezviz): W-25 rev 9 S2 matrix, every-click ver
 
 <!-- dry:T9:green -->
 ```bash
-o=$(mktemp); trap 'rm -f "$o"' EXIT
+o=$(mktemp)
 (cd tests/ezviz && "${LOCK[@]}" timeout 3600 "$PY" -m unittest discover -s . -p 'test_*.py' > "$o" 2>&1); rc=$?
 grep -v '^[[:space:]]*$' "$o" | tail -n 2; grep -c '^skipped\|skipped ' "$o"
-[ "$rc" = 0 ] || { grep -E '^(FAIL|ERROR):' "$o"; exit 1; }              # a red names its tests (re-check n2)
+[ "$rc" = 0 ] || { grep -E '^(FAIL|ERROR):' "$o"; echo "log kept: $o"; exit 1; }   # a red names its tests, keeps its log (n2)
+rm -f "$o"
 ```
 
 - [ ] **Step 2: The hub tool and the laptop end-to-end suite, whole.**
 
 <!-- dry:T9:green -->
 ```bash
-o=$(mktemp); trap 'rm -f "$o"' EXIT
+o=$(mktemp)
 "${LOCK[@]}" bash tests/hub/ezviz-ledger.test.sh | tail -n 1
 "${LOCK[@]}" timeout 3600 bash tests/ezviz/serve-ezviz-audio.test.sh > "$o" 2>&1; rc=$?
-grep -E '^FAIL|check count|serve-ezviz-audio.test:' "$o" | cut -c1-300; [ "$rc" = 0 ]
+grep -E '^FAIL|check count|serve-ezviz-audio.test:' "$o" | cut -c1-300
+[ "$rc" = 0 ] || { echo "log kept: $o"; exit 1; }                         # likewise (n2)
+rm -f "$o"
 ```
 
 Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… all ok`.
@@ -2714,7 +2719,16 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
     the same 0.5-s gap) is killed by that check alone; F2 (no hold) still by the gap check.
   - **n1, taken.** Task 6's I1 prose and this log say what `session()` does: no process started, but
     `free_port()`'s two ephemeral localhost binds.
-  - **n2, taken.** Task 9 Step 1 prints the `FAIL:`/`ERROR:` lines before it exits red, so a red names its tests.
+  - **n2, taken, both ways.** Task 9 Step 1 prints the `FAIL:`/`ERROR:` lines before it exits red, so a red names its
+    tests, and both Task 9 blocks keep their log on red (`log kept: <path>`) and remove it only when green, so a red
+    also says why. The dry run below shows the need: a clean whole-suite run's one red named a W-34 test, and its
+    assertion was gone with the log.
+  - **Found by this revision's own dry run, not the re-check:** with N1 fixed, the clean whole-suite run (Task 9
+    Step 1, its log kept by n2) failed the first-late test's picture bound instead, at
+    `0.24583932402310893 not less than 0.2`: revision 2's 0.2-s widening had moved N1's cause, not removed it. That
+    check is now relative, like N1's: the first picture must lead the first audio packet by more than 0.15 s (the
+    hold is 0.255 s), so the stream's start cancels out. F5 (everything held) is killed by it (lead 0.001 s), and so
+    is F1 (no hold) when the 0.24-s floor that kills F1 first is taken out (lead 0.0002 s).
 
 ---
 
@@ -2751,3 +2765,29 @@ no venv ahead of `python3`, Task 0's `git fetch` included.
 Mutants: 48 of 48 killed (plan revision 1's 35 and revision 2's 13). What the dry run does not show: the hub, the
 cameras, and Frigate on the hub (the fenced section); the fake camera's `tick10` shape stands in for cam2 until the
 repeat GB's `steps.top` confirms or replaces it.
+
+**Plan revision 3.** In the detached throwaway tree `.worktrees/w25-p9r3dr` at **cf07e3a**, with this branch's
+revision 3 merged in. The 18 files were applied from the plan's tagged `file`/`diff` blocks, and the last copy's
+sha256 is `36ec2e22…f86d6f`. Against revision 2 the changed blocks are Task 7's test diff (the hold test and the
+first-late test's picture check), Task 7's mutants (F6 added) and Task 9's two green blocks (n2). All other
+tagged blocks are byte-identical. Everything ran under the suites lock, with `/snap/bin` first on PATH and each
+tree's own venv, by the plan's helpers.
+- **N1's proof, on the final copy:** `test_fakecam` run whole ten times standalone: `Ran 25 tests`, `OK` in each of
+  the ten (69.0-71.7 s). Task 7's mutants block: `F1-no-first-late` … `F6-hold-late`: six `killed`, rc 0. F6 fails
+  the hold test's timing check alone, at `1.2797472460079007 != 1.0 within 0.1 delta`. Task 9 Step 1, clean:
+  `Ran 594 tests in 1338.680s`, `OK`, 0 skipped, rc 0.
+- **The suite's red names the test** (first copy, before the picture fix). With F6 applied, Task 9 Step 1 printed
+  `FAILED (failures=1)` and `FAIL: test_hold_stops_everything_then_sends_it_in_order (…)` and exited 1.
+- **n2's kept log.** With stub suites that fail, both Task 9 blocks printed their red lines and `log kept: <path>`
+  and exited 1. The kept logs held the assertion text.
+- **Two reds on the way, both in clean whole-suite runs.**
+  - The first was `test_helper_w34.LogoutTiming.test_p2_sigterm_with_a_silent_logout`, a W-34 test this plan does
+    not touch. Its reason went with the deleted log (n2's old form). Rerun standalone 5 times with the plan applied
+    and 5 times on clean cf07e3a, it gave `OK` 10 of 10 (20 SIGTERMs each, worst exit 1.52-1.57 s on both trees).
+    It is a W-34 intermittent, not reproduced.
+  - The second was the first-late test's picture bound, at `0.24583932402310893 not less than 0.2` (see the
+    revision log). The relative check replaced it, and it passed every run above.
+- **Task 9 Step 2** (same block as the final copy) on the same tree: `ezviz-ledger.test: all ok`;
+  `check count: all 74 checks ran`, `75 ok, 0 FAIL in 609 s of scenarios`, `all ok`, rc 0.
+
+Mutants: 49 of 49 killed (revision 2's 48 and F6).
