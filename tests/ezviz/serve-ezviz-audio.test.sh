@@ -18,7 +18,8 @@
 # whose constants.py differs in exactly two lines (SPACING_S 1, LADDER_S (1, 1, 1)) and whose state holds a ceiling-60
 # limits.json (W-33), so N >= 3 helper restarts fit the login budget; the test asserts that diff.
 # Mutants (plan Task 11 Step 3), each on a PRIVATE copy made with sed, each asserting the real check's verdict is FAIL:
-#   S1m -max_interleave_delta 0.5s (output.py); S2m the audio anchor + 11520 after the never-backwards floor (2 audio frames, audio.py); S3bm on_video returns []
+#   S1m -max_interleave_delta 0.5s (output.py); S2m every real frame's PTS + 11520 (2 audio frames: the D26 anchor's
+#   `pts = self._base + pos`, audio.py; W-25 rev 9, review r3: the package check proves the sed matched); S3bm on_video returns []
 #   (no silence, audio.py); S3dm1 the wall-clock option cut from restart_gate.INPUTS["generic"]; S3dm2 the fake with
 #   --desc43-sessions 1,1,1,1,1 (no silent session); S3dm3 --starts-ledger an empty file (exit 2, INVALID);
 #   S3bm2 a private copy with MUXDELAY = [] (K1's window still catches it); S3dm4 every helper RESTART 12 s slower
@@ -225,6 +226,25 @@ elif cmd == "rate":         # rate LOG WINDOW: "video audio errors_after errors_
             else:
                 after += 1
     print("%d %d %d %d %s %d" % (v, a, after, before, "%.3f" % first if first is not None else "99", key))
+elif cmd == "offsets":      # offsets V.txt A.txt: W-25 rev 9 (S2): every white frame's nearest click, "n maxabs_ms list"
+    def events(path, key, thr):
+        t, out = None, []
+        for ln in open(path, errors="replace"):
+            m = re.search(r"pts_time:([\d.]+)", ln)
+            if m:
+                t = float(m.group(1))
+            elif ln.startswith(key + "="):
+                try:
+                    v = float(ln.split("=", 1)[1])
+                except ValueError:
+                    continue
+                if v > thr and t is not None and (not out or t - out[-1] > 0.5):   # one event per 0.5 s
+                    out.append(t)
+        return out
+    w = events(args[0], "lavfi.signalstats.YAVG", 200)
+    c = events(args[1], "lavfi.astats.Overall.Peak_level", -6)
+    d = [round((min(c, key=lambda y: abs(y - x)) - x) * 1000) for x in w] if c else []
+    print("%d %s %s" % (len(d), max((abs(x) for x in d), default="none"), ",".join("%+d" % x for x in d) or "-"))
 elif cmd == "offset":       # offset V.txt A.txt: the first white frame, the first click, their distance in ms
     tv = first(args[0], "lavfi.signalstats.YAVG", 200)
     ta = first(args[1], "lavfi.astats.Overall.Peak_level", -6)
@@ -368,11 +388,11 @@ mkenv() {
             want='> SPACING_S = 1|> LADDER_S = (1, 1, 1)|> ANALYZE = []|' ;;
     interleave) sed -i 's/"-max_interleave_delta", "500000"/"-max_interleave_delta", "0.5s"/' "$P/output.py"
             want=$(grep -- '"-max_interleave_delta", "500000"' spike/ezviz/ezviz_source/output.py | sed 's/"500000"/"0.5s"/; s/^/> /; s/$/|/') ;;
-    # anchor (S2m): the audio anchor + 11520 ticks (2 audio frames) AFTER the never-backwards floor, so the whole session's
-    # audio moves by exactly 2 frames. An addition to the anchor itself (`base = ... + 11520`) was absorbed in part: with
-    # one silent frame written first, the unmutated anchor is snapped up to that frame's PTS + 1 frame (findings R9).
-    anchor) sed -i 's/^\(        self\._real, self\._in_gap = True, False\)$/        if anchored: self._clock.shift(11520); pts += 11520   # S2m\n\1/' "$P/audio.py"
-            want="> $(printf '%s' '        if anchored: self._clock.shift(11520); pts += 11520   # S2m')|" ;;
+    # anchor (S2m, W-25 rev 9 r3): every real frame's PTS + 11520 ticks (2 audio frames) at D26's one PTS line, so the
+    # whole session's audio moves by exactly 2 frames (rev 9 drops, never snaps: nothing absorbs it). If the sed stops
+    # matching, the diff is empty and the package check below fails: the mutant cannot silently stop mutating.
+    anchor) sed -i 's/^        pts = self\._base + pos$/        pts = self._base + pos + 11520   # S2m/' "$P/audio.py"
+            want="> $(printf '%s' '        pts = self._base + pos + 11520   # S2m')|" ;;
     nosilence) sed -i 's/^        if not self._started:$/        if True:                               # S3bm: on_video returns []/' "$P/audio.py"
             want="> $(grep -- '^        if not self._started:$' spike/ezviz/ezviz_source/audio.py | sed 's/if not self._started:/if True:                               # S3bm: on_video returns []/')|" ;;
   esac
@@ -473,13 +493,18 @@ scen_S1() {
 # stream, 3 s after `published`: past the helper ffmpeg's start-up burst (it writes its ~5 s mpegts probe backlog at
 # once, which wall-clock stamping squeezes into a fraction of a second); it records the first white frame and click
 # after its join (stream time 12 s) in its first segment.
+# W-25 rev 9 (spec S2, D26, D27): scen_S2 ID MUT [FAKE OPTIONS] runs the fake with the options given (the matrix:
+# --audio-steps tick10, --audio-first-late, --hold); the fresh consumer reads W25_S2_T s (default 24: clicks at 4, 12
+# and 20 s) and every white frame's nearest click must be within 100 ms, as many as the read holds; the helper's end
+# line must give anchor_ms <= 40 (D27's bound; AUDIO_CLOCK "arrival", review r4).
 scen_S2() {
-  local id=$1 mut=$2 E=$T/$1 fpg pg fc seg tv ta d ftv fta fd pred info segs
-  mkenv "$id" "$mut"; start_fake "$E" --es "$AVC" --real-shape --audio "$AVT" --click-at 4 "${SHARED[@]}"
+  local id=$1 mut=$2 E=$T/$1 fpg pg fc seg tv ta d ftv fta fd pred info segs n mx ds want an end
+  shift 2
+  mkenv "$id" "$mut"; start_fake "$E" --es "$AVC" --real-shape --audio "$AVT" --click-at 4 "${SHARED[@]}" "$@"
   # shellcheck disable=SC2059
   g2rcfg "$E" "$(printf "$ON_LINE" "$E/snap")"; start_g2r "$E"
   pg=$(spawn "$E/pg.c2" /dev/null "$E/s2.err" timeout 120 "$FF" -hide_banner -nostdin -v error -rtsp_transport tcp \
-    -i "$(url "$E")" -t 12 -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
+    -i "$(url "$E")" -t "${W25_S2_T:-24}" -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
   wait_until 60 published "$E"; sleep 3
   mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$REPO/tests/ezviz")
   fpg=$(spawn "$E/pg.fr" /dev/null "$E/fr.err" timeout 180 "${fc[@]}")
@@ -490,13 +515,19 @@ scen_S2() {
   seg=$(find "$E/segs" -name '*.mp4' | sort | head -1)
   timeout 120 "$FF" -hide_banner -nostdin -v error -i "$seg" -vf "${VPAT}$E/fv.txt" -af "${APAT}$E/fa.txt" -f null - 2> "$E/fseg.err"
   read -r tv ta d < <(t offset "$E/v.txt" "$E/a.txt"); read -r ftv fta fd < <(t offset "$E/fv.txt" "$E/fa.txt")
-  pred=$([ "$(absle "$d" 100)" = 1 ] && [ "$(absle "$fd" 100)" = 1 ] && echo 1 || echo 0)
-  info="fresh consumer: white frame $tv s, click $ta s, audio-video $d ms; Frigate-shaped (generic) recorded segment 1: white $ftv s, click $fta s, $fd ms; segments: $(echo "$segs" | wc -w); stderr lines fresh/frigate/segment analysis=$(grep -c . "$E/s2.err")/$(grep -c . "$E/fr.err")/$(grep -c . "$E/fseg.err"); AUDIO_CLOCK=$CLOCK"
+  read -r n mx ds < <(t offsets "$E/v.txt" "$E/a.txt")
+  want=$(( (${W25_S2_T:-24} - 1 - 4) / 8 + 1 ))                            # white frames at 4 + 8k s inside the read
+  pred=$([ "$n" -ge "$want" ] && [ "$(absle "$mx" 100)" = 1 ] && [ "$(absle "$fd" 100)" = 1 ] && echo 1 || echo 0)
+  wait_until 30 grep -q 'ezviz-source cam1: stop audio ' "$E/g.log"
+  end=$(grep -o 'ezviz-source cam1: stop audio .*' "$E/g.log" | head -1)
+  an=$(printf '%s\n' "$end" | sed -n 's/.* anchor_ms=\([0-9]*\) .*/\1/p')
+  info="fake options: ${*:-none}; fresh consumer: white frame $tv s, click $ta s, audio-video $d ms, every pair ($n of $want wanted): $ds ms; Frigate-shaped (generic) recorded segment 1: white $ftv s, click $fta s, $fd ms; segments: $(echo "$segs" | wc -w); stderr lines fresh/frigate/segment analysis=$(grep -c . "$E/s2.err")/$(grep -c . "$E/fr.err")/$(grep -c . "$E/fseg.err"); AUDIO_CLOCK=$CLOCK"
   echo "evidence - $id: $info"
   if [ "$mut" = none ]; then
-    check "S2: lip-sync: the first white frame and the first click within 100 ms at the fresh consumer and in the Frigate-shaped recording [$info]" 1 "$pred"
+    check "$id: lip-sync: every white frame and its click within 100 ms at the fresh consumer, the first in the Frigate-shaped recording [$info]" 1 "$pred"
+    check "$id: the helper's end line gives anchor_ms <= 40 (D27) [$end]" 1 "$([ -n "$an" ] && [ "$an" -le 40 ] && echo 1 || echo 0)"
   else
-    check "S2m: S2's own verdict is FAIL with the audio anchor + 11520 after the floor (2 audio frames) [$info]" 0 "$pred"
+    check "S2m: S2's own verdict is FAIL with every real frame's PTS + 11520 (2 audio frames, D26's base + pos line) [$info]" 0 "$pred"
   fi
   teardown "$E" "$id"
 }
@@ -727,6 +758,16 @@ wait "$p1" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7"
 for s in S1 S1m S2 S2m S3a S3c S3e; do cat "$T/out.$s"; done
 check "S3(a): the producer medias equal S1's [S1: $(cat "$T/S1/medias" 2>/dev/null); S3(a): $(cat "$T/S3a/medias" 2>/dev/null)]" \
   1 "$([ -s "$T/S1/medias" ] && cmp -s "$T/S1/medias" "$T/S3a/medias" && echo 1 || echo 0)"
+# W-25 rev 9 (spec S2): the matrix, in two waves of three: cam1's shape and cam2's (tick10), the first audio frame 255 ms
+# (cam1's GB value) and 142 ms (cam2's) late, and cam2's with the 0.5-s hold (findings GB2 a: at 10.045 s)
+scen_S2 S2c1l255 none --audio-first-late 0.255 > "$T/out.S2c1l255" 2>&1 & p1=$!
+scen_S2 S2c1l142 none --audio-first-late 0.142 > "$T/out.S2c1l142" 2>&1 & p2=$!
+scen_S2 S2t none --audio-steps tick10 > "$T/out.S2t" 2>&1 & p3=$!
+wait "$p1" "$p2" "$p3"; cat "$T/out.S2c1l255" "$T/out.S2c1l142" "$T/out.S2t"
+scen_S2 S2tl255 none --audio-steps tick10 --audio-first-late 0.255 > "$T/out.S2tl255" 2>&1 & p1=$!
+scen_S2 S2tl142 none --audio-steps tick10 --audio-first-late 0.142 > "$T/out.S2tl142" 2>&1 & p2=$!
+scen_S2 S2th none --audio-steps tick10 --hold 10.045:0.5 > "$T/out.S2th" 2>&1 & p3=$!
+wait "$p1" "$p2" "$p3"; cat "$T/out.S2tl255" "$T/out.S2tl142" "$T/out.S2th"
 scen_S3b S3b none > "$T/out.S3b" 2>&1 & p1=$!
 scen_S3b S3bm nosilence > "$T/out.S3bm" 2>&1 & p2=$!
 scen_S3b S3bm2 nomuxdelay > "$T/out.S3bm2" 2>&1 & p3=$!
@@ -742,11 +783,11 @@ wait "$p1" "$p2" "$p3" "$p4" "$p5"; cat "$T/out.S3dm1" "$T/out.S3dm2" "$T/out.S3
 # --- nothing of ours is left: no process names the test's temp dir ---------------------------------------------------
 while read -r pg; do kill -KILL -- "-$pg" 2>/dev/null; done < "$T/pgs"; sleep 0.5
 check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -- "$T")"
-# Every check must have run. Before this one: setup 3; K1 self-check 1; S1 3 (2 + teardown); S1m 4 (package, 2, teardown); S2 2;
-# S2m 3; S3a 2; S3c 2; S3e 5 (generator, argv, teardown, PMT, teardown); S3(a) medias 1; S3b 3 (2 + teardown);
+# Every check must have run. Before this one: setup 3; K1 self-check 1; S1 3 (2 + teardown); S1m 4 (package, 2, teardown); S2 3
+# (lip-sync, anchor_ms, teardown); S2m 3; the S2 matrix 6 x 3 (rev 9); S3a 2; S3c 2; S3e 5 (generator, argv, teardown, PMT, teardown); S3(a) medias 1; S3b 3 (2 + teardown);
 # S3bm 3 (package, verdict, teardown); S3bm2 3 (same); S3d 3 (package, gate, teardown); S3dm1 4 (package, restart_gate diff,
 # verdict, teardown); S3dm2 3; S3dm3 3; S3dm4 3 (package, verdict, teardown); S3dm5 3 (same); cleanup 1.
-EXPECTED=$((3 + 1 + 3 + 4 + 2 + 3 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 3 + 4 + 3 + 3 + 3 + 3 + 1))
+EXPECTED=$((3 + 1 + 3 + 4 + 3 + 3 + 18 + 2 + 2 + 5 + 1 + 3 + 3 + 3 + 3 + 4 + 3 + 3 + 3 + 3 + 1))
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
