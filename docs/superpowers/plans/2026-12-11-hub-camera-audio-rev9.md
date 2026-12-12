@@ -2665,6 +2665,9 @@ Expected: `ezviz-ledger.test: all ok`; `check count: all 74 checks ran`, `… al
      recorded, not judged (spec §7 as amended from review M11).
    - A failed repeat on drift (`to512_h` < 1) sends the spec back with §13's rounding alternative (the `round`
      numbers are its evidence). A K2 failure drops K2 (D16) and does not send the spec back.
+     «branch review I1, controller ruling» `k2-check <name>: FAIL` (exit bit 1) is the only K2 failure and
+     drops K2, while a session's `aud_verdict=over|unread|unexpected` makes `k2-check <name> audio: FAIL` (exit
+     bit 4; 5 is both), an S4 result that sends the spec back and keeps K2.
 3. **His merge** of the PR (his own act).
 4. **The hub install «his go»**, then **H1-H5** as in the old plan's "Hub steps" section, with these revision-9
    readings:

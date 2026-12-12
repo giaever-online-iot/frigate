@@ -59,11 +59,17 @@ class InputStreams(unittest.TestCase):
 
 
 class Judge(unittest.TestCase):
-    def test_aud(self):                                      # W-25 rev 9: spec D27, D28, S4; review r2
-        self.assertEqual(k.judge(sess(aud={**AUD, "anchor_ms": 40}), "on", REF, ("on",)), [])
-        self.assertEqual(k.judge(sess(aud={**AUD, "anchor_ms": 41}), "on", REF, ("on",)), ["anchor_ms"])
-        self.assertEqual(k.judge(sess(aud=None), "on", REF, ("on",)), ["unread"])   # r2: no aud is not a pass
-        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), ["aud"])
+    def test_aud_never_changes_the_k2_verdict(self):         # branch review I1, controller ruling: spec 7.1's list only
+        self.assertEqual(k.judge(sess(aud={**AUD, "anchor_ms": 41}), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(aud=None), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), [])
+
+    def test_aud_verdict(self):                              # W-25 rev 9: spec D27, D28, S4; review r2; I1 ruling
+        self.assertEqual(k.aud_verdict(sess(aud={**AUD, "anchor_ms": 40}), "on"), "ok")
+        self.assertEqual(k.aud_verdict(sess(aud={**AUD, "anchor_ms": 41}), "on"), "over")
+        self.assertEqual(k.aud_verdict(sess(aud=None), "on"), "unread")          # r2: no aud is not a pass
+        self.assertEqual(k.aud_verdict(sess(OFF_LOG, aud=None), "off"), "ok")
+        self.assertEqual(k.aud_verdict(sess(OFF_LOG), "off"), "unexpected")     # an audio clock with the switch off
 
     def test_aud_of(self):
         end = {"t": 1.0, "ev": "stop", "dur": 9.0, "aud": AUD}
@@ -71,13 +77,21 @@ class Judge(unittest.TestCase):
         self.assertIsNone(k.aud_of([{"t": 0.5, "ev": "published"}]))               # no end record (F3: rc -14)
         self.assertIsNone(k.aud_of([{**end, "aud": {**AUD, "zero": "0"}}]))      # not integers: unread
         self.assertIsNone(k.aud_of([{**end, "aud": {"anchor_ms": 3}}]))          # not the six keys
+        self.assertIsNone(k.aud_of([{**end, "aud": {**AUD, "extra": 0}}]))       # review M2: exactly the six
         self.assertEqual(k.aud_of([end, {**end, "aud": {**AUD, "anchor_ms": 99}}, {"t": 2.0, "ev": "logout"}])["anchor_ms"],
                          99)                                                  # the last end record's; a logout is none
 
-    def test_fmt_gives_the_aud_numbers(self):
-        line = k.fmt("cam1", 1, 5, "on", sess(), REF, [])
-        self.assertIn(" aud=anchor_ms:3,skew_ms:-8,rebases:0,one:0,zero:0,windows:1 ok", line)
-        self.assertIn(" aud=- ok", k.fmt("cam1", 1, 5, "off", sess(OFF_LOG, aud=None), REF, []))
+    def test_fmt_gives_the_aud_numbers_in_spec_7_1s_form(self):   # branch review I1 (M3): spec 7.1's tokens
+        aud = {"skew_ms": -8, "anchor_ms": 3, "rebases": 4, "one": 5, "zero": 6, "windows": 7}
+        line = k.fmt("cam1", 1, 5, "on", sess(aud=aud), REF, [])
+        self.assertIn(" frames10=250 anchor_ms=3 rebases=4 one=5 zero=6 windows=7 aud_verdict=ok ok", line)
+        self.assertNotIn("skew_ms", line)
+        self.assertIn(" anchor_ms=- rebases=- one=- zero=- windows=- aud_verdict=ok ok",
+                      k.fmt("cam1", 1, 5, "off", sess(OFF_LOG, aud=None), REF, []))
+        self.assertTrue(k.fmt("cam1", 1, 5, "on", sess(aud={**aud, "anchor_ms": 41}), REF, []).endswith(
+            " anchor_ms=41 rebases=4 one=5 zero=6 windows=7 aud_verdict=over ok"))    # over 40: the session stays K2 ok
+        self.assertTrue(k.fmt("cam1", 1, 5, "on", sess(aud=None), REF, ["frames10"]).endswith(
+            " anchor_ms=- rebases=- one=- zero=- windows=- aud_verdict=unread FAIL frames10"))
 
     def test_a_good_session_on_and_off(self):
         self.assertEqual(k.judge(sess(), "on", REF, ("on",)), [])
@@ -147,11 +161,13 @@ class Session(unittest.TestCase):
         self.assertEqual(s["aud"], AUD)
         self.assertEqual(evs, ["published", "stop"])
         self.assertEqual(k.judge(s, "on", ref, ("on",)), [])
+        self.assertEqual(k.aud_verdict(s, "on"), "ok")
 
     def test_a_session_without_its_own_end_record_is_unread_not_the_older_sessions(self):
         s, ref, _ = self.run_session([(-30, {"ev": "stop", "aud": AUD}), (1, {"ev": "published", "audio": "on"})])
         self.assertIsNone(s["aud"])
-        self.assertEqual(k.judge(s, "on", ref, ("on",)), ["unread"])
+        self.assertEqual(k.aud_verdict(s, "on"), "unread")
+        self.assertEqual(k.judge(s, "on", ref, ("on",)), [])
 
 CHILD = """
 import os, signal, sys
@@ -198,6 +214,63 @@ class CeilingRefusal(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn("source=invalid", out)
         self.assertIn("no login tried", out)
+
+
+class Verdicts(unittest.TestCase):
+    """Branch review I1, controller ruling: K2's verdict and exit come from spec 7.1's list only; the audio result
+    (S4) has its own summary line and its own exit bit, 4, so a K2 FAIL (1: drop K2, D16) and an audio failure
+    (4: the spec comes back, K2 kept) can be told apart; both is 5."""
+
+    def run_main(self, switch, sessions):
+        import contextlib
+        import io
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with mock.patch.object(k.probe, "child_import_error", return_value=""), \
+                    mock.patch.object(k.restart_gate, "tools", return_value={"ff": "ff", "g": "g", "fp": "fp"}), \
+                    mock.patch.object(k, "wait_budget"), \
+                    mock.patch.object(k, "session", side_effect=[(s, REF, ["published", "stop"]) for s in sessions]), \
+                    contextlib.redirect_stdout(out):
+                rc = k.main([tmp, "/nonexistent", "cam1", switch, str(len(sessions)), "strict"])
+        return rc, out.getvalue()
+
+    def test_all_good_exits_0(self):
+        rc, out = self.run_main("on", [sess(), sess()])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("k2-check cam1: PASS switch=on sessions=2 ok=2\n", out)
+        self.assertIn("k2-check cam1 audio: PASS switch=on sessions=2 ok=2 over=0 unread=0 unexpected=0\n", out)
+
+    def test_anchor_ms_over_40_is_an_audio_failure_not_a_k2_failure(self):
+        rc, out = self.run_main("on", [sess(), sess(aud={**AUD, "anchor_ms": 41})])
+        self.assertEqual(rc, 4, out)
+        self.assertIn("k2-check cam1: PASS switch=on sessions=2 ok=2\n", out)
+        self.assertIn("k2-check cam1 audio: FAIL switch=on sessions=2 ok=1 over=1 unread=0 unexpected=0\n", out)
+
+    def test_a_missing_aud_is_an_audio_failure_not_a_k2_failure(self):
+        rc, out = self.run_main("on", [sess(aud=None), sess()])
+        self.assertEqual(rc, 4, out)
+        self.assertIn("k2-check cam1: PASS switch=on sessions=2 ok=2\n", out)
+        self.assertIn("k2-check cam1 audio: FAIL switch=on sessions=2 ok=1 over=0 unread=1 unexpected=0\n", out)
+
+    def test_a_k2_failure_with_good_audio_exits_1(self):
+        rc, out = self.run_main("on", [sess(frames10=224), sess()])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("k2-check cam1: FAIL switch=on sessions=2 ok=1\n", out)
+        self.assertIn("k2-check cam1 audio: PASS switch=on sessions=2 ok=2 over=0 unread=0 unexpected=0\n", out)
+
+    def test_both_fail_exits_5(self):
+        rc, out = self.run_main("on", [sess(frames10=224, aud={**AUD, "anchor_ms": 41})])
+        self.assertEqual(rc, 5, out)
+        self.assertIn("k2-check cam1: FAIL switch=on sessions=1 ok=0\n", out)
+        self.assertIn("k2-check cam1 audio: FAIL switch=on sessions=1 ok=0 over=1 unread=0 unexpected=0\n", out)
+
+    def test_switch_off_aud_is_an_audio_failure_only(self):
+        off = sess(OFF_LOG, ["video, recvonly, H265"], "off")
+        rc, out = self.run_main("off", [off, {**off, "aud": None}])
+        self.assertEqual(rc, 4, out)
+        self.assertIn("k2-check cam1: PASS switch=off sessions=2 ok=2\n", out)
+        self.assertIn("k2-check cam1 audio: FAIL switch=off sessions=2 ok=1 over=0 unread=0 unexpected=1\n", out)
 
 
 class EarlyTerm(unittest.TestCase):

@@ -477,7 +477,7 @@ class Track(unittest.TestCase):
         c = t.counters()
         self.assertEqual(c["rebases"], 0)                        # only the abandonment can open the new window
         self.assertEqual((c["windows"], c["gaps"]), (1, 0))
-        self.assertLessEqual(c["drops"].get("start", 0), 1)      # the new window's own floor at most, not a stale commit
+        self.assertLessEqual(c["drops"].get("start", 0), 1)      # its own floor at most, not a stale commit
         self.assertEqual(c["drops"]["window"], 5 + 16)           # the stale window's 5, the new window's 1 s
         self.assertEqual(c["frames"], len(wrote))
         self.assertGreaterEqual(len(wrote), 20)

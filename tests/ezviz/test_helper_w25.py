@@ -137,8 +137,8 @@ class AudioStep(unittest.TestCase):
         self.assertEqual(self.h._aud(), {"skew_ms": -21, "anchor_ms": 27, "rebases": 19, "one": 22, "zero": 23,
                                          "windows": 26})
         self.assertEqual(self.h._audio_end(),
-                         " audio frames=11 silent=12 gaps=13 drops=shape:28,size:29,nometa:14,late:15,window:16,start:17,"
-                         "mutation:18 rebases=19 one=22 zero=23 resid=-24..25 windows=26 anchor_ms=27 skew_ms=-21"
+                         " audio frames=11 silent=12 gaps=13 drops=shape:28,size:29,nometa:14,late:15,window:16,"
+                         "start:17,mutation:18 rebases=19 one=22 zero=23 resid=-24..25 windows=26 anchor_ms=27 skew_ms=-21"
                          " late_meta=20 errors=30")
 
     def test_aud_never_raises(self):
