@@ -1,4 +1,5 @@
-"""The audio clock: one AAC frame's RTP timestamp to a 90 kHz PTS on the video's timeline (W-25 spec 5.2, D4). Stdlib only.
+"""The audio clock: one AAC frame's RTP timestamp to a 90 kHz PTS on the video's timeline (W-25 spec 5.2, D4, D23,
+D26, D27). Stdlib only.
 
 The shared anchor is pyEzvizApi 2.0.0's shared_rtp_clock_offsets (rtp_timing.py:142-168), rounding included; the library
 raises when the two clocks are further apart than its bound, a session must not end for audio (D6), so that anchor
@@ -24,6 +25,11 @@ def _gcd(a: int, b: int) -> int:
 
 
 class AudioClock:
+    """A frame's position on one anchor's timeline (spec 5.2, D23), in 90 kHz ticks since begin(). A whole-frame step
+    (within +-1 ms, at most SOCKET_TIMEOUT_S) advances by itself; any other step counts as exactly one frame while the
+    residual (the camera's timestamp minus the written position, in samples) stays within half a frame; anything else
+    re-bases (needs_anchor). A step of 0 keeps the position and is counted (`zero`, D27)."""
+
     def __init__(self, rate: int, mode: str):
         if mode not in MODES:
             raise ValueError(f"audio clock mode {mode!r} is not one of {MODES}")
@@ -31,72 +37,88 @@ class AudioClock:
         g = _gcd(TICKS, rate)
         self._num, self._den = TICKS // g, rate // g      # 45 / 8 at 16 kHz
         self._bound = TICKS * self._den
-        self.rebases = 0
-        self.fallbacks = 0
+        self.rebases = self.fallbacks = self.one = self.zero = 0
+        self.rmin = self.rmax = 0                         # the residual's range over the session (D27), samples
         self.needs_anchor = True
-        self._pts = None
+        self._pos = None
         self._last = 0
+        self.resid = 0
 
-    def anchor(self, video_pts: int, video_rtp: int, video_t: float, audio_rtp: int, now: float) -> None:
-        base = None
-        if self.mode == "shared":
-            d = ((self._num * audio_rtp - self._den * video_rtp + 2**31) % 2**32) - 2**31
-            if abs(d) > self._bound:
-                self.fallbacks += 1
-            else:
-                h = self._den // 2
-                base = video_pts + (max(d, 0) + h) // self._den - (max(-d, 0) + h) // self._den
-        if base is None:
-            base = video_pts + round((now - video_t) * TICKS)
-        self._pts, self._last, self.needs_anchor = base, audio_rtp, False
+    def shared_base(self, video_pts: int, video_rtp: int, audio_rtp: int):
+        """The PTS of the frame stamped `audio_rtp` by the shared epoch (the library's arithmetic), or None, counted
+        as a fallback, when the clocks are further apart than its bound."""
+        d = ((self._num * audio_rtp - self._den * video_rtp + 2**31) % 2**32) - 2**31
+        if abs(d) > self._bound:
+            self.fallbacks += 1
+            return None
+        h = self._den // 2
+        return video_pts + (max(d, 0) + h) // self._den - (max(-d, 0) + h) // self._den
 
-    def pts(self, audio_rtp: int):
-        if self._pts is None:
+    def begin(self, audio_rtp: int) -> None:
+        """Position 0 at this frame; the residual starts at 0."""
+        self._pos, self._last, self.resid, self.needs_anchor = 0, audio_rtp, 0, False
+
+    def pos(self, audio_rtp: int):
+        """The frame's position in ticks since begin(); None before begin() and for a frame that re-bases."""
+        if self._pos is None or self.needs_anchor:
             return None
         step = (audio_rtp - self._last) % 2**32
         if step == 0:
-            return self._pts
+            self.zero += 1
+            return self._pos
         jitter = self.rate // 1000
         r = step % SAMPLES_PER_FRAME
         if step >= SAMPLES_PER_FRAME - jitter and min(r, SAMPLES_PER_FRAME - r) <= jitter \
                 and step <= SOCKET_TIMEOUT_S * self.rate:
-            self._pts += round(step * TICKS / self.rate)
+            self._pos += round(step * TICKS / self.rate)
+        elif abs(self.resid + step - SAMPLES_PER_FRAME) <= SAMPLES_PER_FRAME // 2:     # D23
+            self.resid += step - SAMPLES_PER_FRAME
+            self.one += 1
+            self.rmin, self.rmax = min(self.rmin, self.resid), max(self.rmax, self.resid)
+            self._pos += SAMPLES_PER_FRAME * TICKS // self.rate
         else:
             self.rebases += 1
             self.needs_anchor = True
-            self._pts += round(SAMPLES_PER_FRAME * TICKS / self.rate)
+            return None
         self._last = audio_rtp
-        return self._pts
-
-    def shift(self, ticks: int) -> None:
-        if self._pts is not None:
-            self._pts += ticks
+        return self._pos
 
 
 class AudioTrack:
     """The D5' session rule and the silence fill (W-25 spec 5.5): the audio track is always present from the first IDR,
     real when the camera's 0x43 matches (rate, channels), digital silence otherwise, and silence fills any gap, so the
-    muxer's audio PID never stalls. Every method returns the frames to write as (adts_frame, pts)."""
+    muxer's audio PID never stalls. Every method returns the frames to write as (adts_frame, pts).
+
+    D26: at every anchor point (the first real frame, after a gap, a video re-base or a clock re-base) a start window of
+    `anchor_s` seconds of real frames is watched, not written (`window` drops), while the fill goes on; at its close the
+    anchor is the least-late frame against the least-late picture of the window (arrival) or the shared epoch (shared).
+    A real frame less than one frame after the last PTS written (real or silent) is dropped (`start` before the first
+    real write after a close, `late` after), never shifted. Phases: fill (no window, or a window open), wait (closed, nothing real written yet),
+    real."""
 
     def __init__(self, rate=C.AUDIO_RATE, channels=C.AUDIO_CHANNELS, clock=C.AUDIO_CLOCK, gap_s=C.AUDIO_GAP_S,
-                 now=time.monotonic):
+                 now=time.monotonic, anchor_s=C.AUDIO_ANCHOR_S, check_s=C.AUDIO_ANCHOR_CHECK_S):
         self._meta = (rate, channels)
         self._silent = adts_header(len(SILENT_AU[self._meta]), rate, channels) + SILENT_AU[self._meta]   # KeyError
         self._adts = lambda au: adts_header(len(au), rate, channels) + au
         self._frame = SAMPLES_PER_FRAME * TICKS // rate
         self._clock = AudioClock(rate, clock)
-        self._gap_s, self._now = gap_s, now
+        self._gap_s, self._now, self._anchor_s, self._check_s = gap_s, now, anchor_s, check_s
         self.status = None
         self._started = False
         self._real = False                     # a real frame has been written this session
         self._mutated = False
-        self._in_gap = False
         self._start_pts = None
         self._last_real_t = None
         self._video = None                     # (pts, rtp, t) of the latest access unit
         self._last_pts = None                  # the PTS of the last frame written, real or silent
-        self._frames = self._silent_n = self._gaps = self._late_meta = self._snaps = 0
+        self._frames = self._silent_n = self._gaps = self._late_meta = self._windows = 0
         self._drops = Counter()
+        self._phase = "fill"
+        self._win = None                       # the open window, then its check period: t0, last, min_a, min_v
+        self._base = None                      # the committed anchor: a frame's PTS is base + its position
+        self._commit_t = None
+        self._anchor_ms = 0.0
 
     def start(self, meta, pts: int) -> str:
         self._start_pts = pts
@@ -116,30 +138,46 @@ class AudioTrack:
                 self._mutated = True
                 self._drops["mutation"] += 1
 
+    # --- D26 ------------------------------------------------------------------------------------------------------
+    def _estimate(self, w) -> int:
+        return round(TICKS * (w["min_a"] - w["min_v"]))
+
+    def _check(self) -> None:
+        """D27 anchor_ms: the committed anchor against the same estimate over its window and check period."""
+        if self._base is not None and self._clock.mode == "arrival":
+            self._anchor_ms = max(self._anchor_ms, abs(self._base - self._estimate(self._win)) / 90)
+
+    def _reopen(self) -> None:
+        self._check()
+        self._phase, self._win, self._base = "fill", None, None
+
+    def _measuring(self, now: float) -> bool:
+        return self._win is not None and (self._phase == "fill" or now - self._commit_t <= self._check_s)
+
     def on_video(self, pts: int, rtp_ts: int, rebased: bool):
         now = self._now()
         self._video = (pts, rtp_ts, now)
+        if self._measuring(now):
+            self._win["min_v"] = min(self._win["min_v"], now - pts / TICKS)
         if rebased:
-            self._clock.needs_anchor = True
+            self._reopen()
         if not self._started:
             return []
-        if not self._real:
-            nxt = self._start_pts if self._last_pts is None else self._last_pts + self._frame
-        else:
-            if not self._in_gap and now - self._last_real_t > self._gap_s:
-                self._in_gap = True
-                self._gaps += 1
-            if not self._in_gap:
-                return []
-            nxt = self._last_pts + self._frame
+        if self._phase == "fill":
+            if self._win is not None and now - self._win["last"] > self._gap_s:
+                self._win = None                   # the window's audio stopped: the next frame opens a new one
+        elif now - (self._commit_t if self._phase == "wait" else self._last_real_t) > self._gap_s:
+            self._gaps += 1
+            self._reopen()
+        if self._phase != "fill":
+            return []
+        nxt = self._start_pts if self._last_pts is None else self._last_pts + self._frame
         out = []
         while nxt <= pts:
             out.append((self._silent, nxt))
             self._last_pts = nxt
             nxt += self._frame
-        if out:
-            self._silent_n += len(out)
-            self._clock.needs_anchor = True
+        self._silent_n += len(out)
         return out
 
     def on_audio(self, au: bytes, rtp_ts: int):
@@ -150,26 +188,45 @@ class AudioTrack:
             self._drops["nometa"] += 1             # R4: audio before any video: counted in the end line's nometa
             return []
         now = self._now()
-        anchored = self._clock.needs_anchor
-        if anchored:
-            vpts, vrtp, vt = self._video
-            self._clock.anchor(vpts, vrtp, vt, rtp_ts, now)
-        pts = self._clock.pts(rtp_ts)
-        if self._last_pts is not None and pts < self._last_pts + self._frame:
-            if not anchored:
-                self._drops["late"] += 1
+        vpts, vrtp, vt = self._video
+        if self._phase == "fill" and self._win is None:
+            self._clock.begin(rtp_ts)
+            self._win = {"t0": now, "last": now, "min_a": float("inf"), "min_v": vt - vpts / TICKS}
+            pos = 0
+        else:
+            pos = self._clock.pos(rtp_ts)
+            if pos is None:                        # D23 re-base: this frame opens a new window
+                self._reopen()
+                return self.on_audio(au, rtp_ts)
+        if self._measuring(now):
+            self._win["min_a"] = min(self._win["min_a"], now - pos / TICKS)
+        if self._phase == "fill":
+            self._win["last"] = now
+            if now - self._win["t0"] < self._anchor_s:
+                self._drops["window"] += 1
                 return []
-            self._clock.shift(self._last_pts + self._frame - pts)
-            pts = self._last_pts + self._frame
-            self._snaps += 1
-        self._real, self._in_gap = True, False
+            base = None
+            if self._clock.mode == "shared":
+                b = self._clock.shared_base(vpts, vrtp, rtp_ts)
+                base = None if b is None else b - pos
+            self._base = self._estimate(self._win) if base is None else base
+            self._phase, self._commit_t = "wait", now
+            self._windows += 1
+        pts = self._base + pos
+        if self._last_pts is not None and pts < self._last_pts + self._frame:
+            self._drops["start" if self._phase == "wait" else "late"] += 1
+            return []
+        self._phase, self._real = "real", True
         self._last_real_t, self._last_pts = now, pts
         self._frames += 1
         return [(self._adts(au), pts)]
 
     def counters(self) -> dict:
+        self._check()
         skew = 0
         if self._last_pts is not None and self._video is not None:
             skew = round((self._last_pts - self._video[0]) / 90)
+        c = self._clock
         return {"frames": self._frames, "silent": self._silent_n, "gaps": self._gaps, "drops": dict(self._drops),
-                "rebases": self._clock.rebases + self._snaps, "late_meta": self._late_meta, "skew_ms": skew}
+                "rebases": c.rebases, "late_meta": self._late_meta, "skew_ms": skew, "one": c.one, "zero": c.zero,
+                "rmin": c.rmin, "rmax": c.rmax, "windows": self._windows, "anchor_ms": round(self._anchor_ms)}

@@ -18,10 +18,19 @@ producer; once the session's
 the reference size and fps) are read; the consumer ends, go2rtc stops the helper (`stop`), go2rtc stops.
 One line per session, then a verdict line; no host, serial, login, path or payload byte (D11):
   k2-check <name> s<k>/<n> switch=<on|off> video=<WxH@fps|-> audio=<rate/layout|-> ref=<WxH@fps|-> nocodec=<0|1>
-    medias=<m|m> published=<on|silent|off|-> frames10=<N> ok|FAIL <reasons>
+    medias=<m|m> published=<on|silent|off|-> frames10=<N>
+    anchor_ms=<n|-> rebases=<n|-> one=<n|-> zero=<n|-> windows=<n|-> aud_verdict=<ok|over|unread|unexpected>
+    ok|FAIL <reasons>
   k2-check <name>: PASS|FAIL switch=<on|off> sessions=<n> ok=<k>
-Exit 0 PASS, 1 FAIL, 2 usage, wrong checkout or a low ceiling, 3 latched (no login tried), 77 auth_fail or a tool
-missing.
+  k2-check <name> audio: PASS|FAIL switch=<on|off> sessions=<n> ok=<k> over=<k> unread=<k> unexpected=<k>
+W-25 rev 9 (spec 7.1, D27, D28, S4): the anchor_ms..windows numbers are the session's end record's `aud`, in spec 7.1's
+form. Branch review I1, controller ruling: they never change the K2 verdict (spec 7.1's list only, as before rev 9);
+aud_verdict is the session's S4 audio result: with the switch on, a missing or malformed aud is `unread` (review r2:
+not a pass; the go's one-retry login re-runs it, or S4 fails) and anchor_ms over 40 is `over`; with the switch off, an
+aud is `unexpected`. The audio line is PASS only when every session's aud_verdict is ok.
+Exit: the K2 verdict's bit 1 (K2 FAIL: drop K2, D16) OR the audio line's bit 4 (audio FAIL: S4 fails, the spec comes
+back, K2 kept): 0 both PASS, 1 K2 FAIL only, 4 audio FAIL only, 5 both; 2 usage, wrong checkout or a low ceiling,
+3 latched (no login tried), 77 auth_fail or a tool missing, 143 a TERM.
 """
 import argparse
 import json
@@ -88,6 +97,20 @@ def frames_in_10s(framecrc: str) -> int:
     return sum(1 for p in pts if pts[0] <= p < pts[0] + 10.0) if pts else 0
 
 
+AUD_KEYS = ("anchor_ms", "skew_ms", "rebases", "one", "zero", "windows")
+AUD_SHOW = ("anchor_ms", "rebases", "one", "zero", "windows")   # spec 7.1's session-line form (branch review I1, M3)
+ANCHOR_MAX_MS = 40                 # W-25 D27's bound (presumes AUDIO_CLOCK "arrival"; review r4)
+
+
+def aud_of(recs: list):
+    """The aud of the session's last end record, or None (no end record, no aud, or not D28's six integers)."""
+    end = [r for r in recs if r["ev"] in C.END_EVENTS]
+    a = end[-1].get("aud") if end else None
+    if isinstance(a, dict) and sorted(a) == sorted(AUD_KEYS) and all(type(a[x]) is int for x in AUD_KEYS):
+        return a
+    return None
+
+
 def judge(s: dict, switch: str, ref, published_ok: tuple) -> list:
     """Spec 7.1's pass list for one session: the reasons it fails, in a fixed order (empty: ok)."""
     why = []
@@ -107,6 +130,15 @@ def judge(s: dict, switch: str, ref, published_ok: tuple) -> list:
     if ref is not None and s["frames10"] < 0.9 * ref[2] * 10:
         why.append("frames10")
     return why
+
+
+def aud_verdict(s: dict, switch: str) -> str:
+    """Branch review I1, controller ruling: the session's audio result, judged under S4 (spec 7.1), never K2's."""
+    if switch == "off":
+        return "ok" if s["aud"] is None else "unexpected"
+    if s["aud"] is None:
+        return "unread"
+    return "over" if s["aud"]["anchor_ms"] > ANCHOR_MAX_MS else "ok"
 
 
 def reference(fp: str, url: str):
@@ -188,7 +220,7 @@ def session(t: dict, work: Path, name: str, lp: Path, env: dict) -> tuple:
     for p in logs:
         p.unlink()
     s = {**input_streams(log), "medias": md, "published": (pub or {}).get("audio", "-"),
-         "frames10": frames_in_10s(out)}
+         "frames10": frames_in_10s(out), "aud": aud_of(new())}
     return s, ref, evs
 
 
@@ -196,9 +228,11 @@ def fmt(name, k, n, switch, s, ref, why) -> str:
     v = "%dx%d@%g" % s["video"] if s["video"] else "-"
     au = "%d/%s" % s["audio"] if s["audio"] else "-"
     r = "%dx%d@%g" % ref if ref else "-"
+    ad = " ".join("%s=%s" % (x, s["aud"][x] if s["aud"] else "-") for x in AUD_SHOW)
     return ("k2-check %s s%d/%d switch=%s video=%s audio=%s ref=%s nocodec=%d medias=%s published=%s frames10=%d %s"
+            " aud_verdict=%s %s"
             % (name, k, n, switch, v, au, r, s["nocodec"], "|".join(s["medias"]) or "-", s["published"],
-               s["frames10"], "ok" if not why else "FAIL " + ",".join(why)))
+               s["frames10"], ad, aud_verdict(s, switch), "ok" if not why else "FAIL " + ",".join(why)))
 
 
 def main(argv=None) -> int:
@@ -247,7 +281,7 @@ def main(argv=None) -> int:
                                      'streams:\n  %s: "%s"\n' % (a.name, line))
         lp = Path(a.state) / "ezviz" / "state" / ("%s.ledger" % a.name)
         env = dict(os.environ, SNAP=str(snap), SNAP_DATA=str(work / "data"), SNAP_COMMON=str(Path(a.state).resolve()))
-        fps, oks = set(), 0
+        fps, oks, auds = set(), 0, dict.fromkeys(("ok", "over", "unread", "unexpected"), 0)
         for k in range(1, a.sessions + 1):
             wait_budget(lp, lp.with_suffix(".latch"), lim)
             s, ref, evs = session(t, work, a.name, lp, env)               # rev 5, I2: no lock here
@@ -258,11 +292,15 @@ def main(argv=None) -> int:
             if s["video"]:
                 fps.add(s["video"][2])
             oks += not why
+            auds[aud_verdict(s, a.switch)] += 1
             print(fmt(a.name, k, a.sessions, a.switch, s, ref, why), flush=True)
         ok = oks == a.sessions and len(fps) == 1                    # one frame rate in every session (spec 7.1)
         print("k2-check %s: %s switch=%s sessions=%d ok=%d%s" % (a.name, "PASS" if ok else "FAIL", a.switch,
               a.sessions, oks, "" if len(fps) <= 1 else " fps differs between sessions"), flush=True)
-        return 0 if ok else 1
+        aok = auds["ok"] == a.sessions                              # S4's, never K2's (branch review I1)
+        print("k2-check %s audio: %s switch=%s sessions=%d %s" % (a.name, "PASS" if aok else "FAIL", a.switch,
+              a.sessions, " ".join("%s=%d" % kv for kv in auds.items())), flush=True)
+        return (0 if ok else 1) | (0 if aok else 4)
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)

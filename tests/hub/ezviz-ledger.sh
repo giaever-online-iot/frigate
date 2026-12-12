@@ -16,6 +16,9 @@
 # W-34 D12: last= is the last record that is not a `logout` (a logout follows its session's end); logouts_since=
 # counts the logout records since --since by res, in the order ok,nak,err,tmo,skip (other: any other value), or -.
 # The end records' `st` is never printed.
+# W-25 D28: aud_since= sums the end records' `aud` since --since: n (records with a valid aud: a dict of exactly
+# skew_ms, anchor_ms, rebases, one, zero, windows, each an int), anchor_ms_max, skew_ms <min>..<max>, and the summed
+# rebases, one, zero and windows; `,bad:<n>` for an aud that is not valid; - when there is none.
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ezviz-ledger.sh [--since <epoch>]
 # Exit: 0 ok; 1 a camera is latched, its ledger is damaged, a rolling 60 min holds more attempts than the hub's
 #       ceiling in effect (the `limits` line: limits.json, else the default 60), or the hub's answer is incomplete;
@@ -95,6 +98,17 @@ for name in order:
     los = collections.Counter(r.get("res") if r.get("res") in ("ok", "nak", "err", "tmo", "skip") else "other"
                               for r in recs if r["ev"] == "logout" and r["t"] >= since)
     lsince = ",".join(f"{k}:{los[k]}" for k in ("ok", "nak", "err", "tmo", "skip", "other") if los[k]) or "-"
+    AUD = ("skew_ms", "anchor_ms", "rebases", "one", "zero", "windows")
+    auds = [r["aud"] for r in recs if r["ev"] in C.END_EVENTS and "aud" in r and r["t"] >= since]
+    good = [a for a in auds if isinstance(a, dict) and sorted(a) == sorted(AUD)
+            and all(type(a[k]) is int for k in AUD)]
+    asum = "-"
+    if good:
+        asum = (f"n:{len(good)},anchor_ms_max:{max(a['anchor_ms'] for a in good)},"
+                f"skew_ms:{min(a['skew_ms'] for a in good)}..{max(a['skew_ms'] for a in good)},"
+                + ",".join(f"{k}:{sum(a[k] for a in good)}" for k in ("rebases", "one", "zero", "windows")))
+    if len(auds) > len(good):
+        asum = ("" if asum == "-" else asum + ",") + f"bad:{len(auds) - len(good)}"
     last, own = "none", [r for r in recs if r["ev"] != "logout"]
     if own:
         ts = datetime.datetime.fromtimestamp(own[-1]["t"], datetime.timezone.utc)
@@ -103,7 +117,7 @@ for name in order:
           f"ends={','.join(f'{k}:{v}' for k, v in sorted(ends.items())) or '-'} open={op} latched={int(latched)} "
           f"max_attempts_any_60min={mx} attempts_since={n('attempt', since)} login_ok_since={n('login_ok', since)} last={last} "
           f"audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'} "
-          f"logouts_since={lsince}")
+          f"logouts_since={lsince} aud_since={asum}")
     bad = bad or latched or mx > lim.logins_per_hour
 print(f"limits logins_per_hour={lim.logins_per_hour} source={lim.source}")
 sys.exit(1 if bad else 0)

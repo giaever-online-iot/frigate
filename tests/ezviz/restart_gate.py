@@ -68,7 +68,7 @@ INPUTS = {   # frigate/ffmpeg_presets.py (v0.18.2) PRESETS_INPUT; -user_agent dr
 }
 RECORD_AUDIO_COPY = ["-f", "segment", "-segment_time", "10", "-segment_format", "mp4", "-reset_timestamps", "1",
                      "-strftime", "1", "-c", "copy"]          # preset-record-generic-audio-copy
-SWITCH_ON = ["-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32k", "-ar", "16000", "-ac", "1",
+SWITCH_ON = ["-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-ar", "16000", "-ac", "1",
              "-max_interleave_delta", "500000"]               # spec §5.4 (D7, D13')
 SNAP_FILE = Path(os.environ.get("M7C_AMD64_SNAP")
                  or Path.home() / ".cache/frigate-m7c-evidence/amd64/frigate_0.18.2_amd64.snap")
