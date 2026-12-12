@@ -1,0 +1,76 @@
+diff --git a/spike/ezviz/ezviz_source/audio.py b/spike/ezviz/ezviz_source/audio.py
+index 0fb5848..640d967 100644
+--- a/spike/ezviz/ezviz_source/audio.py
++++ b/spike/ezviz/ezviz_source/audio.py
+@@ -49,6 +49,7 @@ class AudioClock:
+         if base is None:
+             base = video_pts + round((now - video_t) * TICKS)
+         self._pts, self._last, self.needs_anchor = base, audio_rtp, False
++        self._resid = 0                                                                    # PROTO
+ 
+     def pts(self, audio_rtp: int):
+         if self._pts is None:
+@@ -61,6 +62,9 @@ class AudioClock:
+         if step >= SAMPLES_PER_FRAME - jitter and min(r, SAMPLES_PER_FRAME - r) <= jitter \
+                 and step <= SOCKET_TIMEOUT_S * self.rate:
+             self._pts += round(step * TICKS / self.rate)
++        elif abs(getattr(self, "_resid", 0) + step - SAMPLES_PER_FRAME) <= SAMPLES_PER_FRAME // 2:   # PROTO
++            self._resid = getattr(self, "_resid", 0) + step - SAMPLES_PER_FRAME
++            self._pts += SAMPLES_PER_FRAME * TICKS // self.rate
+         else:
+             self.rebases += 1
+             self.needs_anchor = True
+diff --git a/spike/ezviz/ezviz_source/constants.py b/spike/ezviz/ezviz_source/constants.py
+index 2fd7681..810d54e 100644
+--- a/spike/ezviz/ezviz_source/constants.py
++++ b/spike/ezviz/ezviz_source/constants.py
+@@ -31,5 +31,5 @@ NO_VIDEO_S = 20                # W-27 D3: in P3, no access unit for this long wh
+ AUDIO_RATE = 16000             # gate GB (Task 15)
+ AUDIO_CHANNELS = 1             # gate GB (Task 15)
+ AUDIO_CLOCK = "arrival"        # gate GB (Task 15)
+-AUDIO_BITRATE = 32000          # gate GB (Task 15)
++AUDIO_BITRATE = 64000          # gate GB (Task 15)
+ AUDIO_GAP_S = 1.0              # gate GB (Task 15)
+diff --git a/tests/ezviz/fakecam.py b/tests/ezviz/fakecam.py
+index 352f6a5..215822b 100644
+--- a/tests/ezviz/fakecam.py
++++ b/tests/ezviz/fakecam.py
+@@ -437,7 +437,12 @@ class Server:
+                         self._write_stats_locked()
+                 t_pic = float("inf") if gone else t0 + k / self.fps
+                 t_aud = t0 + j * AAC_SAMPLES / AAC_RATE
+-                self._stop.wait(max(0.0, min(t_pic, t_aud) - time.monotonic()))
++                if os.environ.get("RV8_FIRST_LATE"):           # REVIEW SCRATCH: hold the audio due before t0+LATE, then burst
++                    t_aud = max(t_aud, t0 + float(os.environ["RV8_FIRST_LATE"]))
++                _due = min(t_pic, t_aud)
++                if os.environ.get("W25_CAM2_STALL") and 10.045 <= (_due - t0) % 20.0 < 10.545:   # SCRATCH: a 0.5-s TCP hold, first held event audio (10.048)
++                    _due = _due - ((_due - t0) % 20.0) + 10.545
++                self._stop.wait(max(0.0, _due - time.monotonic()))
+                 if t_pic <= t_aud:
+                     out, seq = self._real_shape_picture(k, seq, audio=True, send43=send43)
+                     sock.sendall(out)
+@@ -449,6 +454,11 @@ class Server:
+                     body = rfc3640_body(self.audio_aus[j % len(self.audio_aus)],
+                                         bad=bool(self.bad_aac_every) and sent % self.bad_aac_every == 0)
+                     ts = (0 if self.audio_shared else AUDIO_TS_BASE) + j * AAC_SAMPLES
++                    _c2 = os.environ.get("W25_CAM2_TS")          # SCRATCH PATCH (not committed): cam2's shapes
++                    if _c2 == "tick10":
++                        ts = (0x3E8A11C0 + 160 * ((64 * j) // 10)) % 2**32
++                    elif _c2 == "90k":
++                        ts = (0x3E8A11C0 + 5760 * j) % 2**32
+                     sock.sendall(media_frame(j, ts, True, body, pt=104))
+                     with self._lock:
+                         self._stats["audio_bodies"] += 1
+diff --git a/tests/ezviz/serve-ezviz-audio.test.sh b/tests/ezviz/serve-ezviz-audio.test.sh
+index b63a581..a361ef5 100644
+--- a/tests/ezviz/serve-ezviz-audio.test.sh
++++ b/tests/ezviz/serve-ezviz-audio.test.sh
+@@ -479,7 +479,7 @@ scen_S2() {
+   # shellcheck disable=SC2059
+   g2rcfg "$E" "$(printf "$ON_LINE" "$E/snap")"; start_g2r "$E"
+   pg=$(spawn "$E/pg.c2" /dev/null "$E/s2.err" timeout 120 "$FF" -hide_banner -nostdin -v error -rtsp_transport tcp \
+-    -i "$(url "$E")" -t 12 -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
++    -i "$(url "$E")" -t "${W25_S2_T:-12}" -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
+   wait_until 60 published "$E"; sleep 3
+   mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$REPO/tests/ezviz")
+   fpg=$(spawn "$E/pg.fr" /dev/null "$E/fr.err" timeout 180 "${fc[@]}")

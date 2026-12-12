@@ -1,0 +1,41 @@
+diff --git a/tests/ezviz/fakecam.py b/tests/ezviz/fakecam.py
+index 352f6a5..f5945b5 100644
+--- a/tests/ezviz/fakecam.py
++++ b/tests/ezviz/fakecam.py
+@@ -437,7 +437,10 @@ class Server:
+                         self._write_stats_locked()
+                 t_pic = float("inf") if gone else t0 + k / self.fps
+                 t_aud = t0 + j * AAC_SAMPLES / AAC_RATE
+-                self._stop.wait(max(0.0, min(t_pic, t_aud) - time.monotonic()))
++                _due = min(t_pic, t_aud)
++                if os.environ.get("W25_CAM2_STALL") and 10.045 <= (_due - t0) % 20.0 < 10.545:   # SCRATCH: a 0.5-s TCP hold, first held event audio (10.048)
++                    _due = _due - ((_due - t0) % 20.0) + 10.545
++                self._stop.wait(max(0.0, _due - time.monotonic()))
+                 if t_pic <= t_aud:
+                     out, seq = self._real_shape_picture(k, seq, audio=True, send43=send43)
+                     sock.sendall(out)
+@@ -449,6 +452,11 @@ class Server:
+                     body = rfc3640_body(self.audio_aus[j % len(self.audio_aus)],
+                                         bad=bool(self.bad_aac_every) and sent % self.bad_aac_every == 0)
+                     ts = (0 if self.audio_shared else AUDIO_TS_BASE) + j * AAC_SAMPLES
++                    _c2 = os.environ.get("W25_CAM2_TS")          # SCRATCH PATCH (not committed): cam2's shapes
++                    if _c2 == "tick10":
++                        ts = (0x3E8A11C0 + 160 * ((64 * j) // 10)) % 2**32
++                    elif _c2 == "90k":
++                        ts = (0x3E8A11C0 + 5760 * j) % 2**32
+                     sock.sendall(media_frame(j, ts, True, body, pt=104))
+                     with self._lock:
+                         self._stats["audio_bodies"] += 1
+diff --git a/tests/ezviz/serve-ezviz-audio.test.sh b/tests/ezviz/serve-ezviz-audio.test.sh
+index b63a581..a361ef5 100644
+--- a/tests/ezviz/serve-ezviz-audio.test.sh
++++ b/tests/ezviz/serve-ezviz-audio.test.sh
+@@ -479,7 +479,7 @@ scen_S2() {
+   # shellcheck disable=SC2059
+   g2rcfg "$E" "$(printf "$ON_LINE" "$E/snap")"; start_g2r "$E"
+   pg=$(spawn "$E/pg.c2" /dev/null "$E/s2.err" timeout 120 "$FF" -hide_banner -nostdin -v error -rtsp_transport tcp \
+-    -i "$(url "$E")" -t 12 -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
++    -i "$(url "$E")" -t "${W25_S2_T:-12}" -vf "${VPAT}$E/v.txt" -af "${APAT}$E/a.txt" -f null -)
+   wait_until 60 published "$E"; sleep 3
+   mkdir -p "$E/segs"; mapfile -d '' fc < <(t fcmd "$FF" "$(url "$E")" "$E/segs" "$REPO/tests/ezviz")
+   fpg=$(spawn "$E/pg.fr" /dev/null "$E/fr.err" timeout 180 "${fc[@]}")
