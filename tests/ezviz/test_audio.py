@@ -431,6 +431,20 @@ class Track(unittest.TestCase):
         self.assertEqual(self.run_late_window(20)["anchor_ms"], 50)     # on time 0.2 s after the commit: counted
         self.assertEqual(self.run_late_window(180)["anchor_ms"], 0)     # on time only past the 10 s: not counted
 
+    def test_anchor_ms_is_the_largest_over_the_sessions_windows(self):   # branch review I2: D27, every window counts
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        for k in range(110):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            if 40 <= k < 70:                                      # 1.9 s of video only: a gap ends the first window
+                continue
+            clk.t += 0.05 if k < 20 else 0.0                      # the first window 50 ms late, the second on time
+            t.on_audio(b"\x01", 1024 * k)
+        c = t.counters()
+        self.assertEqual((c["windows"], c["gaps"]), (2, 1))
+        self.assertEqual(c["anchor_ms"], 50)                      # the first window's, not only the last one's 0
+
     def test_a_window_whose_audio_stops_starts_over(self):
         t, clk = make_track_clock()
         t.start((16000, 1), 0)
@@ -444,6 +458,29 @@ class Track(unittest.TestCase):
         clk.t += 0.064
         self.assertEqual(t.on_audio(b"\x02", 10**6), [])        # opens a new window, not a stale commit
         self.assertEqual((t.counters()["windows"], t.counters()["gaps"]), (0, 0))
+
+    def test_a_window_whose_audio_stops_starts_over_on_a_whole_frame_step(self):   # branch review I3: no D23 re-base
+        t, clk = make_track_clock()
+        t.start((16000, 1), 0)
+        for k in range(5):                                       # 0.3 s of audio, then 2 s of video only
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(5760 * k, 5760 * k, False)
+            t.on_audio(b"\x01", 1024 * k)
+        for k in range(5, 40):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(5760 * k, 5760 * k, False)
+        wrote = []
+        for j in range(40):                                      # stamps go on by frame count: a step of one frame
+            clk.t = 100.0 + 0.064 * (40 + j)
+            t.on_video(5760 * (40 + j), 5760 * (40 + j), False)
+            wrote += t.on_audio(b"\x02", 1024 * (5 + j))
+        c = t.counters()
+        self.assertEqual(c["rebases"], 0)                        # only the abandonment can open the new window
+        self.assertEqual((c["windows"], c["gaps"]), (1, 0))
+        self.assertLessEqual(c["drops"].get("start", 0), 1)      # the new window's own floor at most, not a stale commit
+        self.assertEqual(c["drops"]["window"], 5 + 16)           # the stale window's 5, the new window's 1 s
+        self.assertEqual(c["frames"], len(wrote))
+        self.assertGreaterEqual(len(wrote), 20)
 
     def test_anchor_ms_reports_a_late_anchor(self):
         t, clk = make_track_clock()
