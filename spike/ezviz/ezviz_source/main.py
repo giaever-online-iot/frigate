@@ -152,12 +152,25 @@ class Helper:
             if c is None:
                 return ""
             d = {k: self.route.drops[k] for k in ("shape", "size")}      # a Counter: absent is 0
-            d |= {k: c["drops"].get(k, 0) for k in ("nometa", "late", "mutation")}
-            return (" audio frames=%d silent=%d gaps=%d drops=%s rebases=%d skew_ms=%d late_meta=%d errors=%d"
+            d |= {k: c["drops"].get(k, 0) for k in ("nometa", "late", "window", "start", "mutation")}
+            return (" audio frames=%d silent=%d gaps=%d drops=%s rebases=%d one=%d zero=%d resid=%d..%d windows=%d"
+                    " anchor_ms=%d skew_ms=%d late_meta=%d errors=%d"
                     % (c["frames"], c["silent"], c["gaps"], ",".join(f"{k}:{v}" for k, v in d.items()),
-                       c["rebases"], c["skew_ms"], c["late_meta"], self.audio_errors))
+                       c["rebases"], c["one"], c["zero"], c["rmin"], c["rmax"], c["windows"], c["anchor_ms"],
+                       c["skew_ms"], c["late_meta"], self.audio_errors))
         except Exception:                                    # noqa: BLE001
             return ""
+
+    def _aud(self):
+        """W-25 D28: the end record's `aud`, the end line's audio numbers as integers; None with the switch off or on
+        any error (the record goes on without it)."""
+        try:
+            c = self.out.audio_counters() if self.out is not None else None
+            if c is None:
+                return None
+            return {k: int(c[k]) for k in ("skew_ms", "anchor_ms", "rebases", "one", "zero", "windows")}
+        except Exception:                                    # noqa: BLE001
+            return None
 
     def _st(self):
         """W-34 D3: the end record's st, built before its critical section; None on any error (the record goes on)."""
@@ -203,6 +216,7 @@ class Helper:
                 try:
                     signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
                     st = self._st()                          # W-34 D3: inside the retry, before the section
+                    aud = self._aud()                        # W-25 D28: likewise
                     with signals.critical():
                         signals.mark_ended()
                         t = time.time()
@@ -212,6 +226,8 @@ class Helper:
                                 r["why"] = self._why(ev)
                             if st:
                                 r["st"] = st                 # W-34 D1
+                            if aud is not None:
+                                r["aud"] = aud               # W-25 D28
                             L.append(r)
                             if ev == "auth_fail":            # E2: the latch, in the same section (P9)
                                 gate.write_latch(paths.state_dir(), self.name)

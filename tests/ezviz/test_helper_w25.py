@@ -37,6 +37,7 @@ class HelperW25(HelperCase):
         self.assertIn("ezviz-source cam1: published audio=off\n", h.stderr)
         self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100)])
         self.assertNotIn(" audio frames=", h.stderr)                       # the end line is today's
+        self.assertEqual([r for r in h.new() if "aud" in r], [])           # spec D28: no aud with the switch off
         pub = [r for r in h.new() if r["ev"] == "published"]
         self.assertEqual([(sorted(r), r["audio"]) for r in pub], [(["audio", "dur", "ev", "t"], "off")])   # spec D21
 
@@ -48,7 +49,15 @@ class HelperW25(HelperCase):
         self.assertGreater(sum(1 for p in packets(ts) if p["pid"] == 0x0101 and p["pusi"]), 50)   # ~5 s of silence
         self.assertEqual([r["audio"] for r in h.new() if r["ev"] == "published"], ["silent"])
         self.assertRegex(h.stderr, r"ezviz-source cam1: stop audio frames=0 silent=[1-9][0-9]* gaps=0 "
-                                   r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,mutation:0 rebases=0 skew_ms=-?[0-9]+ late_meta=0 errors=0\n")
+                                   r"drops=shape:[1-9][0-9]*,size:0,nometa:0,late:0,window:0,start:0,mutation:0 rebases=0 "
+                                   r"one=0 zero=0 resid=0\.\.0 windows=0 anchor_ms=0 skew_ms=-?[0-9]+ late_meta=0 errors=0\n")
+        end = [r for r in h.new() if r["ev"] == "stop"]                     # spec D28: the end record carries aud
+        self.assertEqual(len(end), 1)
+        aud = end[0]["aud"]
+        self.assertEqual(sorted(aud), ["anchor_ms", "one", "rebases", "skew_ms", "windows", "zero"])
+        self.assertTrue(all(type(v) is int for v in aud.values()), aud)
+        self.assertEqual({k: aud[k] for k in ("anchor_ms", "one", "rebases", "windows", "zero")},
+                         {"anchor_ms": 0, "one": 0, "rebases": 0, "windows": 0, "zero": 0})
 
     def test_audio_only_still_ends_no_video(self):                         # Review Focus 3; A3 I3
         tone = self.tmp / "tone.aac"
@@ -107,6 +116,19 @@ class AudioStep(unittest.TestCase):
         self.h._published()
         self.assertEqual(ledger.read_path(self.h.lp)[-1],
                          {"t": mock.ANY, "ev": "published", "dur": None, "audio": "silent"})
+
+    def test_aud_is_the_end_lines_numbers(self):                          # spec D27, D28
+        self.h.out.write_au(IDR, True, 0)
+        self.h._audio_step(VALID, {})
+        aud = self.h._aud()
+        line = self.h._audio_end()
+        for k, v in aud.items():
+            self.assertIn(f" {k}={v} ", line + " ")
+        self.assertIsNone(main.Helper("cam1", URL, False)._aud())          # switch off: no aud
+
+    def test_aud_never_raises(self):
+        self.h.out.audio_counters = lambda: 1 / 0
+        self.assertIsNone(self.h._aud())
 
     def test_0x43_known_at_the_first_idr_publishes_on(self):
         self.h._audio_step(VALID, {})                                    # before any IDR: stored
