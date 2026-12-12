@@ -1,11 +1,16 @@
-# tests/ezviz/test_audio.py (head; dry-run on a prototype of audio.py, 2026-12-09: 17 tests with Task 6, OK)
+# tests/ezviz/test_audio.py: the audio clock (spec 5.2, D23) and the audio track (5.5, D5', D26, D27)
 import _path  # noqa: F401
+import math
+import random
+import statistics
 import unittest
 
 from ezviz_source import aac, audio
 
 FRAME = 5760                                           # 1024 samples at 16 kHz, in 90 kHz ticks
 SILENT_ADTS = aac.adts_header(4, 16000, 1) + aac.SILENT_AU[(16000, 1)]
+B = 0x3E8A11C0                                         # an audio epoch that is not the video's
+V0 = 123456789                                         # the video's RTP epoch
 
 
 class Clk:
@@ -16,137 +21,221 @@ class Clk:
         return self.t
 
 
-def make_track_clock(clock="arrival"):
+def make_track_clock(clock="arrival", anchor_s=1.0):
     clk = Clk()
-    return audio.AudioTrack(16000, 1, clock, 1.0, now=clk), clk
+    return audio.AudioTrack(16000, 1, clock, 1.0, now=clk, anchor_s=anchor_s), clk
+
+
+# The candidate step shapes of findings GB2 a (docs/w25-gb2/shapes.py): k is the frame index.
+SHAPES = {
+    "1024": lambda k: (B + 1024 * k) % 2**32,
+    "1024sh": lambda k: (round(16000 * V0 / 90000) + 480 + 1024 * k) % 2**32,   # cam1: the video's epoch, +30 ms
+    "tick10": lambda k: (B + 160 * math.floor(6.4 * k + 1e-9)) % 2**32,       # cam2's stand-in: a 10-ms tick
+    "pair": lambda k: (B + 2048 * (k // 2)) % 2**32,
+    "90k": lambda k: (B + 5760 * k) % 2**32,
+}
+
+
+def session(shape="1024", mode="arrival", seconds=30, first_late=0.0, vlate=0.0, jitter=0.008, hold=False,
+            lost=None, gap=None, seed=7, track=None):
+    """A camera session through AudioTrack with an injected clock: a picture every 40 ms (capture T0 + 0.04 i, PTS
+    90000 + 3600 i), an audio frame every 64 ms (capture T0 + 0.03 + 0.064 k), each arriving 0..jitter s after its
+    capture, in order per stream (TCP). first_late / vlate: the audio / video due before T0 + late is held until then.
+    hold: every stream held from 10.045 to 10.545 s of each 20 s. lost: an audio index the camera skips. gap: (from, to)
+    seconds with no audio. Returns (lip-sync errors in ms by capture second, every PTS written, counters)."""
+    rnd = random.Random(seed)
+    clk = Clk(0.0)
+    tr = track or audio.AudioTrack(16000, 1, mode, 1.0, now=clk)
+    if track is not None:
+        tr._now = clk
+    t0, f = 0.9, SHAPES[shape]
+
+    def held(c, a):
+        if hold:
+            s = (c - t0) % 20.0
+            if 10.045 <= s < 10.545:
+                a = max(a, c - s + 10.545)
+        return a
+    ev, prev = [], [0.0, 0.0]
+    for i in range(int(seconds / 0.040)):
+        c = t0 + 0.040 * i
+        a = held(c, max(c + rnd.uniform(0, 0.002), t0 + vlate if c < t0 + vlate else 0.0))
+        prev[0] = a = max(a, prev[0] + 1e-4)
+        ev.append((a, 0, i))
+    for k in range(int(seconds / 0.064)):
+        c = t0 + 0.03 + 0.064 * k
+        if k == lost or (gap and gap[0] <= c - t0 < gap[1]):
+            continue
+        a = held(c, max(c + rnd.uniform(0, jitter), t0 + first_late if c < t0 + first_late else 0.0))
+        prev[1] = a = max(a, prev[1] + 1e-4)
+        ev.append((a, 1, k))
+    out, err, started, fed = [], {}, False, 0
+    for t, kind, x in sorted(ev):
+        clk.t = t
+        if kind == 0:
+            pts = 90000 + 3600 * x
+            if not started:
+                tr.start((16000, 1), pts)
+                started = True
+            out += [p for _, p in tr.on_video(pts, (V0 + 3600 * x) % 2**32, False)]
+        elif started:
+            fed += 1
+            for _, p in tr.on_audio(b"\x01" * 9, f(x)):
+                out.append(p)
+                err[0.03 + 0.064 * x] = (p - 90000 - (0.03 + 0.064 * x) * 90000) / 90
+    return err, out, {**tr.counters(), "fed": fed}       # fed: the audio frames the track was given
+
+
+def lip(err, lo=5.0, hi=25.0):
+    return statistics.median(e for t, e in err.items() if lo <= t < hi)
 
 
 class Clock(unittest.TestCase):
-    def test_steps_of_one_frame(self):
+    def _begun(self, rtp=0):
         c = audio.AudioClock(16000, "arrival")
-        c.anchor(video_pts=900000, video_rtp=0, video_t=10.0, audio_rtp=5000, now=10.0)
-        self.assertEqual([c.pts(5000 + k * 1024) for k in range(3)], [900000, 905760, 911520])
+        c.begin(rtp)
+        return c
+
+    def test_steps_of_one_frame(self):
+        c = self._begun(5000)
+        self.assertEqual([c.pos(5000 + k * 1024) for k in range(1, 3)], [FRAME, 2 * FRAME])
 
     def test_jitter_within_one_ms_is_a_step(self):
-        c = audio.AudioClock(16000, "arrival")
-        c.anchor(900000, 0, 10.0, 0, 10.0)
-        c.pts(0)
-        self.assertEqual(c.pts(1024 + 16), 900000 + round(1040 * 90000 / 16000))
-        self.assertEqual(c.rebases, 0)
+        c = self._begun()
+        self.assertEqual(c.pos(1024 + 16), round(1040 * 90000 / 16000))
+        self.assertEqual((c.rebases, c.one), (0, 0))
 
     def test_two_frames_missing_is_a_step(self):
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.pts(0)
-        self.assertEqual(c.pts(3 * 1024), 3 * FRAME)
+        self.assertEqual(self._begun().pos(3 * 1024), 3 * FRAME)
 
-    def test_jump_rebases_with_continuity(self):
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.pts(0)
-        self.assertEqual(c.pts(0x7000_0000), FRAME)
+    def test_jump_rebases(self):
+        c = self._begun()
+        self.assertIsNone(c.pos(0x7000_0000))
         self.assertEqual((c.rebases, c.needs_anchor), (1, True))
+        self.assertIsNone(c.pos(0x7000_0000 + 1024))                  # nothing until begin() again
+        c.begin(0x7000_0000)
+        self.assertEqual((c.needs_anchor, c.pos(0x7000_0000 + 1024)), (False, FRAME))
 
     def test_wrap_is_a_step(self):
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 2**32 - 512, 0.0); c.pts(2**32 - 512)
-        self.assertEqual(c.pts(512), FRAME)
+        self.assertEqual(self._begun(2**32 - 512).pos(512), FRAME)
 
-    def test_a_repeated_timestamp_keeps_the_pts(self):           # the track drops it as late
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.pts(0); c.pts(1024)
-        self.assertEqual((c.pts(1024), c.rebases), (FRAME, 0))
+    def test_a_repeated_timestamp_keeps_the_position_and_counts_zero(self):    # the track drops it as late; D27, I1
+        c = self._begun()
+        c.pos(1024)
+        self.assertEqual((c.pos(1024), c.rebases, c.zero), (FRAME, 0, 1))
 
-    def test_arrival_anchor(self):
-        c = audio.AudioClock(16000, "arrival")
-        c.anchor(video_pts=1_000_000, video_rtp=123, video_t=50.0, audio_rtp=7, now=50.02)
-        self.assertEqual(c.pts(7), 1_000_000 + 1800)
-
-    def test_shared_anchor_uses_the_library_arithmetic(self):
+    def test_shared_base_uses_the_library_arithmetic(self):
         from pyezvizapi.streaming.media.rtp_timing import shared_rtp_clock_offsets
         for v, a in ((90000, 16000), (2**32 - 3600, 2**32 - 640), (5, 2**32 - 100), (180000, 32000 + 160), (0, 160)):
             c = audio.AudioClock(16000, "shared")
-            c.anchor(video_pts=10**7, video_rtp=v, video_t=0.0, audio_rtp=a, now=99.0)
             vo, ao = shared_rtp_clock_offsets(v, a, 16000)
-            self.assertEqual(c.pts(a), 10**7 + ao - vo, (v, a))
+            self.assertEqual(c.shared_base(10**7, v, a), 10**7 + ao - vo, (v, a))
 
-    def test_shared_out_of_bound_falls_back(self):
+    def test_shared_out_of_bound_is_none_and_counted(self):
         c = audio.AudioClock(16000, "shared")
-        c.anchor(video_pts=0, video_rtp=0, video_t=1.0, audio_rtp=10**9, now=1.5)
-        self.assertEqual((c.pts(10**9), c.fallbacks), (45000, 1))
+        self.assertEqual((c.shared_base(0, 0, 10**9), c.fallbacks), (None, 1))
 
     def test_bad_mode(self):
         with self.assertRaises(ValueError):
             audio.AudioClock(16000, "wall")
 
-    def test_pts_before_anchor_is_none(self):
-        self.assertIsNone(audio.AudioClock(16000, "arrival").pts(0))
-
-    def test_shift_moves_the_pts(self):
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.shift(90)
-        self.assertEqual(c.pts(0), 90)
+    def test_pos_before_begin_is_none(self):
+        self.assertIsNone(audio.AudioClock(16000, "arrival").pos(0))
 
     # Task 5 review N1: one second in the 1/den units is TICKS * den, at every rate.
     def test_shared_bound_at_16k_accepts_the_bound_and_falls_back_one_past(self):
         c = audio.AudioClock(16000, "shared")                        # num 45, den 8: d = 45 * a - 8 * v
-        c.anchor(video_pts=0, video_rtp=0, video_t=0.0, audio_rtp=16000, now=7.0)       # d == 720000
-        self.assertEqual((c.fallbacks, c.pts(16000)), (0, 90000))
-        c = audio.AudioClock(16000, "shared")
-        c.anchor(video_pts=0, video_rtp=28, video_t=0.0, audio_rtp=16005, now=7.0)       # d == 720001
-        self.assertEqual((c.fallbacks, c.pts(16005)), (1, 7 * 90000))
+        self.assertEqual((c.shared_base(0, 0, 16000), c.fallbacks), (90000, 0))     # d == 720000
+        self.assertEqual((c.shared_base(0, 28, 16005), c.fallbacks), (None, 1))     # d == 720001
 
     def test_shared_bound_scales_with_the_rate(self):
         c = audio.AudioClock(44100, "shared")                        # num 100, den 49: the bound is 90000 * 49
-        c.anchor(video_pts=0, video_rtp=0, video_t=0.0, audio_rtp=44100, now=7.0)       # d == 4410000
-        self.assertEqual((c.fallbacks, c.pts(44100)), (0, 90000))
-        c = audio.AudioClock(44100, "shared")
-        c.anchor(video_pts=0, video_rtp=51, video_t=0.0, audio_rtp=44125, now=7.0)       # d == 4410001
-        self.assertEqual(c.fallbacks, 1)
+        self.assertEqual((c.shared_base(0, 0, 44100), c.fallbacks), (90000, 0))     # d == 4410000
+        self.assertEqual((c.shared_base(0, 51, 44125), c.fallbacks), (None, 1))     # d == 4410001
 
-    # Task 5 review N2: each step rule on its own.
-    def _stepped(self):
-        c = audio.AudioClock(16000, "arrival"); c.anchor(0, 0, 0.0, 0, 0.0); c.pts(0)
-        return c
-
-    def test_step_of_1000_samples_rebases(self):
-        c = self._stepped()
-        c.pts(1000)
-        self.assertEqual((c.rebases, c.needs_anchor), (1, True))
+    # Task 5 review N2, ported to D23 (rev 9 r3): each step rule on its own.
+    def test_step_of_1000_samples_is_one_frame(self):                # was: rebases (D23 takes it, residual -24)
+        c = self._begun()
+        self.assertEqual(c.pos(1000), FRAME)
+        self.assertEqual((c.rebases, c.needs_anchor, c.one, c.rmin, c.rmax), (0, False, 1, -24, 0))
 
     def test_step_under_the_lower_bound_rebases_even_when_near_a_frame_multiple(self):
-        c = self._stepped()                                          # 8 is within the jitter of 0 frames: only the bound rejects
-        c.pts(8)
-        self.assertEqual(c.rebases, 1)
+        c = self._begun()                                            # 8: residual -1016, beyond half a frame
+        self.assertIsNone(c.pos(8))
+        self.assertEqual((c.rebases, c.one), (1, 0))
 
     def test_step_at_the_lower_bound_is_a_step(self):
-        c = self._stepped()
-        self.assertEqual(c.pts(1008), round(1008 * 90000 / 16000))
-        self.assertEqual(c.rebases, 0)
+        c = self._begun()
+        self.assertEqual(c.pos(1008), round(1008 * 90000 / 16000))
+        self.assertEqual((c.rebases, c.one), (0, 0))
 
-    def test_step_off_a_frame_by_more_than_a_millisecond_rebases(self):
-        c = self._stepped()
-        c.pts(1024 + 17)
-        self.assertEqual(c.rebases, 1)
+    def test_step_off_a_frame_by_more_than_a_millisecond_is_one_frame(self):    # was: rebases (D23, residual +17)
+        c = self._begun()
+        self.assertEqual(c.pos(1024 + 17), FRAME)
+        self.assertEqual((c.rebases, c.one, c.rmax), (0, 1, 17))
 
     def test_whole_frame_steps_at_the_cap_are_steps_and_above_it_rebase(self):
         from ezviz_source.constants import SOCKET_TIMEOUT_S
         cap = int(SOCKET_TIMEOUT_S * 16000)
         ok = cap // 1024 * 1024                                      # the largest whole-frame step at or under the cap
-        c = self._stepped()
-        c.pts(ok)
+        c = self._begun()
+        c.pos(ok)
         self.assertEqual(c.rebases, 0)
-        c = self._stepped()
-        c.pts(ok + 1024)
+        c = self._begun()
+        self.assertIsNone(c.pos(ok + 1024))
         self.assertEqual(c.rebases, 1)
 
-    def test_shift_before_any_anchor_changes_nothing(self):
-        c = audio.AudioClock(16000, "arrival")
-        c.shift(12345)
-        self.assertIsNone(c.pts(0))
-        c.anchor(500, 0, 0.0, 0, 0.0)
-        self.assertEqual(c.pts(0), 500)
+    # D23
+    def test_tick10_steps_are_one_frame_each_with_no_rebase(self):
+        c = self._begun(SHAPES["tick10"](0))
+        got = [c.pos(SHAPES["tick10"](k)) for k in range(1, 2001)]
+        self.assertEqual({b - a for a, b in zip([0] + got, got)}, {FRAME})
+        self.assertEqual((c.rebases, c.zero, c.one, c.rmin, c.rmax), (0, 0, 2000, -128, 0))   # 960 or 1120: never whole
 
-    def test_anchor_after_a_rebase_clears_needs_anchor_and_sets_the_pts(self):
-        c = self._stepped()
-        c.pts(0x7000_0000)
-        self.assertTrue(c.needs_anchor)
-        c.anchor(1_000_000, 0, 0.0, 0x7000_0000, 0.0)
-        self.assertFalse(c.needs_anchor)
-        self.assertEqual([c.pts(0x7000_0000), c.pts(0x7000_0000 + 1024)], [1_000_000, 1_000_000 + FRAME])
+    def test_a_one_frame_step_across_the_wrap(self):                 # plan rev 9 Review Focus 1: cam2 wraps in 74.5 h
+        c = self._begun(2**32 - 480)
+        self.assertEqual((c.pos(480), c.pos(480 + 1120)), (FRAME, 2 * FRAME))   # 960 across the wrap, then 1120
+        self.assertEqual((c.rebases, c.one, c.rmin, c.rmax), (0, 2, -64, 32))
+
+    def test_a_residual_past_half_a_frame_rebases(self):
+        c = self._begun()
+        for k in range(1, 6):                                       # +100 each: 100..500, then 600 > 512
+            self.assertEqual(c.pos(1124 * k), k * FRAME)
+        self.assertIsNone(c.pos(1124 * 6))
+        self.assertEqual((c.rebases, c.one, c.rmax), (1, 5, 500))
+
+    def test_a_lost_frame_on_a_tick10_shape_rebases(self):
+        c = self._begun(SHAPES["tick10"](0))
+        for k in range(1, 50):
+            c.pos(SHAPES["tick10"](k))
+        self.assertIsNone(c.pos(SHAPES["tick10"](51)))              # frame 50 lost: the residual passes 512
+        self.assertEqual(c.rebases, 1)
+
+    def test_cam1_shape_positions_are_the_revision_7_rule_frame_for_frame(self):   # D23 is reached only where it declined
+        rnd = random.Random(3)
+        ts, c = [B], self._begun(B)
+        for _ in range(3000):
+            ts.append((ts[-1] + 1024 * rnd.choice((1, 1, 1, 2)) + rnd.randint(-16, 16)) % 2**32)
+        got = [c.pos(t) for t in ts[1:]]
+        want, p = [], 0
+        for a, b in zip(ts, ts[1:]):
+            p += round(((b - a) % 2**32) * 90000 / 16000)
+            want.append(p)
+        self.assertEqual((got, c.one, c.rebases), (want, 0, 0))
+
+    def test_a_90k_shape_still_rebases_on_every_frame(self):
+        c = self._begun(SHAPES["90k"](0))
+        for k in range(1, 20):
+            self.assertIsNone(c.pos(SHAPES["90k"](k)))
+            c.begin(SHAPES["90k"](k))
+        self.assertEqual((c.rebases, c.one), (19, 0))
+
+    def test_begin_resets_the_residual(self):
+        c = self._begun()
+        c.pos(1024 + 400)                                            # residual 400
+        c.begin(10**6)
+        self.assertEqual(c.pos(10**6 + 1024 + 400), FRAME)           # 400 again, not 800: no re-base
+        self.assertEqual((c.rebases, c.rmax), (0, 400))
 
 
 class Track(unittest.TestCase):
@@ -179,8 +268,11 @@ class Track(unittest.TestCase):
         self.assertEqual((t.status, t.counters()["late_meta"]), ("on", 1))
 
     def test_mutation_after_real_audio_is_silent_for_the_session(self):
-        t, _ = make_track_clock()
-        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
+        t, clk = make_track_clock(anchor_s=0.0)                     # a zero window: the first frame is written
+        t.start((16000, 1), 0); t.on_video(0, 0, False)
+        self.assertEqual(t.on_audio(b"\x01", 0), [])                   # at the fill's PTS: dropped (start)
+        clk.t += 0.064
+        self.assertEqual(len(t.on_audio(b"\x01", 1024)), 1)
         t.on_meta((8000, 1)); t.on_meta((16000, 1))
         self.assertEqual((t.status, t.counters()["drops"]["mutation"]), ("silent", 1))
 
@@ -191,25 +283,22 @@ class Track(unittest.TestCase):
         self.assertEqual([p for _, p in t.on_video(113040, 2070, False)], [95760, 101520, 107280, 113040])
         self.assertEqual(t.on_video(116000, 2340, False), [])                  # never past the latest video PTS
 
-    def test_first_real_frame_after_silence_snaps_forward(self):   # A3 m5: no overlap with the last silent frame
-        t, clk = make_track_clock()
-        t.start((16000, 1), 90000)
-        t.on_video(90000, 0, False)                                            # silent frame at 90000
-        self.assertEqual(t.on_audio(b"\x01", 1000), [(aac.adts_header(1, 16000, 1) + b"\x01", 90000 + FRAME)])
-        clk.t += 0.064
-        self.assertEqual([p for _, p in t.on_audio(b"\x02", 2024)], [90000 + 2 * FRAME])
-        self.assertEqual(t.counters()["rebases"], 1)
-
     def test_long_gap_fills_without_backlog(self):              # Review Focus 2
         t, clk = make_track_clock()
-        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
-        widest = 0
-        for k in range(1, 25 * 120 + 1):                         # 120 s of video, no audio after the first frame
+        t.start((16000, 1), 0)
+        for k in range(40):                                      # 2.5 s of video and audio: the window closes at 1 s
+            clk.t = 100.0 + 0.064 * k
+            v = round(0.064 * k * 90000)
+            t.on_video(v, v, False)
+            t.on_audio(b"\x01", 1024 * k)
+        self.assertGreater(t.counters()["frames"], 0)
+        widest, v = 0, round(0.064 * 39 * 90000)
+        for k in range(1, 25 * 120 + 1):                         # 120 s of video, no audio
             clk.t += 0.04
-            widest = max(widest, len(t.on_video(k * 3600, k * 3600, False)))
+            widest = max(widest, len(t.on_video(v + k * 3600, k * 3600, False)))
         self.assertLessEqual(widest, 17)                         # gap_s (1 s) worth of frames plus one: no backlog burst
         c = t.counters()
-        self.assertAlmostEqual(c["silent"], 120 * 16000 / 1024, delta=20)
+        self.assertAlmostEqual(c["silent"], 120 * 16000 / 1024, delta=40)
         self.assertEqual(c["gaps"], 1)
         self.assertLessEqual(abs(c["skew_ms"]), 64)
 
@@ -231,53 +320,146 @@ class Track(unittest.TestCase):
         self.assertEqual(t.on_audio(b"\x01", 0), [])
         self.assertEqual(t.counters()["drops"], {"nometa": 1})
 
-    def test_real_audio_resumes_after_a_gap_re_anchored_without_overlap(self):     # review m1
-        t, clk = make_track_clock()
-        t.start((16000, 1), 0); t.on_video(0, 0, False); t.on_audio(b"\x01", 0)
-        fill = []
-        for k in range(1, 51):                                   # 2 s of video, no audio: the gap opens after 1 s
-            clk.t += 0.04
-            fill += t.on_video(k * 3600, k * 3600, False)
-        self.assertEqual(t.counters()["gaps"], 1)
-        last_silent = fill[-1][1]
-        out = t.on_audio(b"\x02", 777777)                        # resumed audio, an unrelated RTP clock
-        self.assertEqual(len(out), 1)
-        self.assertGreaterEqual(out[0][1], last_silent + FRAME)  # re-anchored on the latest video, no overlap
-        self.assertLess(out[0][1], last_silent + 4 * FRAME)
-        for k in range(51, 56):                                  # 0.2 s more of video: the fill has stopped
-            clk.t += 0.04
-            self.assertEqual(t.on_video(k * 3600, k * 3600, False), [])
-        self.assertEqual([p for _, p in t.on_audio(b"\x03", 777777 + 1024)], [out[0][1] + FRAME])
-        self.assertEqual(t.counters()["gaps"], 1)
+    def test_written_pts_strictly_increase_and_tile_through_every_handover(self):     # rev 5 I6, review m1; D26
+        for kw in ({}, {"gap": (10.0, 12.5)}, {"first_late": 0.255}, {"hold": True}, {"lost": 150}):
+            with self.subTest(**kw):
+                _, out, c = session("tick10", seconds=30, **kw)
+                self.assertTrue(all(b > a for a, b in zip(out, out[1:])))
+                self.assertEqual(c["drops"].get("late", 0), 0)
+                self.assertEqual(c["frames"] + sum(c["drops"].values()), c["fed"])   # R4: no frame lost uncounted
 
-    def test_fill_after_real_audio_starts_one_frame_after_the_last_real_frame(self):   # rev 5, review I6
-        t, clk = make_track_clock()
-        t.start((16000, 1), 0); t.on_video(0, 0, False)
-        reals = []
-        for k in range(10):                                      # 10 real frames, one every 64 ms
-            reals += [p for _, p in t.on_audio(b"\x01", 1024 * k)]
-            clk.t += 0.064
-            v = round(clk.t * 90000)
-            self.assertEqual(t.on_video(v, v, False), [])        # real audio flowing: no fill
-        fill = []
-        for k in range(1, 51):                                   # 2 s of video, no audio: the gap opens after 1 s
-            clk.t += 0.04
-            v = round(clk.t * 90000)
-            fill += [p for _, p in t.on_video(v, v, False)]
-        self.assertEqual(fill[0], reals[-1] + FRAME)             # the handover: no overlap, no hole
-        self.assertEqual({b - a for a, b in zip(fill, fill[1:])}, {FRAME})
-        self.assertEqual({b - a for a, b in zip(reals, reals[1:])}, {FRAME})
+    def test_real_audio_resumes_after_a_gap_through_a_new_window(self):          # review m1, D26
+        err, out, c = session("1024", seconds=30, gap=(10.0, 12.5))
+        self.assertEqual((c["gaps"], c["windows"]), (1, 2))
+        self.assertLess(abs(lip(err, 15, 25) - lip(err, 2, 9.9)), 2)
+        self.assertEqual(set(t for t in err if 10.0 <= t < 13.5), set())          # the gap, then its 1-s window
 
-    def test_never_backwards(self):                             # Review Focus 4
+    def test_a_video_rebase_opens_a_window(self):                 # Review Focus 4; D26
         t, clk = make_track_clock()
-        t.start((16000, 1), 90000); t.on_video(90000, 0, False)
-        first = t.on_audio(b"\x01", 1000)
-        self.assertEqual(t.on_audio(b"\x02", 1000), [])          # the same timestamp again: late, dropped
-        clk.t -= 0.5                                             # an arrival anchor that would land 0.5 s earlier
-        t.on_video(90000, 0, True)                               # a video re-base: the audio re-anchors
-        again = t.on_audio(b"\x03", 99999)
-        self.assertGreater(again[0][1], first[0][1])
-        self.assertEqual(t.counters()["drops"]["late"], 1)
+        t.start((16000, 1), 90000)
+        for k in range(30):                                      # 1.9 s: the first window closes
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            t.on_audio(b"\x01", 1024 * k)
+        written = t.counters()["frames"]
+        self.assertGreater(written, 0)
+        clk.t += 0.064
+        t.on_video(90000 + 5760 * 30, 0, True)                   # a video re-base
+        self.assertEqual(t.on_audio(b"\x02", 1024 * 30), [])     # watched, not written
+        self.assertEqual(t.counters()["drops"]["window"], 16 + 1)
+
+    # D26: the start lateness (A6 C1) and the ratchet (D23)
+    def test_a_late_first_frame_does_not_reach_the_session(self):
+        for shape, mode in (("1024", "arrival"), ("tick10", "arrival"), ("1024sh", "shared"), ("1024sh", "arrival")):
+            on_time = lip(session(shape, mode)[0])
+            for late in (0.142, 0.255):
+                with self.subTest(shape=shape, mode=mode, late=late):
+                    err, out, c = session(shape, mode, first_late=late)
+                    self.assertLess(abs(lip(err) - on_time), 2)
+                    self.assertEqual((c["windows"], c["rebases"], c["zero"]), (1, 0, 0))
+
+    def test_a_late_first_picture_does_not_move_the_sound(self):
+        on_time = lip(session("1024")[0])
+        self.assertLess(abs(lip(session("1024", vlate=0.255)[0]) - on_time), 2)
+
+    def test_the_anchor_holds_under_40_ms_of_arrival_jitter(self):
+        err, _, c = session("1024", jitter=0.040)
+        self.assertLess(abs(lip(err)), 5)
+
+    def test_a_hold_does_not_ratchet_the_sound(self):            # D23's ratchet test, on the D26 track
+        err, _, c = session("tick10", seconds=40, hold=True)
+        self.assertLess(abs(lip(err, 11, 19) - lip(err, 2, 9.9)), 1)
+        self.assertLess(abs(lip(err, 31, 39) - lip(err, 2, 9.9)), 1)
+        self.assertEqual(c["rebases"], 0)
+
+    def test_an_on_time_cam1_session_counts_nothing_absorbed(self):   # rev 9 r3: the prototype's zero=1 slip
+        err, out, c = session("1024")
+        self.assertEqual((c["zero"], c["one"], c["rebases"], c["windows"], c["rmin"], c["rmax"]), (0, 0, 0, 1, 0, 0))
+        self.assertEqual(c["drops"].get("late", 0), 0)
+        self.assertLessEqual(c["anchor_ms"], 1)
+
+    def test_tick10_counts_its_one_frame_steps(self):
+        _, _, c = session("tick10")
+        self.assertEqual((c["zero"], c["rebases"], c["rmin"], c["rmax"]), (0, 0, -128, 0))
+        self.assertGreater(c["one"], 300)
+
+    def test_the_pair_shape_drops_half_and_counts_zero(self):    # A6 I1
+        _, _, c = session("pair")
+        self.assertGreater(c["zero"], 200)
+        self.assertGreater(c["drops"]["late"], 200)
+
+    def test_the_window_watches_one_second_and_drops_behind_the_floor(self):
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        wrote = []
+        for k in range(20):
+            clk.t = 100.0 + 0.064 * k
+            v = 90000 + 5760 * k
+            t.on_video(v, v, False)
+            wrote += t.on_audio(b"\x01", 1024 * k)
+        c = t.counters()
+        self.assertEqual(c["drops"]["window"], 16)               # frames 0-15 arrive inside the first second
+        self.assertEqual(c["windows"], 1)
+        self.assertEqual(len(wrote) + c["drops"].get("start", 0), 4)
+        self.assertGreaterEqual(wrote[0][1], 90000 + 5760 * 16)   # never at or behind the fill
+
+    def test_a_frame_less_than_one_frame_past_the_last_pts_is_dropped(self):   # plan review M4: the floor is last + frame
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        for k in range(20):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            t.on_audio(b"\x01", 1024 * k)
+        last = t._last_pts
+        clk.t += 0.064
+        self.assertEqual(t.on_audio(b"\x02", 1024 * 19 + 1008), [])   # a whole step 16 samples short: last + 5670 ticks
+        self.assertEqual(t.counters()["drops"].get("late"), 1)
+        self.assertEqual(t._last_pts, last)
+
+    def run_late_window(self, on_time_from):
+        """Audio 50 ms late until frame on_time_from, then on time; pictures on time throughout."""
+        t, clk = make_track_clock()
+        t.start((16000, 1), 90000)
+        for k in range(on_time_from + 20):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(90000 + 5760 * k, 5760 * k, False)
+            clk.t += 0.05 if k < on_time_from else 0.0
+            t.on_audio(b"\x01", 1024 * k)
+        return t.counters()
+
+    def test_anchor_ms_reads_the_check_period_after_the_window(self):   # plan review M5: D27's window + 10 s
+        self.assertEqual(self.run_late_window(20)["anchor_ms"], 50)     # on time 0.2 s after the commit: counted
+        self.assertEqual(self.run_late_window(180)["anchor_ms"], 0)     # on time only past the 10 s: not counted
+
+    def test_a_window_whose_audio_stops_starts_over(self):
+        t, clk = make_track_clock()
+        t.start((16000, 1), 0)
+        for k in range(5):                                       # 0.3 s of audio, then 2 s of video only
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(5760 * k, 5760 * k, False)
+            t.on_audio(b"\x01", 1024 * k)
+        for k in range(5, 40):
+            clk.t = 100.0 + 0.064 * k
+            t.on_video(5760 * k, 5760 * k, False)
+        clk.t += 0.064
+        self.assertEqual(t.on_audio(b"\x02", 10**6), [])        # opens a new window, not a stale commit
+        self.assertEqual((t.counters()["windows"], t.counters()["gaps"]), (0, 0))
+
+    def test_anchor_ms_reports_a_late_anchor(self):
+        t, clk = make_track_clock()
+        t._estimate = lambda w: round(90000 * (w["min_a"] - w["min_v"]))
+        err, _, c = session("1024", track=t)
+        self.assertLessEqual(c["anchor_ms"], 1)
+        t2, _ = make_track_clock()
+        real = t2._estimate
+        calls = []
+
+        def late_once(w):
+            calls.append(1)
+            return real(w) + (4500 if len(calls) == 1 else 0)    # the committed anchor 50 ms late
+        t2._estimate = late_once
+        _, _, c2 = session("1024", track=t2)
+        self.assertEqual(c2["anchor_ms"], 50)
 
 
 if __name__ == "__main__":

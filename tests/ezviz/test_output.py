@@ -288,7 +288,9 @@ SWITCH_ON = ["/f", "-hide_banner", "-loglevel", "error", "-analyzeduration", "50
 
 
 def track():
-    return audio.AudioTrack(16000, 1, "arrival", 1.0)
+    """A track whose D26 window closes at the first real frame and whose clock stands still (rev 9): the anchor is then
+    the latest picture's PTS exactly, so a frame at the fill's PTS is dropped (`start`) and the next one is written."""
+    return audio.AudioTrack(16000, 1, "arrival", 1.0, now=lambda: 100.0, anchor_s=0.0)
 
 
 class AudioOutput(unittest.TestCase):
@@ -336,8 +338,9 @@ class AudioOutput(unittest.TestCase):
         ts = b"".join(got)
         self.assertEqual(pmt_entries(ts)[0], [(0x24, 0x0100), (0x0F, 0x0101)])
         self.assertEqual([e["pts"] for e in audio_pes(ts)[0]], [90000])      # silence from the IDR's PTS (A3 I4)
-        o.write_audio(b"\x01" * 9, 16000)
-        self.assertEqual([e["pts"] for e in audio_pes(b"".join(got))[0]], [90000, 95760])   # snapped (A3 m5)
+        o.write_audio(b"\x01" * 9, 16000)                                    # at the fill's PTS: dropped (D26)
+        o.write_audio(b"\x01" * 9, 17024)
+        self.assertEqual([e["pts"] for e in audio_pes(b"".join(got))[0]], [90000, 95760])   # never over the fill
         self.assertEqual(o.audio_status, "on")
 
     def test_silence_follows_each_au(self):                                  # no 0x43: audio=silent, same track
@@ -355,7 +358,8 @@ class AudioOutput(unittest.TestCase):
         o.write_au(IDR, True, 0)                                             # no 0x43 yet: silent
         self.assertEqual(o.audio_status, "silent")
         o.audio_meta((16000, 1))
-        o.write_audio(b"\x01" * 9, 16000)
+        o.write_audio(b"\x01" * 9, 16000)                                    # dropped at the fill's PTS (D26)
+        o.write_audio(b"\x01" * 9, 17024)
         self.assertEqual(o.audio_status, "on")
         pes = audio_pes(b"".join(got))[0]
         self.assertEqual([e["es"] for e in pes][1:], [aac.adts_header(9, 16000, 1) + b"\x01" * 9])   # one real PES
@@ -395,7 +399,8 @@ class AudioOutput(unittest.TestCase):
         def run():
             t0 = time.monotonic()
             try:
-                o.write_audio(bytes(8000), 1024)                              # one ~8.4 KB PES into a 4 KiB pipe
+                o.write_audio(bytes(8000), 1024)                              # dropped at the fill's PTS (D26)
+                o.write_audio(bytes(8000), 2048)                              # one ~8.4 KB PES into a 4 KiB pipe
                 res["ok"] = time.monotonic() - t0
             except BaseException as e:            # noqa: BLE001 - the test inspects it
                 res["exc"], res["t"] = e, time.monotonic() - t0
