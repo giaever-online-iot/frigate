@@ -1,5 +1,7 @@
 """W-25 K2 check, the pure parts (plan Task 12b, spec §7.1). No go2rtc, no camera."""
 import _path  # noqa: F401
+import itertools
+import json
 import os
 import subprocess
 import sys
@@ -28,8 +30,11 @@ MEDIAS_ON = ["audio, recvonly, MPEG4-GENERIC/16000", "video, recvonly, H265"]
 REF = (1920, 1080, 25.0)
 
 
-def sess(log=ON_LOG, medias=MEDIAS_ON, published="on", frames10=250):
-    return {**k.input_streams(log), "medias": medias, "published": published, "frames10": frames10}
+AUD = {"skew_ms": -8, "anchor_ms": 3, "rebases": 0, "one": 0, "zero": 0, "windows": 1}
+
+
+def sess(log=ON_LOG, medias=MEDIAS_ON, published="on", frames10=250, aud=AUD):
+    return {**k.input_streams(log), "medias": medias, "published": published, "frames10": frames10, "aud": aud}
 
 
 class InputStreams(unittest.TestCase):
@@ -54,13 +59,33 @@ class InputStreams(unittest.TestCase):
 
 
 class Judge(unittest.TestCase):
+    def test_aud(self):                                      # W-25 rev 9: spec D27, D28, S4; review r2
+        self.assertEqual(k.judge(sess(aud={**AUD, "anchor_ms": 40}), "on", REF, ("on",)), [])
+        self.assertEqual(k.judge(sess(aud={**AUD, "anchor_ms": 41}), "on", REF, ("on",)), ["anchor_ms"])
+        self.assertEqual(k.judge(sess(aud=None), "on", REF, ("on",)), ["unread"])   # r2: no aud is not a pass
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), ["aud"])
+
+    def test_aud_of(self):
+        end = {"t": 1.0, "ev": "stop", "dur": 9.0, "aud": AUD}
+        self.assertEqual(k.aud_of([{"t": 0.5, "ev": "published"}, end]), AUD)
+        self.assertIsNone(k.aud_of([{"t": 0.5, "ev": "published"}]))               # no end record (F3: rc -14)
+        self.assertIsNone(k.aud_of([{**end, "aud": {**AUD, "zero": "0"}}]))      # not integers: unread
+        self.assertIsNone(k.aud_of([{**end, "aud": {"anchor_ms": 3}}]))          # not the six keys
+        self.assertEqual(k.aud_of([end, {**end, "aud": {**AUD, "anchor_ms": 99}}, {"t": 2.0, "ev": "logout"}])["anchor_ms"],
+                         99)                                                  # the last end record's; a logout is none
+
+    def test_fmt_gives_the_aud_numbers(self):
+        line = k.fmt("cam1", 1, 5, "on", sess(), REF, [])
+        self.assertIn(" aud=anchor_ms:3,skew_ms:-8,rebases:0,one:0,zero:0,windows:1 ok", line)
+        self.assertIn(" aud=- ok", k.fmt("cam1", 1, 5, "off", sess(OFF_LOG, aud=None), REF, []))
+
     def test_a_good_session_on_and_off(self):
         self.assertEqual(k.judge(sess(), "on", REF, ("on",)), [])
-        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off"), "off", REF, ("off",)), [])
+        self.assertEqual(k.judge(sess(OFF_LOG, ["video, recvonly, H265"], "off", aud=None), "off", REF, ("off",)), [])
 
     def test_each_failure_is_named(self):
         self.assertEqual(k.judge(sess(OFF_LOG), "on", REF, ("on",)), ["audio"])             # the probe missed it
-        self.assertEqual(k.judge(sess(), "off", REF, ("off",)), ["audio", "medias", "published"])
+        self.assertEqual(k.judge(sess(aud=None), "off", REF, ("off",)), ["audio", "medias", "published"])
         self.assertEqual(k.judge(sess(), "on", (1280, 720, 25.0), ("on",)), ["video"])
         self.assertEqual(k.judge(sess(), "on", (1920, 1080, 15.0), ("on",)), ["video"])
         self.assertEqual(k.judge(sess(ON_LOG + "Could not find codec parameters\n"), "on", REF, ("on",)), ["nocodec"])
@@ -76,6 +101,57 @@ class Frames(unittest.TestCase):
         self.assertEqual(k.frames_in_10s(fc), 250)
         self.assertEqual(k.frames_in_10s(""), 0)
 
+
+
+class FakeProc:                                  # Popen's stand-in: running until communicate()/wait(), then exited
+    pid = 0
+
+    def __init__(self, *a, **kw):
+        self.done = False
+
+    def poll(self):
+        return 0 if self.done else None
+
+    def communicate(self, timeout=None):
+        self.done = True
+        return b"", None
+
+    def wait(self, timeout=None):
+        self.done = True
+        return 0
+
+
+class Session(unittest.TestCase):
+    """Review I1 (plan rev 9 r2): session()'s own `aud` read, with the ledger a real file and no process started."""
+
+    def run_session(self, lines):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            work, lp = Path(d), Path(d) / "ledger"
+            (work / "g.yaml").write_text("api: API_PORT rtsp: RTSP_PORT\n")
+            (work / "ff.1.log").write_text(ON_LOG)
+            now = k.time.time()
+            lp.write_text("".join(json.dumps({**r, "t": now + dt}) + "\n" for dt, r in lines))
+            with mock.patch.object(k.subprocess, "Popen", FakeProc), mock.patch.object(k.os, "killpg"), \
+                    mock.patch.object(k, "medias", return_value=MEDIAS_ON), \
+                    mock.patch.object(k, "reference", return_value=REF), \
+                    mock.patch.object(k, "frames_in_10s", return_value=250), \
+                    mock.patch.object(k.time, "sleep"), \
+                    mock.patch.object(k.time, "monotonic", side_effect=itertools.count(0, 10)):   # each wait: 10 s
+                return k.session({"g": "g", "ff": "ff", "fp": "fp"}, work, "cam1", lp, {})
+
+    def test_the_sessions_end_record_aud_is_read_and_judged(self):
+        old = dict(AUD, anchor_ms=99)
+        s, ref, evs = self.run_session([(-30, {"ev": "stop", "aud": old}),            # an older session's end
+                                        (1, {"ev": "published", "audio": "on"}), (2, {"ev": "stop", "aud": AUD})])
+        self.assertEqual(s["aud"], AUD)
+        self.assertEqual(evs, ["published", "stop"])
+        self.assertEqual(k.judge(s, "on", ref, ("on",)), [])
+
+    def test_a_session_without_its_own_end_record_is_unread_not_the_older_sessions(self):
+        s, ref, _ = self.run_session([(-30, {"ev": "stop", "aud": AUD}), (1, {"ev": "published", "audio": "on"})])
+        self.assertIsNone(s["aud"])
+        self.assertEqual(k.judge(s, "on", ref, ("on",)), ["unread"])
 
 CHILD = """
 import os, signal, sys
