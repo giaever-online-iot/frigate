@@ -198,6 +198,56 @@ class FakeCamAudio(unittest.TestCase):
         self.assertIn((16000, 1), rates)
         self.assertEqual(rates[-1], (8000, 1))
 
+    def timed(self, seconds, **kw):                                         # W-25 rev 9: (arrival, packet)
+        s = self.server(real_shape=True, audio=self.tone_file(), **kw)
+        out, end = [], time.monotonic() + seconds
+        with open_stream(s.port) as st:
+            t0 = time.monotonic()
+            for pkt in st.iter_packets(max_packets=100000):
+                out.append((time.monotonic() - t0, lib.parse_rtp_packet(pkt.body[4:], idmx=True)))
+                if time.monotonic() >= end:
+                    break
+        return out
+
+    def test_audio_steps_tick10_is_cam2s_stand_in(self):                   # spec S2 (rev 9), findings GB2 a
+        _, pkts = self.bodies(3, audio_steps="tick10")
+        ts = [p.timestamp for p in pkts if p.payload_type == 104]
+        steps = [(b - a) & 0xFFFFFFFF for a, b in zip(ts, ts[1:])]
+        self.assertEqual(set(steps), {960, 1120})
+        self.assertEqual(ts[0], fakecam.AUDIO_TS_BASE)
+        self.assertEqual(ts[5] - ts[0], 5 * 1024)                          # the 10-ms tick holds the frame count
+
+    def test_audio_first_late_holds_the_first_frames_then_sends_them_in_order(self):   # spec S2: 255 ms, 142 ms
+        got = self.timed(2, audio_first_late=0.255)
+        aud = [(t, p.timestamp) for t, p in got if p.payload_type == 104]
+        self.assertGreaterEqual(aud[0][0], 0.24)
+        self.assertEqual([ts for _, ts in aud], sorted(ts for _, ts in aud))
+        burst = [t for t, ts in aud if (ts - fakecam.AUDIO_TS_BASE) // 1024 < 4]   # due at 0, 64, 128, 192 ms
+        self.assertEqual(len(burst), 4)
+        self.assertLess(burst[-1] - burst[0], 0.03)                        # held, then sent together
+        pic0 = [t for t, p in got if p.payload_type == 96][0]             # pictures are not held: the first comes
+        self.assertGreater(aud[0][0] - pic0, 0.15)                         # well before the audio (hold 0.255 s)
+
+    def test_hold_stops_everything_then_sends_it_in_order(self):            # spec S2: cam2 with the 0.5-s hold
+        got = self.timed(3, holds=[(1.0, 0.5)])
+        gaps = [(b[0] - a[0], a[0]) for a, b in zip(got, got[1:])]
+        g, at = max(gaps)
+        self.assertGreater(g, 0.4)
+        self.assertAlmostEqual(at - got[0][0], 1.0, delta=0.1)              # from the first packet: the camera's start
+        aud = [p.timestamp for _, p in got if p.payload_type == 104]
+        self.assertEqual(aud, sorted(aud))
+
+    def test_rev9_options_reach_the_server(self):                          # the CLI, as serve-ezviz-audio's S2 uses it
+        from unittest import mock
+        got = {}
+        with mock.patch.object(fakecam, "Server", side_effect=lambda *a, **kw: got.update(kw) or (_ for _ in ()).throw(
+                SystemExit(9))):
+            with self.assertRaises(SystemExit):
+                fakecam.main(["--code", "x", "--es", "f", "--real-shape", "--audio", "a", "--audio-steps", "tick10",
+                              "--audio-first-late", "0.142", "--hold", "10.045:0.5", "--hold", "30:1"])
+        self.assertEqual((got["audio_steps"], got["audio_first_late"], got["holds"]),
+                         ("tick10", 0.142, [(10.045, 0.5), (30.0, 1.0)]))
+
     def test_audio_shared_uses_the_video_epoch(self):
         _, pkts = self.bodies(3, audio_shared=True)
         v = [p for p in pkts if p.payload_type == 96][0].timestamp

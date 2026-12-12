@@ -190,7 +190,8 @@ class Server:
                  stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
-                 bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0):
+                 bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0,
+                 audio_steps: str = "1024", audio_first_late: float = 0.0, holds=()):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -213,6 +214,11 @@ class Server:
         self.desc43_sessions = list(desc43_sessions)  # W-25 Task 11: media session n sends the 0x43 iff entry n is 1
         self.logout_mode = logout_mode                # W-34 D8/D11: ack (field_8 1), nak (field_8 0), silent, close
         self.slow_steps_s = slow_steps_s              # W-34 D14: a pause before each bare control reply
+        if audio_steps not in AUDIO_STEPS:
+            raise ValueError(audio_steps)
+        self.audio_steps = audio_steps                # W-25 rev 9 (spec S2): the audio RTP step shape
+        self.audio_first_late = audio_first_late      # the audio due before t0 + this is held until then, in order
+        self.holds = [tuple(h) for h in holds]        # (at, len): every event due in [at, at + len) is sent at at + len
         self._stats = {"connects": 0, "logins_ok": 0, "logins_rejected": 0, "keepalives": 0, "media_sessions": 0,
                        "attempt_on_disk_at_accept": [], "no_video_at": None, "logouts": 0}
         if self.audio_aus:                            # only then, so the reject test's exact key list stays
@@ -452,8 +458,12 @@ class Server:
                         self._stats["no_video_at"] = time.time()
                         self._write_stats_locked()
                 t_pic = float("inf") if gone else t0 + k / self.fps
-                t_aud = t0 + j * AAC_SAMPLES / AAC_RATE
-                self._stop.wait(max(0.0, min(t_pic, t_aud) - time.monotonic()))
+                t_aud = max(t0 + j * AAC_SAMPLES / AAC_RATE, t0 + self.audio_first_late)
+                due = min(t_pic, t_aud)
+                for a, n in self.holds:                                   # a TCP hold: nothing goes out, then all
+                    if a <= due - t0 < a + n:
+                        due = t0 + a + n
+                self._stop.wait(max(0.0, due - time.monotonic()))
                 if t_pic <= t_aud:
                     out, seq = self._real_shape_picture(k, seq, audio=True, send43=send43)
                     sock.sendall(out)
@@ -464,7 +474,7 @@ class Server:
                     sent += 1
                     body = rfc3640_body(self.audio_aus[j % len(self.audio_aus)],
                                         bad=bool(self.bad_aac_every) and sent % self.bad_aac_every == 0)
-                    ts = (0 if self.audio_shared else AUDIO_TS_BASE) + j * AAC_SAMPLES
+                    ts = ((0 if self.audio_shared else AUDIO_TS_BASE) + AUDIO_STEPS[self.audio_steps](j)) % 2**32
                     sock.sendall(media_frame(j, ts, True, body, pt=104))
                     with self._lock:
                         self._stats["audio_bodies"] += 1
@@ -494,6 +504,18 @@ class Server:
         if not audio:
             out += media_frame(k, k * 320, True, b"\xd5" * 160, pt=104)    # audio-like, 8 kHz clock
         return out, seq + len(pkts)
+
+
+AUDIO_STEPS = {                                    # W-25 rev 9: frame j's offset in samples from the audio epoch
+    "1024": lambda j: j * AAC_SAMPLES,                 # cam1 (GB)
+    "tick10": lambda j: 160 * ((64 * j) // 10),        # cam2: findings GB2 a stand-in, UNVERIFIED until the repeat
+}
+
+
+def hold(v: str) -> tuple:
+    """--hold AT:LEN."""
+    a, n = (float(x) for x in v.split(":"))
+    return a, n
 
 
 def desc43_sessions(v: str) -> list:
@@ -533,6 +555,12 @@ def parse_args(argv=None):
     ap.add_argument("--bad-aac-every", type=int, default=0, help="every Nth PT-104 body has AU-headers-length 32")
     ap.add_argument("--desc43-sessions", type=desc43_sessions, default=[], metavar="1,0,1",
                     help="with --audio: per media session, send the 0x43 (1) or not (0); past the list, its last value")
+    ap.add_argument("--audio-steps", choices=sorted(AUDIO_STEPS), default="1024",
+                    help="W-25 rev 9: the audio RTP step shape (tick10: cam2's 10-ms stamping tick)")
+    ap.add_argument("--audio-first-late", type=float, default=0.0, metavar="S",
+                    help="hold the audio due before S s after the media start, then send it in order")
+    ap.add_argument("--hold", type=hold, action="append", default=[], metavar="AT:LEN",
+                    help="send nothing (pictures or audio) from AT s for LEN s, then everything due, in order (repeatable)")
     ap.add_argument("--click-at", type=float,
                     help="informational: the test generated clip and tone with a click at S s (fixtures.make_av_click)")
     lo = ap.add_mutually_exclusive_group()           # W-34 D8/D11: the reply to a logout frame
@@ -559,7 +587,8 @@ def main(argv=None) -> int:
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                  no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
-                 desc43_sessions=a.desc43_sessions, logout_mode=a.logout_mode, slow_steps_s=a.slow_steps_s)
+                 desc43_sessions=a.desc43_sessions, logout_mode=a.logout_mode, slow_steps_s=a.slow_steps_s,
+                 audio_steps=a.audio_steps, audio_first_late=a.audio_first_late, holds=a.hold)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")
