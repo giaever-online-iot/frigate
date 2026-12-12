@@ -199,7 +199,14 @@ class AudioDiag:
     steps: "1024" counts every RTP step within +-(rate // 1000) samples of 1024, "other" every other step, and "jitter"
     is a SEPARATE count, a subset of "1024": those steps whose arrival gap was over half a frame off nominal. One late
     packet shows as two jitter counts (the long gap before it and the short one after it).
-    close() ends the decoder child and is idempotent; the caller runs it on every exit path, result() runs it too."""
+    close() ends the decoder child and is idempotent; the caller runs it on every exit path, result() runs it too.
+    W-25 rev 9 (spec D25, D26, review r1): steps.top/min/max are the signed step values; d23 runs the helper's own
+    AudioClock (arrival, begun at the first frame after a picture, begun again after each re-base) over the stamps:
+    rebases, zero, one, the residual's range, resid_med (first and last 10 s), slope (samples a second, least squares
+    pooled over the segments between re-bases), to512_h (hours until the last segment's fit reaches +-512, at most
+    999) and round, spec 13's rounding alternative over the same stamps (drops: a step of 0 frames or fewer; holes: 2 or
+    more). start gives first_ms (skew720 first - first_med, in ms) and the helper's own AudioTrack's D26 window run
+    over the arrival times: anchor_ms, windows."""
 
     def __init__(self, ffmpeg):
         from ezviz_source import aac, annexb, output
@@ -213,6 +220,16 @@ class AudioDiag:
         self.skew = []                                              # (t, skew720) per audio frame after a picture
         self.idr_ts = []
         self.proc, self.frames, self.errors, self._threads = None, 0, 0, []
+        from ezviz_source import audio, constants as C
+        self.signed = Counter()                                     # every step value, signed int32 (D25)
+        self.clock = None                                           # d23: the helper's AudioClock
+        self.seg = []                                               # d23: [(t, residual)] per segment between re-bases
+        self.rnd = None                                             # spec 13: (first stamp, unwrapped, last index)
+        self.rdrops = self.rholes = 0
+        self.now = 0.0
+        self.track = audio.AudioTrack(C.AUDIO_RATE, C.AUDIO_CHANNELS, "arrival", C.AUDIO_GAP_S, now=lambda: self.now)
+        self.audio = audio
+        self.v0 = None                                              # the first IDR's RTP stamp: the track's PTS 0
 
     @staticmethod
     def _desc_len(ext: bytes) -> int:
@@ -264,6 +281,18 @@ class AudioDiag:
             self.first["aac_s"] = t
         if self.last_ts is not None:
             step = (ts - self.last_ts) & 0xFFFFFFFF
+            sstep = step - (1 << 32) if step >= 1 << 31 else step
+            self.signed[sstep] += 1
+            if self.rnd is not None:                                # spec 13: round((stamp - first) / 1024)
+                first, run, last = self.rnd
+                run += sstep
+                idx = round(run / aac.SAMPLES_PER_FRAME)
+                if idx - last <= 0:
+                    self.rdrops += 1
+                else:
+                    self.rholes += idx - last >= 2
+                    last = idx
+                self.rnd = (first, run, last)
             rate = self.route.meta[0] if self.route.meta else 16000
             nominal = aac.SAMPLES_PER_FRAME
             if abs(step - nominal) <= rate // 1000:                 # spec 5.2: a step is 1024 within +-1 ms of samples
@@ -273,6 +302,21 @@ class AudioDiag:
             else:
                 self.steps["other"] += 1
         self.last_ts, self.last_t = ts, t
+        if self.v is not None:                                      # d23 from the first frame after a picture
+            if self.clock is None:
+                self.clock = self.audio.AudioClock(self.route.meta[0] if self.route.meta else 16000, "arrival")
+                self.clock.begin(ts)
+                self.seg.append([(t, 0)])
+                self.rnd = (ts, 0, 0)
+            elif self.clock.pos(ts) is None:
+                self.clock.begin(ts)
+                self.seg.append([(t, 0)])
+            else:
+                self.seg[-1].append((t, self.clock.resid))
+        if self.v0 is not None:                                     # D26's window, the helper's own track
+            self.now = t
+            self.track.on_meta(self.route.meta)
+            self.track.on_audio(au, ts)
         if self.v is not None:                                      # 45a - 8v in 720 kHz units, the library's wrap, then
             wrap = ((45 * ts - 8 * self.v[0] + 2 ** 31) % 2 ** 32) - 2 ** 31      # the arrival term (m3)
             self.skew.append((t, round(wrap - 720000 * (t - self.v[1]))))
@@ -286,10 +330,28 @@ class AudioDiag:
 
     def video(self, t: float, rtp_ts: int, idr: bool) -> None:
         self.v = (rtp_ts, t)
+        if idr and self.v0 is None:
+            self.v0 = rtp_ts
+            self.now = t
+            self.track.start(self.route.meta, 0)
+        if self.v0 is not None:
+            self.now = t
+            self.track.on_video((rtp_ts - self.v0) & 0xFFFFFFFF, rtp_ts, False)
         if idr:
             self.idr_ts.append(rtp_ts)
             if self.first["idr_s"] is None:
                 self.first["idr_s"] = t
+
+    def _d23(self) -> dict:
+        c, rows = self.clock, [x for s in self.seg for x in s]
+        if c is None:
+            return None
+        t0, t1 = rows[0][0], rows[-1][0]
+        med = lambda xs: round(statistics.median(xs)) if xs else None
+        slope, h = drift(self.seg)
+        return {"rebases": c.rebases, "zero": c.zero, "one": c.one, "rmin": c.rmin, "rmax": c.rmax,
+                "resid_med": [med([r for t, r in rows if t <= t0 + 10]), med([r for t, r in rows if t >= t1 - 10])],
+                "slope": slope, "to512_h": h, "round": {"drops": self.rdrops, "holes": self.rholes}}
 
     def close(self) -> None:
         proc, self.proc = self.proc, False                          # idempotent; later packets see no decoder
@@ -327,11 +389,17 @@ class AudioDiag:
         idr = [((b - a) & 0xFFFFFFFF) / 90000 for a, b in zip(self.idr_ts, self.idr_ts[1:])]
         f = self.first
         r3 = lambda x: None if x is None else round(x, 3)
+        tc = self.track.counters()
         return {"pkts": self.pkts, "ext4000": self.route.ext_4000,
                 "desc43": {"len": self.d43_len, "rate": rate, "ch": ch, "n": self.d43_n},
                 "bad": {"shape": self.route.drops["shape"], "size": self.route.drops["size"]},
                 "au": {"min": min(self.sizes, default=0), "med": med(self.sizes) or 0, "max": max(self.sizes, default=0)},
-                "steps": {"1024": self.steps["1024"], "other": self.steps["other"], "jitter": self.steps["jitter"]},
+                "steps": {"1024": self.steps["1024"], "other": self.steps["other"], "jitter": self.steps["jitter"],
+                          "top": [[v, n] for v, n in sorted(self.signed.items(), key=lambda x: (-x[1], x[0]))[:8]],
+                          "min": min(self.signed, default=None), "max": max(self.signed, default=None)},
+                "d23": self._d23(),
+                "start": {"first_ms": round((sk[0][1] - first_med) / 720, 1) if sk else None,
+                          "anchor_ms": tc["anchor_ms"], "windows": tc["windows"]},
                 "kbps": kbps,
                 "first": {"desc43_s": r3(f["desc43_s"]), "aac_s": r3(f["aac_s"]), "idr_s": r3(f["idr_s"])},
                 "desc43_before_idr": int(f["desc43_s"] is not None and f["idr_s"] is not None
@@ -344,6 +412,26 @@ class AudioDiag:
                         "max_s": r3(max(idr)) if idr else None},
                 "chosen": {"rate": rate, "ch": ch, "clock": "shared" if shared else "arrival",
                            "bitrate": 1000 * min(64, max(32, math.ceil(kbps_raw / 8) * 8))}}
+
+
+def drift(segs: list):
+    """D25, review r1: the residual's slope in samples a second, least squares pooled over the segments (one intercept
+    each), and the hours until the last segment's fitted line reaches +-512 (at most 999; 999 when flat)."""
+    sxy = sxx = 0.0
+    for s in segs:
+        if len(s) < 2:
+            continue
+        mx, my = statistics.fmean(t for t, _ in s), statistics.fmean(r for _, r in s)
+        sxy += sum((t - mx) * (r - my) for t, r in s)
+        sxx += sum((t - mx) ** 2 for t, _ in s)
+    slope = sxy / sxx if sxx else 0.0
+    last = segs[-1] if segs else []
+    if not last or slope == 0:
+        return round(slope, 3), 999.0
+    mx, my = statistics.fmean(t for t, _ in last), statistics.fmean(r for _, r in last)
+    end = my + slope * (last[-1][0] - mx)
+    h = max(0.0, (512 - end) / slope if slope > 0 else (end + 512) / -slope) / 3600
+    return round(slope, 3), round(min(h, 999.0), 3)
 
 
 def ts_stats(tss: list):

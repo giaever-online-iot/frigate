@@ -5,7 +5,9 @@ probe.py <state-dir> <camdir> <name> <minutes> <form> <count> <ffmpeg>; its ledg
 """
 import _path  # noqa: F401
 import json
+import math
 import os
+import random
 import re
 import shutil
 import socket
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import fixtures
 from ezviz_source import limits, policy
+from test_audio import B, SHAPES
 from fixtures import CANARIES, CODE, LOOPBACK, SERIAL, SNAP_FILE, evs, rec, real_ffmpeg  # noqa: F401
 from fixtures import desc43, rfc3640, rtp_body, tlvs
 
@@ -597,7 +600,9 @@ class AudioDiagTest(unittest.TestCase):
         rows = [(0.1, 0), (0.164, 1024), (0.364, 2048), (0.374, 3072), (0.438, 4000), (0.502, 5040), (0.566, 6081)]
         self._feed(d, rows)
         r = d.result()
-        self.assertEqual(r["steps"], {"1024": 4, "other": 2, "jitter": 2})   # jitter is a subset of "1024"
+        self.assertEqual({k: r["steps"][k] for k in ("1024", "other", "jitter")},
+                         {"1024": 4, "other": 2, "jitter": 2})              # jitter is a subset of "1024"
+        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (928, 1041))   # rev 9: the signed values too
 
     def test_kbps_and_bitrate_from_the_unrounded_value(self):        # Task 3b M7: 32.04 kbit/s -> 40000, not 32000
         d = probe.AudioDiag(fixtures.real_ffmpeg())
@@ -618,6 +623,119 @@ class AudioDiagTest(unittest.TestCase):
         d = probe.AudioDiag(fixtures.real_ffmpeg())
         d.video(0.0, rtp_ts=0, idr=True)
         self.assertEqual(d.result()["desc43_before_idr"], 0)
+
+    # W-25 plan rev 9 Task 5 (spec D25, D26, r1): the step values, d23 and start
+    def _session(self, shape, seconds=60, first_late=0.0, seed=5, slow_until=0.0):
+        """A probe session on one of findings GB2's shapes: 0x43, then a picture every 40 ms (IDR every 2 s) and an audio
+        frame every 64 ms, each arriving 0-8 ms after its capture, the audio due before first_late held until then, and
+        the audio captured before slow_until 100 ms later still."""
+        rnd, d = random.Random(seed), probe.AudioDiag(fixtures.real_ffmpeg())
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        ev = [(0.01 + 0.04 * i + rnd.uniform(0, 0.002), 0, i) for i in range(int(seconds / 0.04))]
+        prev = 0.0
+        for k in range(int(seconds / 0.064)):
+            c = 0.04 + 0.064 * k
+            a = max(c + rnd.uniform(0, 0.008) + (0.1 if c < slow_until else 0.0), first_late if c < first_late else 0.0,
+                    prev + 1e-4)
+            prev = a
+            ev.append((a, 1, k))
+        for t, kind, x in sorted(ev):
+            if kind == 0:
+                d.video(t, rtp_ts=(7 + 3600 * x) % 2**32, idr=x % 50 == 0)
+            else:
+                d.packet(t, rtp_body(104, x + 2, SHAPES[shape](x), rfc3640(b"x" * 60)), reasm_desc={})
+        return d.result()
+
+    def test_steps_top_min_max_are_the_signed_step_values(self):
+        r = self._session("tick10")
+        self.assertEqual(sorted(v for v, _ in r["steps"]["top"]), [960, 1120])
+        self.assertEqual(sum(n for _, n in r["steps"]["top"]), r["pkts"] - 1)
+        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (960, 1120))
+        r = self._session("pair")
+        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (0, 2048))
+        self.assertEqual(self._session("1024")["steps"]["top"], [[1024, r["pkts"] - 1]])
+        SHAPES["back"] = lambda k: (B + 1024 * k - (2048 if k == 30 else 0)) % 2**32   # one stamp a frame behind
+        try:
+            r = self._session("back")
+        finally:
+            del SHAPES["back"]
+        self.assertEqual((r["steps"]["min"], r["steps"]["max"]), (-1024, 3072))    # plan review M7: signed, not 2**32-1024
+        self.assertIn([-1024, 1], r["steps"]["top"])
+
+    def test_d23_is_the_helpers_clock_over_the_session(self):
+        want = {"1024": (0, 0, 0, 0, 0, 0), "tick10": (0, 0, -128, 0, 0, 0)}
+        for shape, (rebases, zero, rmin, rmax, drops, holes) in want.items():
+            with self.subTest(shape=shape):
+                d23 = self._session(shape)["d23"]
+                self.assertEqual((d23["rebases"], d23["zero"], d23["rmin"], d23["rmax"],
+                                  d23["round"]["drops"], d23["round"]["holes"]),
+                                 (rebases, zero, rmin, rmax, drops, holes))
+                self.assertLess(abs(d23["slope"]), 0.05)               # samples per second
+                self.assertGreaterEqual(d23["to512_h"], 24)          # no drift worth a re-base
+        self.assertGreater(self._session("tick10")["d23"]["one"], 800)
+
+    def test_d23_equals_a_direct_run_of_the_helpers_clock(self):    # plan review M6 (spec 8): the same stamps, by hand
+        from ezviz_source import audio
+        for shape in ("tick10", "pair", "90k"):
+            with self.subTest(shape=shape):
+                c = audio.AudioClock(16000, "arrival")
+                c.begin(SHAPES[shape](0))                            # _session's first audio frame follows a picture
+                for k in range(1, int(60 / 0.064)):
+                    if c.pos(SHAPES[shape](k)) is None:
+                        c.begin(SHAPES[shape](k))
+                d23 = self._session(shape)["d23"]
+                self.assertEqual((d23["rebases"], d23["zero"], d23["one"], d23["rmin"], d23["rmax"]),
+                                 (c.rebases, c.zero, c.one, c.rmin, c.rmax))
+
+    def test_drift_caps_the_hours_at_999(self):                      # plan review M7
+        self.assertEqual(probe.drift([[(0.0, 0), (100.0, 0.001)]])[1], 999.0)    # 1e-5 samples/s: 14222 h, capped
+        self.assertEqual(probe.drift([[(0.0, 0), (100.0, 0)]]), (0.0, 999.0))      # flat
+        self.assertEqual(probe.drift([[(0.0, 0), (3600.0, 256)]])[1], 1.0)        # 256 samples an hour from 256: 1 h
+
+    def test_d23_begins_at_the_first_frame_after_a_picture(self):   # spec D25: anchored as the helper anchors
+        d = probe.AudioDiag(fixtures.real_ffmpeg())
+        d.packet(0.0, rtp_body(112, 1, 0, b"", ext=tlvs(desc43(16000, 1))), reasm_desc={})
+        for k in range(3):                                           # before any picture: two steps of 0, not counted
+            d.packet(0.01 + k * 0.001, rtp_body(104, k + 2, 5000, rfc3640(b"x" * 60)), reasm_desc={})
+        d.video(0.05, rtp_ts=0, idr=True)
+        for k in range(10):
+            d.packet(0.06 + k * 0.064, rtp_body(104, k + 5, 5000 + 1024 * k, rfc3640(b"x" * 60)), reasm_desc={})
+        d23 = d.result()["d23"]
+        self.assertEqual((d23["zero"], d23["rebases"], d23["one"]), (0, 0, 0))
+
+    def test_d25_fails_pair_and_90k(self):                           # A6 I1: pair has steps of 0; 90k re-bases
+        pair = self._session("pair")["d23"]
+        self.assertGreater(pair["zero"], 400)
+        self.assertEqual((pair["round"]["drops"] > 400, pair["round"]["holes"] > 400), (True, True))
+        self.assertGreater(self._session("90k")["d23"]["rebases"], 100)
+
+    def test_drift_is_a_least_squares_slope_with_the_rounding_alternative(self):   # r1
+        # stamps 300 ppm fast: the residual grows 0.3072 samples a frame (4.8 a second), so D23 re-bases once (at +-512)
+        # inside 120 s; the slope is pooled over the segments either side of it, and the rounding rule (spec 13) shows
+        # the same drift as a 2-frame step instead
+        SHAPES["drift"] = lambda k: (B + 160 * math.floor(6.4 * k * 1.0003 + 1e-9)) % 2**32
+        try:
+            d23 = self._session("drift", seconds=120)["d23"]
+        finally:
+            del SHAPES["drift"]
+        self.assertEqual(d23["rebases"], 1)
+        self.assertAlmostEqual(d23["slope"], 4.8, delta=0.3)       # samples per second, least squares
+        self.assertLess(d23["to512_h"], 1.0)                         # fails D25's 1-hour rule
+        self.assertGreater(d23["resid_med"][1], d23["resid_med"][0])
+        self.assertGreaterEqual(d23["round"]["holes"], 1)            # the rounding rule's evidence for the same drift
+
+    def test_start_gives_the_first_frames_lateness_and_the_windows_anchor(self):   # C1, D26
+        on = self._session("1024")["start"]
+        late = self._session("1024", first_late=0.04 + 0.255)["start"]   # the first frame (captured at 0.04) 255 ms late
+        late142 = self._session("1024", first_late=0.04 + 0.142)["start"]   # plan review M6: cam2's GB value too
+        self.assertLess(abs(on["first_ms"]), 15)
+        self.assertAlmostEqual(late["first_ms"], -255, delta=20)
+        self.assertAlmostEqual(late142["first_ms"], -142, delta=20)
+        for s in (on, late, late142):
+            self.assertLessEqual(s["anchor_ms"], 5)
+            self.assertEqual(s["windows"], 1)
+        slow = self._session("1024", slow_until=2.0)["start"]          # the window saw only audio 100 ms slow
+        self.assertAlmostEqual(slow["anchor_ms"], 100, delta=10)       # D27: the check period's estimate disagrees
 
     def test_close_is_idempotent_and_ends_the_decoder(self):         # Task 3b M8: AudioDiag.close() itself
         with tempfile.TemporaryDirectory() as tmp:
