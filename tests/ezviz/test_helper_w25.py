@@ -126,6 +126,21 @@ class AudioStep(unittest.TestCase):
             self.assertIn(f" {k}={v} ", line + " ")
         self.assertIsNone(main.Helper("cam1", URL, False)._aud())          # switch off: no aud
 
+    def test_aud_and_the_end_line_carry_each_counter_in_its_own_place(self):   # branch review M1: distinct, non-zero
+        c = {"frames": 11, "silent": 12, "gaps": 13, "drops": {"nometa": 14, "late": 15, "window": 16, "start": 17,
+                                                               "mutation": 18},
+             "rebases": 19, "late_meta": 20, "skew_ms": -21, "one": 22, "zero": 23, "rmin": -24, "rmax": 25,
+             "windows": 26, "anchor_ms": 27}
+        self.h.out.audio_counters = lambda: c
+        self.h.route.drops.update(shape=28, size=29)
+        self.h.audio_errors = 30
+        self.assertEqual(self.h._aud(), {"skew_ms": -21, "anchor_ms": 27, "rebases": 19, "one": 22, "zero": 23,
+                                         "windows": 26})
+        self.assertEqual(self.h._audio_end(),
+                         " audio frames=11 silent=12 gaps=13 drops=shape:28,size:29,nometa:14,late:15,window:16,start:17,"
+                         "mutation:18 rebases=19 one=22 zero=23 resid=-24..25 windows=26 anchor_ms=27 skew_ms=-21"
+                         " late_meta=20 errors=30")
+
     def test_aud_never_raises(self):
         self.h.out.audio_counters = lambda: 1 / 0
         self.assertIsNone(self.h._aud())
