@@ -27,40 +27,51 @@ appears in this file.
 
 ## 1. Problem
 
-**What W-37 does, and what it does not do.** His word on 12-17 is about the drops themselves. W-37 does **not** make
-cam1 drop less often. It shortens the dark after one kind of drop (a 15-20 s video gap), and it records why each
-session ends, so the next evening spell can be explained. The rest of this section says why nothing on the hub can
-stop the drops, and what can.
+**What W-37 does, and what it does not do.** His word on 12-17 is about the drops themselves. W-37 does **not** yet
+make the cameras drop less often. It shortens the dark after one kind of drop (a 15-20 s video gap), and it records
+why each session ends, so the next drop can be explained. The rest of this section says where the evidence now
+points, and what comes after W-37.
 
-- **The drops start on cam1's side.** Every one of cam1's lost sessions ends at the camera's side of the connection.
-  In the findings' window (12-12 11:30Z to 12-13 15:47Z) cam1 made 116 attempts. Its losses were 65 plain
-  `session_end`, 20 `output_end stall`, 6 `no_video` and 13 `net_fail`. (A) below ends the stalls and the no_video
-  sessions sooner; it prevents none of them, because the camera still sent no video for 15 s or more. (B) records
-  why the plain `session_end` and the `net_fail` ends happened; it prevents none of them either.
-- **The evidence points to cam1's weak Wi-Fi in the evenings. It is not proven.**
-  - For: cam1's signal is -74 dBm, cam2's -49 dBm. The spells come in the evenings, and cam2 held steady through
-    them on the same hub, go2rtc and helper. The hub's own Wi-Fi link logged no drop in the 12-12 spell (the
-    controller's R1 read). cam1's `net_fail` ends take 3.5-3.7 s, which is the time Linux takes to give up on ARP:
-    the camera was not on the network. And 10 of cam1's 15 `net_fail` ends came one 60 s rung after a plain
-    `session_end`: the session ended and the camera was still gone a minute later.
-  - Not settled: the 12-13 watch (R2) stopped early and says nothing. cam1's client history in his UniFi controller
-    (R3: signal, retries, disconnects in the evening hours) has not been read; the controller asks him for it
-    separately, and this design does not wait for it. The plain `session_end` ends carry no cause until (B) ships.
-    The 12-17 facts (one session ended after 84 s, one 13.7 s after `login_ok` without publishing; 47 of 47 logins
-    worked on 12-16) fit a weak link that holds at connect time and fails under a sustained video stream. They do not
-    tell it apart from a camera that closes sessions itself.
-- **What would fix the drops is his, not the hub's:** a stronger signal at the terrace camera. That means an access
-  point or mesh node nearer the camera, or moving the camera or its access point. A network cable would also do it,
-  if the camera has a network port; that is not checked here.
+- **What the hub records.** In the findings' window (12-12 11:30Z to 12-13 15:47Z) cam1 made 116 attempts. Its
+  losses were 65 plain `session_end`, 20 `output_end stall`, 6 `no_video` and 13 `net_fail`. (A) below ends the
+  stalls and the no_video sessions sooner; it prevents none of them, because no video reached the helper for 15 s or
+  more. (B) records why the plain `session_end` and the `net_fail` ends happened; it prevents none of them either.
+- **The cameras stay on the Wi-Fi while our sessions break.** His UniFi controller (R3, read by the controller on
+  12-17):
+  - cam1 (the terrace camera) is on 2.4 GHz channel 6 at -76 to -82 dBm, weaker than the -74 dBm this spec cited
+    before. In the 24 h to 12-17 21:20Z it had only 3 Wi-Fi disconnects, and exactly 3 of its 28 session ends that
+    day coincide with them. The other 25 ends (14 video gaps of 15-20 s or more, 11 plain `session_end`) came while
+    the camera stayed connected, and that day had 0 `net_fail`.
+  - cam2 (the porch camera) is on the same outdoor access point and channel at -49 to -51 dBm, with only 2 Wi-Fi
+    disconnects in 30 days (12-12 17:43Z and 12-13 16:19Z, each back within about 2 minutes), and connected without
+    a break since 12-15 02:59Z. Yet only about a third of its attempts publish, every day (attempts / published:
+    12-13 71/20, 12-15 51/15, 12-16 43/17, 12-17 35/14). Its ends are mostly `session_end` before published,
+    `start_timeout` and `protocol_fail`. Its 20 `net_fail` ends between 12-15 17:45Z and 12-16 01:01Z (about every
+    15 minutes) came while UniFi shows it connected; the hub itself reset at about 01:13Z on 12-16, so those may be
+    the hub's side (not proven). W-34's start-timeout fix (merged, not deployed) covers part of cam2's start
+    failures (§7).
+  - So Wi-Fi association loss explains few drops on either camera, and a weak signal alone does not explain the
+    pattern: the strong-signal porch camera also fails to start or loses sessions while connected.
+- **The cameras themselves stream fine by other routes.** He showed the EZVIZ app's own LAN live view over port 8000
+  playing the porch camera fine (12-13, «It works perfectly over `:8000`»), and both cameras stream to the EZVIZ
+  cloud. His point (12-17): «if that was the cause, they would struggle to stream through the Ezviz cloud as well.
+  And possibly even worse, since there's way more edges on its route.»
+- **So the evidence now points at our own route: how the helper, and the library under it, holds a LAN session,
+  compared with the app.** Not the Wi-Fi, and not the cameras. This is not yet proven. The hub's own facts are
+  consistent with it: the hub's Wi-Fi link logged no drop in the 12-12 spell (the controller's R1 read); the 12-13
+  watch (R2) stopped early and says nothing; and the 12-17 facts (one session ended after 84 s, one 13.7 s after
+  `login_ok` without publishing; 47 of 47 logins worked on 12-16) show logins that work and sessions that do not
+  last.
+- **How this gets proven.** (B)'s why on every end is the first proof. S8 splits both cameras' ends by it after the
+  deploy: `fin` or `rst` (the camera closed or reset our session), `tmo` (it went silent on our session),
+  `EHOSTUNREACH` and the other `net_fail` errnos (it was not reachable), `ka` and `eof`. A follow-up spike then
+  compares our session handling with the app's, once (B) has a day of data (§11). (D15's wording predates these
+  facts; this section's reading is the current one, and D15 is unchanged as the brief requires.)
 - **Under the ceiling of 3 logins an hour, most of a spell's dark is the ceiling's wait, not the stall.** Two drops
   cost the 60 s rungs. After the third attempt in an hour, the next one waits for the window. In a spell with a drop
   every few minutes, three logins share the hour: about 20 minutes dark per drop on average. (A) saves about 2
   minutes on a stall. The lever for a spell's dark is W-33's ceiling and ladder (the card's F1, "a short-session
   ladder, not a flat ceiling"), which is his (D8).
-- **How this gets proven.** S8 splits cam1's ends in the first evening spell after the deploy by (B)'s why. `tmo`,
-  `EHOSTUNREACH` and the other `net_fail` errnos (the camera went silent or left the network) confirm the Wi-Fi
-  reading. `fin` or `rst` from a camera that still answers would point at the camera itself; then a software
-  follow-up is worth a design (D15).
 
 **The four problems W-37 does take on.** He has not seen a disconnect or a broken stream himself (Q3). Still, the
 hub's records show both cameras dark more often than they should be, and part of that is ours.
@@ -574,8 +585,11 @@ acceptance step.
 
 ## 11. Out of scope
 
-- **The drops themselves:** his network (R3, a stronger signal at the terrace camera, §1). W-37 makes each one
-  cheaper and visible (D15).
+- **The drops themselves.** W-37 makes each one cheaper and visible. The evidence in §1 now points at our own
+  session route, not the Wi-Fi or the cameras (not proven).
+- **A follow-up spike, a separate step after (B) has a day of data on the hub:** compare how the helper and
+  pyEzvizApi hold a LAN session (login, the plan's sockets, keepalives, reads) with how the EZVIZ app holds its
+  port-8000 live view, using (B)'s whys to pick where to look. Not in W-37; the controller files it.
 - RTSP (Q1).
 - Camera or Wi-Fi settings (his).
 - The W-33 ceiling and ladder (D8, F1).
@@ -594,6 +608,12 @@ acceptance step.
   rotates out the lines that would explain such a crash.
 
 ## 12. Change log
+
+**rev 2a (2026-12-17), facts and reading only, no D changed:** §1 takes his UniFi reads (R3) for both cameras
+(cam1 -76 to -82 dBm, 3 disconnects and 3 of 28 ends coinciding in the 24 h to 12-17 21:20Z; cam2 -49 to -51 dBm, 2
+disconnects in 30 days, about a third of attempts publish every day while connected), his app LAN view and cloud
+point, and now says the evidence points at our own session route, not the Wi-Fi or the cameras (not proven); §11
+names the follow-up spike that compares our session handling with the app's after (B) has a day of data.
 
 **rev 2 (2026-12-17), from the review of rev 1 (b46dcdf):**
 - C1: §5.1 and D1/D2 say `out_idle` replaces `no_video` with audio off; §8 moves W-27 test 3 and the S1 matrix row,
