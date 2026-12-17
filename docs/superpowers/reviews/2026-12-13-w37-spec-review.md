@@ -327,3 +327,44 @@ dark in a spell is W-33's ceiling and ladder (the card's F1: "a short-session la
    Wi-Fi but does not prove it. See C7.
 9. **The latch (new fact 3).** A separate wish, named in §11; see C8.
 10. **The Coral (new fact 4).** A note; see n7.
+
+## 5. Rev 2 re-check (slot 3, 2026-12-17)
+
+Spec rev 2: 9c63009 on `spec/w37-cam1-drops` (cf69621, then 9c63009, which corrects only D7's account of the 12-13
+«go»). Scope: `git diff 27f56df 9c63009`, checked against C1-C9 and n1-n8, and whatever rev 2 adds. No proof was
+re-run: rev 2 adds no claim that rests on a number this review did not measure.
+
+**Verdict on rev 2: approve.**
+
+| item | settled in rev 2 | check |
+|---|---|---|
+| C1 | §5.1 "with audio off, out_idle replaces no_video"; D1/D2; §8 moves W-27 test 3 and the S1 row, adds an audio-on `no_video` row; S1 asserts it; S8 expects `session_end+no_video` gone | yes, as asked |
+| C2 | D4 is now a trade: one attempt and a 300 s rung when a gap becomes a drop, with the 37/37 and 10-of-15 counts; S8 counts `out_idle` ends followed by `net_fail` | yes |
+| C3 | D11: `cause()` never raises, with a catch inside and a guard at the call site; an unnamed errno gives `other` (the closed set kept, with a reason); §8/S2 test an unnamed errno, an internal error and a raising stub (end record, logout, no traceback), each with a mutant | yes, more than asked |
+| C4 | §6 names `get_cpu_stats()`'s publishing of host command lines on `/api/stats` and MQTT, and corrects the Docker comparison; the omitted grant rows added; D6 accepts it, and S7 names any host process to him for a plug-or-fallback choice | yes |
+| C5 | §5.3, D7, S7: the connect is a hub change needing his go by name; the deploy ask names it; order deploy, connect, probe; the hub's generated profile is read | yes (see n9 for S7's bullet order) |
+| C6 | S7 counts DENIED by profile, operation and mask before and after; each covered class judged alone; any class left is named | yes |
+| C7 | §1 opens with "W-37 does not make cam1 drop less often"; the evidence for and its gaps; the fix is his (signal at the terrace camera; a cable if there is a port, not checked); the ceiling's wait is most of a spell's dark (F1, his); S8 splits the first spell by why; D15; §11 | yes |
+| C8 | §11 names the latch's cost (28 h, 15.3 s against 0.94 s, then the same code worked) and the two remedies as a separate wish, with the reason it is not W-37 | yes |
+| C9 | D9 "build on main now", with the five shared files in §8 and D9; S4 is the audio-on guard on this branch with its mutant; S2fv19 owed by rev 13 and recorded on W-25's item; D14 puts new tests in new files | yes |
+| n1-n8 | n1 §4/D2 (0.5 s); n2 D12 (Python's display rule, with a suppressed-context test and mutant); n3 D13 (the P1 `net_fail` keeps the cause, one test); n4 §5.1/S8; n5 §5.1; n6 §5.2/S6/§8 (fixture lines, privacy matrix rows); n7 §11; n8 S8's bound | all taken |
+
+**What rev 2 adds, checked:**
+- D12's claim that the library chains explicitly holds in pyEzvizApi 2.0.0. `streaming/local/session.py:1442-1444`
+  raises `PyEzvizError(...) from err`, and `hcnetsdk/requests.py:2358-2361` raises `DeviceException(...) from err`
+  over the `TimeoutError`. `EzvizLocalSdkStreamClosed` subclasses `DeviceException` (`exceptions.py:92`), so the
+  table's order (fin checked before dev) is needed and right.
+- D13: `_term` maps every non-auth P1 end to `net_fail`, and `_why` checks the event, so the P1 case keeps run()'s
+  cause, and P2 and P3 SIGTERM ends carry none, as stated. The "P1 `protocol_fail`" aside describes a case that
+  cannot occur: before login, `classify` returns only `auth_fail` or `net_fail`, and a failed import in P1 gives
+  `net_fail` with no cause. It is harmless.
+- D14: `git diff --stat a4c83ef d6e23c2 -- tests/ezviz` touches neither `test_camera.py`, `test_helper_s1.py`,
+  `test_helper_w27.py` nor `serve-ezviz.test.sh`. So W-37's edits there, and its new `test_helper_w37.py`, do not
+  meet rev 13.
+- §5.2's list of `session_end` whys (`out_idle`, `no_video`, `ka`, `eof`, a cause) matches the three
+  `_SessionEnd` raise sites in `run()` at a4c83ef plus the except branch.
+- The canary grep finds nothing in rev 2 (slot 4's claim; this file's own grep is 0).
+
+**n9 (nit, S7's order).** S7's second bullet reads the hub's generated profile "once connected", but the connect is
+the third bullet. Put the profile read after `snap connect` and before the probe and the counts, so that the step
+list is the order the controller runs.
