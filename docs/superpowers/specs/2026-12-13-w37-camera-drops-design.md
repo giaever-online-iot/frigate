@@ -285,8 +285,9 @@ change (D8).
 - **Connecting on the hub is a hub change (D7).**
   - The hub runs a `--dangerous` install, so nothing connects the plug automatically. The base declaration has
     `deny-auto-connection: true` for system-observe (`snap debug get-base-declaration`, snapd 2.78).
-  - The connect needs his own go by name. The bare «go» on the card (12-13 17:13Z) came before this design and does
-    not name it. The simplest is that the controller's deploy ask names the connect too.
+  - The connect needs his own go by name. The card holds a bare «go» (12-13 17:13Z), given on the controller's
+    summary of rev 1; the card does not show what that summary named. The deploy needs his own go anyway, so the
+    controller's deploy ask names the connect too, which settles it either way.
   - The order on the hub: deploy, then connect, then the hub probe. The probe's V5 fails until the plug is
     connected.
   - snapd is expected to keep a manual connection across later revisions while the plug exists. S7 checks this
@@ -518,8 +519,8 @@ acceptance step.
 - **D7. Connect it by hand on the hub, as a hub change with his go by name; make no store auto-connect request now.**
   *Why:*
   - The hub's install is `--dangerous`, where only a manual connect works.
-  - (rev 2) A connect changes the hub, which needs his own go. The bare «go» of 12-13 came before this design and
-    does not name it, so the deploy ask names the connect too.
+  - (rev 2) A connect changes the hub, which needs his own go. The card's bare «go» of 12-13 does not show what it
+    covered, so the deploy ask names the connect too.
   - (rev 2) The order is deploy, connect, probe, because the probe's V5 fails until the plug is connected (§5.3).
   - snapd is expected to keep that connection across revisions; S7 checks it.
   - A store grant matters only once the snap ships through the store. If the store refuses it then, option 2 for
@@ -601,8 +602,9 @@ acceptance step.
 - C3: D11 — `cause()` never raises, an unnamed errno gives `other`, the call site guards it; §8 and S2 test it.
 - C4: §6 names what Frigate publishes of host processes and the omitted read-only grants; D6 accepts it with S7's
   `/api/stats` read and his choice if a host process shows up.
-- C5: D7, §5.3 and S7: the connect is a hub change needing his go by name (the 12-13 «go» does not name it); order
-  deploy, connect, probe; S7 reads the hub's generated profile first.
+- C5: D7, §5.3 and S7: the connect is a hub change needing his go by name (the card does not show what the 12-13
+  «go» covered, so the deploy ask names it); order deploy, connect, probe; S7 reads the hub's generated profile
+  first.
 - C6: S7 counts DENIED lines by profile, operation and mask before and after, and judges each covered class alone.
 - C7: §1 says plainly W-37 shortens the dark and records causes but does not make cam1 drop less; the evidence and
   its gaps; the fix is his (signal at the terrace camera; a cable if it has a port, not checked); the ceiling's
