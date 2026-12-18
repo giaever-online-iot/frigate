@@ -10,6 +10,7 @@ Library references are pyezvizapi/streaming/local/... at 2.0.0:
 - P5: built-in plan session.py L397-503; frames rendered up front session.py L282-319 / L375-394.
 """
 import dataclasses
+import errno
 import logging
 import socket
 import time
@@ -207,3 +208,39 @@ def classify(exc: BaseException, *, logged_in: bool) -> str:
     if any(isinstance(e, (DeviceException, EzvizLocalSdkStreamClosed, OSError)) for e in _chain(exc)):
         return "session_end"            # E8/E14
     return "protocol_fail"              # E10/E16
+
+
+def _shown(exc: BaseException):
+    """W-37 D12: the chain as Python displays it: __cause__, else __context__ unless suppressed; each link once."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
+
+
+def _why_of(e: BaseException):
+    if isinstance(e, EzvizLocalSdkStreamClosed):       # FIN; a DeviceException subclass, so first
+        return "fin"
+    if isinstance(e, ConnectionResetError):            # RST
+        return "rst"
+    if isinstance(e, TimeoutError) and e.errno is None:
+        return "tmo"                                   # a socket silent for its timeout
+    if isinstance(e, OSError) and e.errno is not None:
+        return errno.errorcode[e.errno]                # KeyError/TypeError for an unnamed one: other, below
+    if isinstance(e, DeviceException):
+        return "dev"
+    return None
+
+
+def cause(exc: BaseException) -> str:
+    """W-37 §5.2: the deepest recognized link's why. Never raises an Exception (D11): anything inside gives other."""
+    try:
+        why = "other"
+        for e in _shown(exc):
+            w = _why_of(e)
+            if w is not None:
+                why = w
+        return why
+    except Exception:                                  # noqa: BLE001 - D11
+        return "other"
