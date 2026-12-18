@@ -83,6 +83,9 @@ PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 output_end '\"stall\"';
 check "a stall is counted as output_end+stall" 1 "$(O w1 | grep -c 'ends=output_end+stall:1 ')"
 PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LW 3000 session_end 7; } > $S/cam1.ledger" run w2 --
 check "a non-string why counts as the plain class, no crash (Review Focus 5)" "0 1" "$(rc w2) $(O w2 | grep -c 'ends=session_end:1 ')"
+# W-37 §5.2: a cause why counts as <ev>+<why> like a watchdog's (W-27 D8, unchanged in ezviz-ledger.sh)
+PRE="{ L 0 attempt; LW 4 net_fail '\"EHOSTUNREACH\"'; L 100 attempt; L 102 login_ok; L 109 published; LW 900 session_end '\"tmo\"'; } > $S/cam1.ledger" run w3 --
+check "a cause why counts: net_fail+EHOSTUNREACH and session_end+tmo (W-37)" "0 1" "$(rc w3) $(O w3 | grep -c 'ends=net_fail+EHOSTUNREACH:1,session_end+tmo:1 ')"
 # W-25 rev 4 (spec D21): the published record's audio field
 LA() { printf '{"t":%s,"ev":"published","dur":null,"audio":"%s"}\n' "$(( E + $1 ))" "$2"; }   # LA <offset s> <audio>
 PRE="{ L 0 attempt; L 2 login_ok; LA 9 off; L 3000 stop; L 3010 attempt; L 3012 login_ok; LA 3020 on; L 4000 stop; L 4100 attempt; L 4102 login_ok; LA 4110 silent; } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run au -- --since $((E + 3005))

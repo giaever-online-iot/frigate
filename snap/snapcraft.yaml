@@ -26,6 +26,7 @@ description: |
       snap connect frigate:hardware-observe      # Coral USB Accelerator only
       snap connect frigate:shm-private snapd:shared-memory
       snap connect frigate:mount-observe
+      snap connect frigate:system-observe        # stops an AppArmor log flood
 
   Your Intel/AMD GPU is wired up automatically via the gpu content
   interface — no manual connect needed there. Check what's connected with
@@ -140,7 +141,9 @@ apps:
     # raw-usb + hardware-observe (M6): libusb enumerate/open of the Coral USB TPU —
     # the M0 coral-probe precedent (same two plugs). Manual-connect; harness install
     # section already connects both at snap level.
-    plugs: [network, network-bind, opengl, shm-private, mount-observe, raw-usb, hardware-observe]
+    # W-37 D6: system-observe grants psutil's ptrace(read) and /proc/*/cmdline, ending the AppArmor DENIED flood
+    # (92 % of the hub's journal in a spell window). Manual connect (D7).
+    plugs: [network, network-bind, opengl, shm-private, mount-observe, raw-usb, hardware-observe, system-observe]
   validate-config:
     command: bin/validate-config
     # network-bind: snapd seccomp gates listen(2) behind it (type=1326 syscall=50 evidence) —

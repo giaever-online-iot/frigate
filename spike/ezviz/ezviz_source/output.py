@@ -79,6 +79,7 @@ class Output:
         self._audio = audio
         self.meta = None                                     # the camera's 0x43 (rate, channels), set by audio_meta
         self._first_idr = None
+        self.last_write = None                               # W-37 D1: _now() at the last chunk ffmpeg accepted
         self._idr_status = None                              # what AudioTrack.start() returned at the first IDR
         self._reported = False
         self.progress_at = None                              # W-34 D5: first progress block with frame= above 0
@@ -199,6 +200,7 @@ class Output:
             if not n:
                 raise FfmpegExited("ffmpeg stdin accepted no bytes")
             view = view[n:]
+            self.last_write = self._now()
             deadline = time.monotonic() + OUTPUT_STALL_S       # progress restarts the clock (D2)
 
     @property

@@ -80,11 +80,11 @@ else
 fi
 g connections 'snap connections frigate' || true
 notcon=""
-for p in raw-usb hardware-observe mount-observe shm-private; do
+for p in raw-usb hardware-observe mount-observe shm-private system-observe; do
   s=$(awk -v p="frigate:$p" '$2 == p { print $3; exit }' "$OUT/connections.txt")
   { [ -n "$s" ] && [ "$s" != - ]; } || notcon="$notcon $p"
 done
-if [ -z "$notcon" ]; then pass "V5 plugs: raw-usb hardware-observe mount-observe shm-private connected"
+if [ -z "$notcon" ]; then pass "V5 plugs: raw-usb hardware-observe mount-observe shm-private system-observe connected"
 else fail "V5 plugs: not connected:$notcon"; fi
 
 # --- V5 layout (D7) -------------------------------------------------------------------------------

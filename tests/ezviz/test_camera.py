@@ -5,12 +5,14 @@ connect-refused. Library references are pyEzvizApi 2.0.0.
 """
 import _path
 import dataclasses
+import errno
 import itertools
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -20,7 +22,8 @@ import fixtures
 from ezviz_source import camera
 from ezviz_source.annexb import Reassembler
 from ezviz_source.camfile import Camera
-from pyezvizapi.exceptions import DeviceException, PyEzvizError
+from pyezvizapi.exceptions import (DeviceException, EzvizLocalSdkDeadlineExpired, EzvizLocalSdkStreamClosed,
+                                   PyEzvizError)
 from pyezvizapi.streaming.local import session as libsession
 from pyezvizapi.streaming.local.session import hcnetsdk_command_port_native_lan_live_view_plan
 
@@ -71,6 +74,96 @@ class PlanTests(unittest.TestCase):
         r = camera.render_seconds(camera.build_plan("extend", 4320))
         print(f"evidence - render 4320 keepalives: {r:.2f}s", file=sys.stderr)
         self.assertLess(r, 30)
+
+
+def chained(*excs):
+    """excs[0] from excs[1] from ... (explicit __cause__, as the library's `raise ... from err`)."""
+    for outer, inner in zip(excs, excs[1:]):
+        outer.__cause__ = inner
+    return excs[0]
+
+
+def caught(fn):
+    try:
+        fn()
+    except BaseException as e:  # noqa: BLE001
+        return e
+    raise AssertionError("nothing raised")
+
+
+class CauseTests(unittest.TestCase):
+    """W-37 §5.2: the deepest recognized link of the chain Python would display."""
+
+    def test_each_value(self):
+        cases = {
+            "fin": chained(PyEzvizError("media read failed"), EzvizLocalSdkStreamClosed("closed")),
+            "rst": chained(PyEzvizError("media read failed"), ConnectionResetError(errno.ECONNRESET, "reset")),
+            "tmo": chained(PyEzvizError("m"), DeviceException("offline"), TimeoutError("timed out")),
+            "EHOSTUNREACH": chained(PyEzvizError("s"), OSError(errno.EHOSTUNREACH, "no route")),
+            "ECONNREFUSED": ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
+            "ETIMEDOUT": TimeoutError(errno.ETIMEDOUT, "connect timed out"),     # an errno: not the silent-socket tmo
+            "dev": chained(PyEzvizError("s"), DeviceException("d")),
+            "other": PyEzvizError("interleaved frame length is invalid"),
+        }
+        for want, exc in cases.items():
+            with self.subTest(want=want):
+                self.assertEqual(camera.cause(exc), want)
+        self.assertEqual(camera.cause(EzvizLocalSdkDeadlineExpired("late")), "dev")
+        self.assertEqual(camera.cause(ValueError("x")), "other")
+
+    def test_the_deepest_link_wins(self):
+        self.assertEqual(camera.cause(chained(PyEzvizError("m"), DeviceException("d"), TimeoutError("t"))), "tmo")
+        self.assertEqual(camera.cause(chained(EzvizLocalSdkStreamClosed("c"), ConnectionResetError(104, "r"))), "rst")
+
+    def test_an_unsuppressed_context_is_followed(self):
+        def f():
+            try:
+                raise ConnectionResetError(errno.ECONNRESET, "reset")
+            except OSError:
+                raise PyEzvizError("wrapped")                  # implicit __context__
+        self.assertEqual(camera.cause(caught(f)), "rst")
+
+    def test_a_suppressed_context_is_not_followed(self):      # D12
+        def f():
+            try:
+                raise ConnectionResetError(errno.ECONNRESET, "reset")
+            except OSError:
+                raise PyEzvizError("handled") from None
+        self.assertEqual(camera.cause(caught(f)), "other")
+
+    def test_an_unnamed_errno_is_other(self):                  # D11
+        self.assertEqual(camera.cause(chained(PyEzvizError("s"), OSError(9999, "odd"))), "other")
+
+    def test_a_non_int_errno_is_other(self):                   # Review Focus 4
+        self.assertEqual(camera.cause(chained(PyEzvizError("s"), OSError("text", "text"))), "other")
+
+    def test_an_error_inside_the_walk_is_other(self):          # D11
+        class Evil(PyEzvizError):
+            @property
+            def __cause__(self):
+                raise RuntimeError("walk")
+        self.assertEqual(camera.cause(Evil("e")), "other")
+
+    def test_a_cyclic_chain_ends(self):                        # Review Focus 3; P-R2: fail, never hang
+        a, b = DeviceException("d"), TimeoutError("t")
+        a.__cause__, b.__cause__ = b, a
+        got = []
+        t = threading.Thread(target=lambda: got.append(camera.cause(a)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "cause() did not end on a cyclic chain")
+        self.assertEqual(got, ["tmo"])
+
+    def test_cause_does_not_swallow_a_base_exception(self):    # Review Focus 2: a SIGTERM's Terminating passes
+        class Term(BaseException):
+            pass
+
+        class Raising(PyEzvizError):
+            @property
+            def __cause__(self):
+                raise Term()
+        with self.assertRaises(Term):
+            camera.cause(Raising("e"))
 
 
 class SessionTests(unittest.TestCase):
@@ -172,6 +265,21 @@ class SessionTests(unittest.TestCase):
         e = self.fail_of(cs)
         self.assertTrue(cs.logged_in)
         self.assertEqual(camera.classify(e, logged_in=cs.logged_in), "session_end")
+
+    def test_cause_of_a_camera_close_is_fin(self):
+        cs = self.session(self.server(close_after_s=2).port)
+        self.assertEqual(camera.cause(self.fail_of(cs)), "fin")
+
+    def test_cause_of_a_silent_camera_is_tmo(self):
+        cs = self.session(self.server(stall_after_s=2).port, timeout=1.0)
+        self.assertEqual(camera.cause(self.fail_of(cs)), "tmo")
+
+    def test_cause_of_a_refused_connect_is_econnrefused(self):
+        self.assertEqual(camera.cause(self.fail_of(self.session(closed_port()))), "ECONNREFUSED")
+
+    def test_cause_of_a_silent_login_is_tmo(self):
+        cs = self.session(self.server(silent_before_challenge=True).port, timeout=1.0)
+        self.assertEqual(camera.cause(self.fail_of(cs)), "tmo")
 
     def test_classify_protocol_error_after_login(self):
         self.assertEqual(camera.classify(PyEzvizError("interleaved frame length is invalid"), logged_in=True),

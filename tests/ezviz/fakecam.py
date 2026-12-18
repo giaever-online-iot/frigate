@@ -19,6 +19,7 @@ import json
 import os
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -187,11 +188,11 @@ def attempt_on_disk(path) -> bool:
 class Server:
     def __init__(self, code: str, es, *, port: int = 0, stats_path=None, reject: bool = False,
                  silent_before_challenge: bool = False, silent_after_login: bool = False, close_after_s=None,
-                 stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
+                 stall_after_s=None, rst_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
                  bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0,
-                 audio_steps: str = "1024", audio_first_late: float = 0.0, holds=()):
+                 audio_steps: str = "1024", audio_first_late: float = 0.0, holds=(), video_gap=None):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
@@ -200,6 +201,8 @@ class Server:
         self.reject, self.no_media = reject, no_media
         self.silent_before_challenge, self.silent_after_login = silent_before_challenge, silent_after_login
         self.close_after_s, self.stall_after_s = close_after_s, stall_after_s
+        self.rst_after_s = rst_after_s
+        self.video_gap = tuple(video_gap) if video_gap else None     # W-37: (at, len) on media session 1
         self.ledger_at_accept, self.fps = ledger_at_accept, fps
         self.desc_stream_type = desc_stream_type      # None: no 0x45 descriptors (the legacy PT 96 route)
         self.real_shape = real_shape
@@ -410,6 +413,16 @@ class Server:
                     return
                 if self.stall_after_s is not None and elapsed >= self.stall_after_s:
                     return                           # silent, socket left open
+                if self.rst_after_s is not None and elapsed >= self.rst_after_s:      # W-37: an RST, not a FIN
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    sock.shutdown(socket.SHUT_RD)    # wakes _media's read; _conn's close() then sends the RST
+                    return
+                g = self.video_gap
+                if g is not None and n == 1 and g[0] <= elapsed < g[0] + g[1]:     # W-37: a gap, then video again
+                    sock.sendall(media_frame(k, k * 320, True, b"\xd5" * 160, pt=104))   # audio-like only
+                    k += 1
+                    self._stop.wait(max(0.0, t0 + k / self.fps - time.monotonic()))
+                    continue
                 if self.no_video_after_s is not None and elapsed >= self.no_video_after_s:
                     with self._lock:
                         first = self._stats["no_video_at"] is None
@@ -537,6 +550,8 @@ def parse_args(argv=None):
     ap.add_argument("--silent-after-login", action="store_true")
     ap.add_argument("--close-after-s", type=float)
     ap.add_argument("--stall-after-s", type=float)
+    ap.add_argument("--video-gap", type=hold, metavar="AT:LEN", help="W-37: on media session 1, from AT s for LEN s only the PT-104 frame (audio off)")
+    ap.add_argument("--rst-after-s", type=float, help="W-37: reset the media socket (SO_LINGER 0) after S s")
     ap.add_argument("--no-media", action="store_true")
     ap.add_argument("--port-file")
     ap.add_argument("--ledger-at-accept")
@@ -583,12 +598,12 @@ def main(argv=None) -> int:
         signal.signal(sig, lambda *_: done.set())
     srv = Server(a.code, a.es, port=a.port, stats_path=a.stats, reject=a.reject,
                  silent_before_challenge=a.silent_before_challenge, silent_after_login=a.silent_after_login,
-                 close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, no_media=a.no_media,
+                 close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, rst_after_s=a.rst_after_s, no_media=a.no_media,
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                  no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
                  desc43_sessions=a.desc43_sessions, logout_mode=a.logout_mode, slow_steps_s=a.slow_steps_s,
-                 audio_steps=a.audio_steps, audio_first_late=a.audio_first_late, holds=a.hold)
+                 audio_steps=a.audio_steps, audio_first_late=a.audio_first_late, holds=a.hold, video_gap=a.video_gap)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")

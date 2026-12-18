@@ -31,7 +31,7 @@ case "$cmd" in
     echo "${P_SNAPSHA:-26db6fb77d2214c030bfb9da0b533edb0935cd49d376b010347a607e9b6200f4}  /var/lib/snapd/snaps/frigate_$REV.snap" ;;
   'snap connections frigate')
     echo 'Interface         Plug                      Slot               Notes'
-    for p in hardware-observe mount-observe raw-usb shm-private; do
+    for p in hardware-observe mount-observe raw-usb shm-private system-observe; do
       s=":$p"; [ "${P_UNCON:-}" = "$p" ] && s=-
       printf '%-17s frigate:%-17s %-18s manual\n' "$p" "$p" "$s"
     done ;;
