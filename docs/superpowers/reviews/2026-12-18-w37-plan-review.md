@@ -169,3 +169,27 @@ guard with `signal.alarm`.
 - The hub (not touched, per the brief).
 - Task 5's go2rtc rig, Task 6 and Task 7, and the whole suites (Task 8): read, not re-run.
 - The UniFi numbers against his screenshots: I checked them against the implementer's report and the card only.
+
+## 4. Spec rev 2b re-check (`0e2d07c`)
+
+Scope: `git diff e5b8959 0e2d07c -- docs/superpowers/specs/`, one file, 13+/8-, four hunks: the header, D5's clause,
+D15, and a §12 line. The plan's blob is the same at `61a63d1` and `0e2d07c` (`c4690f9b`).
+
+**Verdict: approve.** S-R1 is settled.
+- **D15** now reads "W-37 makes each drop cheaper and visible; it does not stop the drops, whose cause is not yet
+  proven". Its why is §1's reading (our own session route, not the Wi-Fi or the cameras, not proven), and its
+  follow-up is §11's spike after a day of (B)'s data. Nothing in it names his network or the cameras as the cause.
+- **D5's clause** now says "S8's split shows which side ended each session". The bullet still names finding 3's
+  inference (the camera left Wi-Fi, so connect fails with `EHOSTUNREACH`), but as the inference the errno record
+  tests, not as a finding. That is accurate.
+- **No task changes.** D15 is "no code" in the plan's map. D5's tasks (3, 4) depend on what the why records, not on
+  this clause. §11's spike is outside W-37.
+- **The header** says rev 2b and names the rev 2a, 2 and 1 commits. **§12** has the rev 2b line.
+- **Canary** over the spec at `0e2d07c`: IPv4 0, MAC 0, 16+ hex 0, serial-shaped 0, secret words 0, his name 0.
+
+**n6 (no re-check needed; fix at the next spec touch):** §1 (lines 68-69) still says "(D15's wording predates these
+facts; this section's reading is the current one, and D15 is unchanged as the brief requires.)". Since rev 2b that is
+no longer true, and §12 says the opposite. It is a leftover sentence; deleting it changes nothing else.
+
+**The plan review stands** (`61a63d1`, same blob at `0e2d07c`): approve_with_changes. The build is folding in P-R1 and
+P-R2.
