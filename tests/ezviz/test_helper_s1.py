@@ -104,13 +104,22 @@ class HelperS1(HelperCase):
         h.wait_ev("published", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(45)
+        runs[("session_end", "out_idle")] = (h, env)
+        tone = self.tmp / "tone.aac"
+        subprocess.run([fixtures.real_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=10",
+                        "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-f", "adts", "-y", str(tone)], check=True, timeout=60)
+        h = Helper(self.tmp / "novideo_a", "cam1", ["--real-shape", "--audio", str(tone), "--no-video-after-s", "8"],
+                   extra_args=["audio"])
+        h.wait_ev("published", 30)
+        env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
+        h.wait_exit(45)
         runs[("session_end", "no_video")] = (h, env)
 
         for want, (h, environs) in runs.items():
             ends = [r for r in h.ledger() if r["ev"] not in ("latch", "logout")]   # E2's latch; W-34's logout
             self.assertEqual((ends[-1]["ev"], ends[-1].get("why")), want, h.stderr)   # every class was driven
             if want[1]:
-                self.assertIn(f"ezviz-source cam1: {want[0]} {want[1]}\n", h.stderr)
+                self.assertRegex(h.stderr, rf"ezviz-source cam1: {want[0]} {want[1]}( audio [^\n]*)?\n")
             self.assertTrue(h.cmdline)
             hostport = f"{LOOPBACK}:{h.cam_port}".encode()
             sources = {"stdout": h.stdout.encode(), "stderr": h.stderr.encode(),

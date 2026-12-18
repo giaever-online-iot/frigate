@@ -114,6 +114,10 @@ class Helper:
                         last_ka = now
                         if self.sess.keepalive_failed():     # a method; sampled before __exit__
                             raise _SessionEnd()
+                        if (self.out.first_idr_at is not None
+                                and now - self.out.last_write >= C.OUT_IDLE_S):    # W-37 D1: nothing reached ffmpeg
+                            self.why = ("session_end", "out_idle")
+                            raise _SessionEnd()
                         if self.phase == "P3" and now - last_au >= C.NO_VIDEO_S:      # W-27 D3
                             self.why = ("session_end", "no_video")
                             raise _SessionEnd()

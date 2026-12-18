@@ -95,17 +95,17 @@ class HelperW27(HelperCase):
         self.assertIn("ezviz-source cam1: stop\n", h.stderr)
         self.assertNotIn("stall", h.stderr)
 
-    def test_no_video_in_p3_ends_session_end_no_video(self):                 # §5 test 3, D3
+    def test_no_video_in_p3_with_audio_off_ends_out_idle(self):  # §5 test 3, moved by W-37 C1 (D1: out_idle first)
         h = Helper(self.tmp, "cam1", ["--no-video-after-s", "8"])
         h.wait_ev("published", 30)
         end = h.wait_ev("session_end", 40)
         h.wait_exit(10)
         self.assertEqual(h.rc, 75, h.stderr)
-        self.assertEqual(end.get("why"), "no_video", h.new())
-        gap = end["t"] - h.stats()["no_video_at"]
-        self.assertGreaterEqual(gap, 19.0, f"gap {gap:.2f} s")                                     # Review Focus 3: never early
-        self.assertLessEqual(gap, 24.0, f"gap {gap:.2f} s")
-        self.assertIn("ezviz-source cam1: session_end no_video\n", h.stderr)
+        self.assertEqual(end.get("why"), "out_idle", h.new())
+        gap = end["t"] - h.stats()["no_video_at"]           # the last AU is written one frame before no_video_at
+        self.assertGreaterEqual(gap, 14.5, f"gap {gap:.2f} s")
+        self.assertLessEqual(gap, 17.0, f"gap {gap:.2f} s")
+        self.assertIn("ezviz-source cam1: session_end out_idle\n", h.stderr)
 
     def test_slow_consumer_with_big_idr_is_not_a_stall(self):               # §5 test 2, SF3
         big = fixtures._annexb(fixtures.hevc_nal(32, 24), fixtures.hevc_nal(33, 40), fixtures.hevc_nal(34, 12),
