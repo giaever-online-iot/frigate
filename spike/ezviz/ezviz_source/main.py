@@ -113,6 +113,7 @@ class Helper:
                     if now - last_ka >= 1.0:                 # N5: once a second, not per packet
                         last_ka = now
                         if self.sess.keepalive_failed():     # a method; sampled before __exit__
+                            self.why = ("session_end", "ka")
                             raise _SessionEnd()
                         if (self.out.first_idr_at is not None
                                 and now - self.out.last_write >= C.OUT_IDLE_S):    # W-37 D1: nothing reached ffmpeg
@@ -121,6 +122,7 @@ class Helper:
                         if self.phase == "P3" and now - last_au >= C.NO_VIDEO_S:      # W-27 D3
                             self.why = ("session_end", "no_video")
                             raise _SessionEnd()
+            self.why = ("session_end", "eof")
             raise _SessionEnd()                              # the packet iterator ended
         except output.OutputStalled:                         # W-27 D2: before its base class FfmpegExited
             self.why = ("output_end", "stall")
@@ -135,6 +137,12 @@ class Helper:
             if camera is None:                               # the import itself failed: no camera contact
                 return ("net_fail" if self.phase == "P1" else "protocol_fail"), C.EXIT_TEMP
             cls = camera.classify(e, logged_in=self.phase != "P1")       # P3: E2/E3 before, E8/E10/E14/E16 after
+            if cls in ("net_fail", "session_end", "protocol_fail"):      # W-37 D5: not auth_fail
+                try:
+                    signals.hook("raise_cause")                          # W-37 D11 test
+                    self.why = (cls, camera.cause(e))
+                except Exception:                                        # noqa: BLE001 - D11: the end is written anyway
+                    self.why = (cls, "other")
             return cls, (C.EXIT_AUTH if cls == "auth_fail" else C.EXIT_TEMP)
 
     # --- the end -----------------------------------------------------------------------------------------

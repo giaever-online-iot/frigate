@@ -78,12 +78,17 @@ class HelperS1(HelperCase):
         runs[("auth_fail", None)] = (h, [])
         h = Helper(self.tmp / "net", "cam1", None)
         h.wait_exit(30)
-        runs[("net_fail", None)] = (h, [])
+        runs[("net_fail", "ECONNREFUSED")] = (h, [])
         h = Helper(self.tmp / "send", "cam1", ["--close-after-s", "1"])
         h.wait_ev("login_ok", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(30)
-        runs[("session_end", None)] = (h, env)
+        runs[("session_end", "fin")] = (h, env)
+        h = Helper(self.tmp / "tmo", "cam1", ["--stall-after-s", "1"])
+        h.wait_ev("login_ok", 30)
+        env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
+        h.wait_exit(45)
+        runs[("session_end", "tmo")] = (h, env)
         h = Helper(self.tmp / "oend", "cam1", [], ffmpeg_knobs={"exit_after_s": 2})
         h.wait_ev("login_ok", 30)
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]

@@ -1,5 +1,6 @@
 """W-37: the out_idle watchdog (spec §5.1, D1-D3) and the end cause on the ledger (§5.2, D5, D11-D13)."""
 import _path  # noqa: F401
+import errno
 import subprocess
 import time
 import unittest
@@ -9,6 +10,7 @@ import fixtures
 from ezviz_source import camera, main, output
 from ezviz_source import constants as C
 from fixtures import Helper, HelperCase
+from pyezvizapi.exceptions import DeviceException, PyEzvizError
 
 URL = "rtsp://127.0.0.1:8554/cam1"
 IDR = b"\x00\x00\x00\x01\x26\x01\x80abc"           # NAL type 19 (IDR_W_RADL)
@@ -134,6 +136,38 @@ class OutIdle(unittest.TestCase):
         self.assertEqual(t, 18.0)                           # the first tick at or after 15 s
 
 
+class WhyInProcess(unittest.TestCase):
+    """§5.2: run()'s why for each end it classifies, and for keepalive failure and the iterator's end."""
+
+    def test_keepalive_failure_is_ka(self):
+        h, got, _ = run_stand_in("P3", Out(), 10, ka_failed=True)
+        self.assertEqual((got, h.why), (("session_end", C.EXIT_TEMP), ("session_end", "ka")))
+
+    def test_the_iterator_end_is_eof(self):
+        h, got, _ = run_stand_in("P3", Out(), 4)
+        self.assertEqual((got, h.why), (("session_end", C.EXIT_TEMP), ("session_end", "eof")))
+
+    def test_classified_ends_carry_the_cause(self):
+        tmo = DeviceException("offline")
+        tmo.__cause__ = TimeoutError("timed out")
+        cases = [("P3", tmo, ("session_end", "tmo")),
+                 ("P1", OSError(errno.EHOSTUNREACH, "no route"), ("net_fail", "EHOSTUNREACH")),
+                 ("P3", PyEzvizError("interleaved frame length is invalid"), ("protocol_fail", "other"))]
+        for phase, exc, want in cases:
+            with self.subTest(want=want):
+                h, got, _ = run_stand_in(phase, Out() if phase != "P1" else None, 0, exc=exc)
+                self.assertEqual((got[0], h.why), (want[0], want))
+
+    def test_auth_fail_carries_no_why(self):                     # D5
+        h, got, _ = run_stand_in("P1", None, 0, exc=PyEzvizError(camera.LOGIN_FAILED))
+        self.assertEqual((got, h.why), (("auth_fail", C.EXIT_AUTH), None))
+
+    def test_a_raising_cause_gives_other(self):                  # D11, the call site's own guard
+        with mock.patch.object(camera, "cause", side_effect=RuntimeError("boom")):
+            h, got, _ = run_stand_in("P3", Out(), 0, exc=DeviceException("d"))
+        self.assertEqual(h.why, ("session_end", "other"))
+
+
 class AudioOnGuard(HelperCase):
     def test_audio_on_picture_gap_still_ends_no_video(self):     # S4, D2: audio keeps last_write fresh
         tone = self.tmp / "tone.aac"
@@ -150,6 +184,46 @@ class AudioOnGuard(HelperCase):
         self.assertLessEqual(gap, 24.0, f"gap {gap:.2f} s")
         self.assertNotIn("out_idle", h.stderr)
         self.assertEqual([r.get("why") for r in h.new() if r["ev"] == "session_end"], ["no_video"])
+
+
+class EndCause(HelperCase):
+    def end_of(self, fake_args, **kw):
+        h = Helper(self.tmp, "cam1", fake_args, **kw)
+        h.wait_ev("published", 30)
+        h.wait_exit(45)
+        return h, fixtures.plain(h.new())[-1]
+
+    def test_a_camera_close_is_fin(self):
+        h, end = self.end_of(["--close-after-s", "8"])
+        self.assertEqual((h.rc, end["ev"], end.get("why")), (75, "session_end", "fin"), h.new())
+        self.assertIn("ezviz-source cam1: session_end fin\n", h.stderr)
+
+    def test_a_camera_reset_is_rst(self):
+        h, end = self.end_of(["--rst-after-s", "8"])
+        self.assertEqual((h.rc, end["ev"], end.get("why")), (75, "session_end", "rst"), h.new())
+        self.assertIn("ezviz-source cam1: session_end rst\n", h.stderr)
+
+    def test_a_silent_camera_is_tmo(self):
+        h, end = self.end_of(["--stall-after-s", "8"])
+        self.assertEqual((h.rc, end["ev"], end.get("why")), (75, "session_end", "tmo"), h.new())
+        self.assertIn("ezviz-source cam1: session_end tmo\n", h.stderr)
+
+    def test_a_raising_cause_still_writes_the_end_and_logs_out(self):     # D11 in the real process
+        h, end = self.end_of(["--close-after-s", "8"], hooks="raise_cause")
+        self.assertEqual((h.rc, end["ev"], end.get("why")), (75, "session_end", "other"), h.new())
+        self.assertEqual(fixtures.evs(h.new(), logout=True)[-1], "logout")
+        self.assertNotIn("Traceback", h.stderr)
+        self.assertIn("ezviz-source cam1: session_end other\n", h.stderr)
+
+    def test_sigterm_in_p1_keeps_the_net_fail_cause(self):                # D13
+        h = Helper(self.tmp, "cam1", None, hooks="pause_close")             # a closed port: net_fail
+        h.wait_stderr("exception", 30)            # run() classified net_fail; finish() pauses 1 s in _close()
+        h.term()
+        h.wait_exit(10)
+        self.assertEqual(h.rc, 0, h.stderr)
+        end = fixtures.plain(h.new())[-1]
+        self.assertEqual((end["ev"], end.get("why")), ("net_fail", "ECONNREFUSED"), h.new())
+        self.assertIn("ezviz-source cam1: net_fail ECONNREFUSED\n", h.stderr)
 
 
 if __name__ == "__main__":

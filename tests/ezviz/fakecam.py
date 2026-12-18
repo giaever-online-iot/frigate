@@ -19,6 +19,7 @@ import json
 import os
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -187,7 +188,7 @@ def attempt_on_disk(path) -> bool:
 class Server:
     def __init__(self, code: str, es, *, port: int = 0, stats_path=None, reject: bool = False,
                  silent_before_challenge: bool = False, silent_after_login: bool = False, close_after_s=None,
-                 stall_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
+                 stall_after_s=None, rst_after_s=None, no_media: bool = False, ledger_at_accept=None, fps: float = 25.0,
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
                  bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0,
@@ -200,6 +201,7 @@ class Server:
         self.reject, self.no_media = reject, no_media
         self.silent_before_challenge, self.silent_after_login = silent_before_challenge, silent_after_login
         self.close_after_s, self.stall_after_s = close_after_s, stall_after_s
+        self.rst_after_s = rst_after_s
         self.ledger_at_accept, self.fps = ledger_at_accept, fps
         self.desc_stream_type = desc_stream_type      # None: no 0x45 descriptors (the legacy PT 96 route)
         self.real_shape = real_shape
@@ -410,6 +412,10 @@ class Server:
                     return
                 if self.stall_after_s is not None and elapsed >= self.stall_after_s:
                     return                           # silent, socket left open
+                if self.rst_after_s is not None and elapsed >= self.rst_after_s:      # W-37: an RST, not a FIN
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    sock.shutdown(socket.SHUT_RD)    # wakes _media's read; _conn's close() then sends the RST
+                    return
                 if self.no_video_after_s is not None and elapsed >= self.no_video_after_s:
                     with self._lock:
                         first = self._stats["no_video_at"] is None
@@ -537,6 +543,7 @@ def parse_args(argv=None):
     ap.add_argument("--silent-after-login", action="store_true")
     ap.add_argument("--close-after-s", type=float)
     ap.add_argument("--stall-after-s", type=float)
+    ap.add_argument("--rst-after-s", type=float, help="W-37: reset the media socket (SO_LINGER 0) after S s")
     ap.add_argument("--no-media", action="store_true")
     ap.add_argument("--port-file")
     ap.add_argument("--ledger-at-accept")
@@ -583,7 +590,7 @@ def main(argv=None) -> int:
         signal.signal(sig, lambda *_: done.set())
     srv = Server(a.code, a.es, port=a.port, stats_path=a.stats, reject=a.reject,
                  silent_before_challenge=a.silent_before_challenge, silent_after_login=a.silent_after_login,
-                 close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, no_media=a.no_media,
+                 close_after_s=a.close_after_s, stall_after_s=a.stall_after_s, rst_after_s=a.rst_after_s, no_media=a.no_media,
                  ledger_at_accept=a.ledger_at_accept, desc_stream_type=a.desc_stream_type, real_shape=a.real_shape,
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                  no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
