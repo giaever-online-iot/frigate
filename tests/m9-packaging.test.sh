@@ -138,6 +138,14 @@ app() { awk -v p="  $1:" '/^apps:$/{s=1;next} /^[a-z]/{s=0} s&&$0==p{f=1;next} f
 export -f app
 t "S2: frigate app runs bin/frigate-db-quiesce as post-stop-command (D24)" bash -c "app frigate | grep -qx '    post-stop-command: bin/frigate-db-quiesce'"
 t "S2: frigate app plugs: D24 added none; W-37 added system-observe (D6)" bash -c "app frigate | grep -qx '    plugs: \[network, network-bind, opengl, shm-private, mount-observe, raw-usb, hardware-observe, system-observe\]'"
+# apps_plugging <plug>: the apps whose plugs line lists <plug>, one per line
+apps_plugging() {
+  awk -v p="$1" '/^apps:$/{s=1;next} /^[a-z]/{s=0}
+    s&&/^  [a-z0-9-]+:$/{a=$1; sub(/:$/,"",a)}
+    s&&/^    plugs: \[/{l=$0; sub(/^    plugs: \[/,"",l); sub(/\].*$/,"",l); n=split(l,x,/, */); for(i=1;i<=n;i++) if(x[i]==p) print a}' snap/snapcraft.yaml
+}
+system_observe_on_frigate_only() { [ "$(apps_plugging system-observe)" = frigate ]; }
+t "S2: system-observe is on exactly one app's plugs, and that app is frigate (W-37 D6)" system_observe_on_frigate_only
 quiesce_fits_stop_budget() {  # systemd arms ExecStopPost with TimeoutStopSec: snapd default 30 s, no stop-timeout set
   local q=spike/bin/frigate-db-quiesce T K
   T=$(sed -n 's/.*FRIGATE_DB_QUIESCE_TIMEOUT:-\([0-9][0-9]*\)}.*/\1/p' "$q" | head -1)
