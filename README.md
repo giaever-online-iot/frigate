@@ -41,6 +41,7 @@ sudo snap connect frigate:raw-usb
 sudo snap connect frigate:hardware-observe
 sudo snap connect frigate:shm-private snapd:shared-memory
 sudo snap connect frigate:mount-observe
+sudo snap connect frigate:system-observe
 ```
 
 - `raw-usb` + `hardware-observe` — only needed if you use a **Coral USB
@@ -49,6 +50,10 @@ sudo snap connect frigate:mount-observe
 - `shm-private` and `mount-observe` — needed by the `frigate` daemon itself
   (private shared-memory frame buffers, and sizing them correctly). Connect
   these regardless of which detector you use.
+- `system-observe` — lets the `frigate` daemon read other processes' names and CPU use (psutil). Without it
+  every stats scan is denied and logged, which floods the journal. With it, Frigate's System page and
+  `/api/stats` also list host processes whose command line contains `ffmpeg`, `go2rtc`, `frigate.` or
+  `python3`, with their arguments.
 
 Now restart so the daemons pick up the new permissions — they start at
 install time, *before* you run these connects, so `frigate` crash-loops (its

@@ -26,7 +26,7 @@ run h1 -- --sha "$SHA"
 check "all good: exit 0" 0 "$(rc h1)"
 has   "version PASS" "PASS: V5 version: frigate 0.18.2 rx1 installed; frigate.frigate and frigate.go2rtc stopped" "$(RES h1)"
 has   "bytes PASS" "PASS: V5 bytes: /var/lib/snapd/snaps/frigate_x1.snap has sha256 $SHA" "$(RES h1)"
-has   "plugs PASS" "PASS: V5 plugs: raw-usb hardware-observe mount-observe shm-private connected" "$(RES h1)"
+has   "plugs PASS" "PASS: V5 plugs: raw-usb hardware-observe mount-observe shm-private system-observe connected" "$(RES h1)"
 has   "layout PASS" "PASS: V5 layout: /etc/OpenCL/vendors and intel-opencl each list exactly .keep (D7)" "$(RES h1)"
 has   "V6 PASS" "PASS: V6 runtime: 18 imports ok (sqlite_vec incl.); hevc decoders=4; ffprobe version n8" "$(RES h1)"
 has   "V18 PASS (the delegate loads and infers)" "PASS: V18 edgetpu (hub, Coral present): dlopen ok from /snap/frigate/x1/usr/lib/aarch64-linux-gnu/libedgetpu.so.1; load_delegate ok; inference ok" "$(RES h1)"
@@ -61,6 +61,8 @@ run f1 -- --sha "$(printf '0%.0s' $(seq 64))"
 check "wrong bytes: exit 1" 1 "$(rc f1)"; has "wrong bytes: FAIL" "FAIL: V5 bytes: /var/lib/snapd/snaps/frigate_x1.snap has sha256 $SHA, want 0000" "$(RES f1)"
 run f2 P_UNCON=raw-usb --
 check "a plug unconnected: exit 1" 1 "$(rc f2)"; has "plug FAIL names it" "FAIL: V5 plugs: not connected: raw-usb" "$(RES f2)"
+run f2b P_UNCON=system-observe --
+check "system-observe unconnected: exit 1" 1 "$(rc f2b)"; has "plug FAIL names system-observe" "FAIL: V5 plugs: not connected: system-observe" "$(RES f2b)"
 run f3 P_IMPORT_BAD=cv2 --
 check "an import fails: exit 1" 1 "$(rc f3)"; has "V6 FAIL names it" "FAIL: V6 runtime: imports not all ok (cv2)" "$(RES f3)"
 run f4 P_CORAL=nodev --

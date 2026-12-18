@@ -137,7 +137,7 @@ done
 app() { awk -v p="  $1:" '/^apps:$/{s=1;next} /^[a-z]/{s=0} s&&$0==p{f=1;next} f&&/^  [a-z0-9-]+:$/{exit} f' snap/snapcraft.yaml; }
 export -f app
 t "S2: frigate app runs bin/frigate-db-quiesce as post-stop-command (D24)" bash -c "app frigate | grep -qx '    post-stop-command: bin/frigate-db-quiesce'"
-t "S2: frigate app plugs unchanged by D24 (no new plugs)" bash -c "app frigate | grep -qx '    plugs: \[network, network-bind, opengl, shm-private, mount-observe, raw-usb, hardware-observe\]'"
+t "S2: frigate app plugs: D24 added none; W-37 added system-observe (D6)" bash -c "app frigate | grep -qx '    plugs: \[network, network-bind, opengl, shm-private, mount-observe, raw-usb, hardware-observe, system-observe\]'"
 quiesce_fits_stop_budget() {  # systemd arms ExecStopPost with TimeoutStopSec: snapd default 30 s, no stop-timeout set
   local q=spike/bin/frigate-db-quiesce T K
   T=$(sed -n 's/.*FRIGATE_DB_QUIESCE_TIMEOUT:-\([0-9][0-9]*\)}.*/\1/p' "$q" | head -1)
