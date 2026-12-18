@@ -33,8 +33,8 @@ sudo snap install frigate --channel=latest/beta
 Strict confinement means the snap only gets access to hardware you
 explicitly grant. A few interfaces can't be auto-connected yet (the Snap
 Store auto-connect requests are filed but not yet approved — see
-`docs/store/auto-connect-requests.md`), so connect them by hand after
-install:
+`docs/store/auto-connect-requests.md`; `system-observe` has no Store request
+yet), so connect them by hand after install:
 
 ```
 sudo snap connect frigate:raw-usb

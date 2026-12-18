@@ -26,6 +26,7 @@ description: |
       snap connect frigate:hardware-observe      # Coral USB Accelerator only
       snap connect frigate:shm-private snapd:shared-memory
       snap connect frigate:mount-observe
+      snap connect frigate:system-observe        # stops an AppArmor log flood (W-37)
 
   Your Intel/AMD GPU is wired up automatically via the gpu content
   interface — no manual connect needed there. Check what's connected with
