@@ -28,6 +28,9 @@
 # their own config.yml (the generator deep-merges it). The record helpers skip W-34's `logout` records, which
 # follow a session's end; every W scenario greps its ledger and helper lines for the camera's serial, port, host
 # and code (S14).
+# W-37 (spec §8, S3): G is a 17 s video gap (--video-gap 25:17, audio off): session_end why out_idle within 2 s of
+# go2rtc's i/o timeout, one more login, bytes again within 90 s; Gm runs a private package with OUT_IDLE_S = 20 and
+# must take the §3 path (output_end why stall).
 # Processes: every process runs in a session/process group this test created; cleanup kills those groups by PGID
 # and the last check asserts that no process naming the temp dir is left. Needs: the local amd64 frigate file and
 # its sha256, unsquashfs (else SKIP), python3 with PyYAML, curl, the W-23 venv (tests/ezviz/venv.sh).
@@ -154,6 +157,11 @@ elif cmd == "first":        # first LEDGER EV SINCE: t of the first EV at or aft
     print(next((r["t"] for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), ""))
 elif cmd == "why":          # why LEDGER EV SINCE: the why of the first EV at or after SINCE, or empty (W-27)
     print(next((r.get("why") or "" for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), ""))
+elif cmd == "tod":          # tod LEDGER EV SINCE: the local time of day (s) of the first EV at or after SINCE (W-37)
+    import datetime
+    t = next((r["t"] for r in recs(path) if r["ev"] == args[0] and r["t"] >= float(args[1])), None)
+    d = None if t is None else datetime.datetime.fromtimestamp(t)
+    print("" if d is None else "%.3f" % (d.hour * 3600 + d.minute * 60 + d.second + d.microsecond / 1e6))
 elif cmd == "last":         # last LEDGER EV: t of the last EV
     print(next((r["t"] for r in reversed(recs(path)) if r["ev"] == args[0]), ""))
 elif cmd == "lastev":       # W-34: the last record that is not a logout
@@ -260,13 +268,14 @@ mkenv() {
   fi
   if [ "$mut" = no_killsignal ]; then sed -i 's/ {output}#killsignal=15#killtimeout=5" % (/ {output}" % (/' "$s/bin/go2rtc-config-gen.py"; fi
   if [ "$mut" = starttimeout30 ]; then sed -i 's/^STARTTIMEOUT_S = 60   # W-34 D6$/STARTTIMEOUT_S = 30/' "$s/bin/go2rtc-config-gen.py"; fi
-  if [ "$mut" = no_stall_deadline ]; then
+  if [ "$mut" = no_stall_deadline ] || [ "$mut" = out_idle_20 ]; then
     # 12m: the deadline CHECK disabled (plan rev 2, B2), so poll() gets a negative timeout and waits forever, as the
     # hub's helper waited in its blocking write. The module name stays an argv word, so the helper's cmdline still
     # holds "ezviz_source.main cam1 " for pgrep, as the real wrapper's does.
     rm -f "$s/opt/ezviz-py"; mkdir -p "$s/opt/ezviz-py/bin" "$E/pkg"
     cp -r spike/ezviz/ezviz_source "$E/pkg/"
-    sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' "$E/pkg/ezviz_source/output.py"
+    if [ "$mut" = no_stall_deadline ]; then sed -i '/# D2 deadline$/s/if left <= 0:/if False:/' "$E/pkg/ezviz_source/output.py"
+    else sed -i 's/^OUT_IDLE_S = 15 /OUT_IDLE_S = 20 /' "$E/pkg/ezviz_source/constants.py"; fi
     cat > "$s/opt/ezviz-py/bin/python3.12" <<EOF
 #!/bin/sh
 # 12m only: the venv's python with the private (mutated) package first on sys.path; any other call is the venv's
@@ -275,8 +284,13 @@ shift 4
 exec "$VENV/bin/python3.12" -I -B -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)' "$E/pkg" ezviz_source.main "\$@"
 EOF
     chmod 755 "$s/opt/ezviz-py/bin/python3.12"
-    check "$1: private helper package = the real one with only the D2 deadline check disabled, no file added or removed (12m)" "2 1 0" \
-      "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^Only in ')"
+    if [ "$mut" = no_stall_deadline ]; then
+      check "$1: private helper package = the real one with only the D2 deadline check disabled, no file added or removed (12m)" "2 1 0" \
+        "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> *if False: *# D2 deadline$') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^Only in ')"
+    else
+      check "$1: private helper package = the real one with only OUT_IDLE_S = 20, no file added or removed (Gm)" "2 1 0" \
+        "$(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^[<>]') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^> OUT_IDLE_S = 20 ') $(diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | grep -c '^Only in ')"
+    fi
     diff -r spike/ezviz/ezviz_source "$E/pkg/ezviz_source" | sed 's/^/  diff ezviz_source: /'
   fi
   chmod 755 "$s/bin/go2rtc-run"
@@ -644,6 +658,37 @@ scen_12() {
   check "$id: teardown, groups empty" "0 0" "$left $lf"
 }
 
+# ---------------------------------------------------------------- W-37: a 17 s video gap, audio off (spec §3, §8, S3)
+tod() { awk -F'[:.]' '{ printf "%.3f\n", $1 * 3600 + $2 * 60 + $3 + $4 / 1000 }'; }   # HH:MM:SS.mmm -> s of the day
+scen_G() {
+  local id=$1 mut=$2 E=$T/$1 L pg ts l0 l1 iotn ti te dt tend why evs2 b1 b2 tb pred info left lf
+  mkenv "$id" "$mut"; L=$(ledger "$E" cam1); start_fake "$E" cam1 --video-gap 25:17
+  ts=$(now); pg=$(start_g2r "$E" 1 "http://127.0.0.1:$(cat "$E/pa")")
+  wait_until 60 has_ev "$E" cam1 published; l0=$(st "$E" cam1 logins_ok)
+  if [ "$mut" = none ]; then
+    wait_until 90 has_ev "$E" cam1 session_end "$ts"; wait_until 20 iot_seen "$E"
+    tend=$(lq first "$L" session_end "$ts"); why=$(lq why "$L" session_end "$ts")
+    ti=$(glog "$E" | grep -m1 'i/o timeout' | cut -c1-12 | tod); te=$(lq tod "$L" session_end "$ts"); dt=$(sub "$te" "$ti")
+    check "G (W-37 S3): session_end why out_idle within 2 s of go2rtc's i/o timeout [why=$why end-timeout=$dt s]" \
+      "out_idle 1" "$why $(awk -v d="$dt" 'BEGIN { print (d != "" && d >= -2 && d <= 2) ? 1 : 0 }')"
+    wait_until 120 has_ev "$E" cam1 published "$tend"
+    sleep 2; b1=$(brecv "$E" cam1); sleep 1; b2=$(brecv "$E" cam1); tb=$(now)
+    l1=$(st "$E" cam1 logins_ok); iotn=$(iot "$E"); evs2=$(lq evs "$L" "$ts")
+    info="ledger: $evs2; logins $l0 -> $l1; i/o timeouts=$iotn; bytes_recv $b1 -> $b2 at +$(sub "$tb" "$tend") s after the end"
+    check "G: exactly one i/o timeout and exactly one more login [$info]" "1 1" "$iotn $((l1 - l0))"
+    check "G: bytes flow again within 90 s of the end [$info]" 1 "$([ "${b2:-0}" -gt "${b1:-0}" ] && le "$(sub "$tb" "$tend")" 90 || echo 0)"
+    echo "evidence - G: $info"
+  else
+    wait_until 240 has_ev "$E" cam1 output_end "$ts"
+    why=$(lq why "$L" output_end "$ts"); evs2=$(lq evs "$L" "$ts")
+    pred=$([ "$(lq why "$L" session_end "$ts")" = out_idle ] && echo 1 || echo 0)
+    check "Gm (W-37 mutant, OUT_IDLE_S = 20): G's out_idle verdict is FAIL; the §3 path, output_end why stall [ledger: $evs2]" \
+      "0 stall" "$pred $why"
+  fi
+  left=$(stop_group "$pg"); lf=$(stop_group "$(cat "$E/pg.fake.cam1")")
+  check "$id: teardown, groups empty" "0 0" "$left $lf"
+}
+
 # ---------------------------------------------------------------- 10: both cameras at once
 scen_10() {
   local E=$T/10 pg f1 e1 f2 e2 h l1 l2 left lf1 lf2
@@ -758,7 +803,9 @@ scen_11 11 none > "$T/out.11" 2>&1 & P11=$!
 scen_11 11m no_killsignal > "$T/out.11m" 2>&1 & P11M=$!
 scen_12 12 none > "$T/out.12" 2>&1 & P12=$!
 scen_12 12m no_stall_deadline > "$T/out.12m" 2>&1 & P12M=$!
-wait "$PA_" "$P6" "$P6M" "$P8A" "$P8B" "$P9" "$P9M" "$P11" "$P11M" "$P12" "$P12M"
+scen_G G none > "$T/out.G" 2>&1 & PG=$!
+scen_G Gm out_idle_20 > "$T/out.Gm" 2>&1 & PGM=$!
+wait "$PA_" "$P6" "$P6M" "$P8A" "$P8B" "$P9" "$P9M" "$P11" "$P11M" "$P12" "$P12M" "$PG" "$PGM"
 scen_10 > "$T/out.10" 2>&1
 # W-34: the start scenarios, after the others, so their timing (4.5 s and 8 s steps, 30/60 s budgets) runs unloaded
 scen_W5 W5a > "$T/out.W5a" 2>&1 & PW5A=$!
@@ -768,7 +815,7 @@ scen_W12 W12 none > "$T/out.W12" 2>&1 & PW12=$!
 scen_W12 W12m starttimeout30 > "$T/out.W12m" 2>&1 & PW12M=$!
 scen_W8 > "$T/out.W8" 2>&1 & PW8=$!
 wait "$PW5A" "$PW5B" "$PW5C" "$PW12" "$PW12M" "$PW8"
-for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m 10 W5a W5b W5c W12 W12m W8; do cat "$T/out.$s"; done
+for s in A 6 6m 8a 8b 9 9m 11 11m 12 12m G Gm 10 W5a W5b W5c W12 W12m W8; do cat "$T/out.$s"; done
 
 # --- nothing of ours is left: no process names the temp dir (every go2rtc, helper, ffmpeg, fake and proxy does) ---
 for pg in $(cat "$T/pgs"); do kill -KILL -- "-$pg" 2>/dev/null; done; sleep 0.5
@@ -779,7 +826,9 @@ check "cleanup: no process left that names the test's temp dir" 0 "$(pgrep -fc -
 # package diff, precondition, no-early, verdict, wedge, teardown).
 # W-34 adds 34: W5a, W5b, W5c 6 each (mkenv 2, gate, shape, privacy, teardown), W12 6 (mkenv 2, launch, gaps,
 # privacy, teardown), W12m 5 (mkenv 2, start_timeout, privacy, teardown), W8 5 (mkenv 2, end, privacy, teardown).
-EXPECTED=103
+# W-37 adds 11: G 6 (mkenv 2, out_idle end, timeout and login, bytes, teardown), Gm 5 (mkenv 2, package diff, verdict,
+# teardown).
+EXPECTED=114
 ran=$(($(grep -c '^ok' "$T/results") + $(grep -c '^FAIL' "$T/results")))
 check "check count: all $EXPECTED checks ran [ran=$ran]" "$EXPECTED" "$ran"
 oks=$(grep -c '^ok' "$T/results"); fails=$(grep -c '^FAIL' "$T/results")
