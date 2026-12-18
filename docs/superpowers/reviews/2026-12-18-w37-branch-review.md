@@ -144,3 +144,33 @@ serial-shaped 0, secret words 0, his name 0.
 - **S6**: I did not re-run the whole `tests/ezviz` unit suite (the builder's 635 OK on `e3a9de4`), nor
   `serve-ezviz-audio.test.sh`. After `e3a9de4`, the fix wave touches only the snap description, the README and one
   comment in `signals.py` (`git diff e3a9de4 6de4fff`). The suites I did re-run are listed above.
+
+## 5. Scoped re-review of the B-R1 fix wave, 57e2aea (slot 10, 2026-12-18)
+
+**Verdict: approve.** B-R1 is closed. D6's "frigate app only" is now pinned. One nit (n1) is left; it does not block.
+
+**Scope.** `git diff --stat 6de4fff 57e2aea` shows one commit and one file: `tests/m9-packaging.test.sh | 8 ++++++++`.
+Nothing else changed. The new check, `apps_plugging system-observe`, reads the `apps:` section, splits each app's
+`plugs: [...]` line on commas and prints every app that lists the plug. The check passes only if that output is
+exactly `frigate`.
+
+**Evidence** (detached tree `.worktrees/w37-rrv2` at `57e2aea`, every run under the suite lock; each mutant is one
+`sed` on `snap/snapcraft.yaml`, restored with `git checkout`, and `git status` was clean at the end):
+
+| run | change | m9-packaging | result |
+|---|---|---|---|
+| base | none | exit 0, 67 ok, 0 FAIL | green (66 ok before plus the new check) |
+| T7b | system-observe also on `validate-config` (l.152) | exit 1, the new check FAILs | **killed** (it survived in §3) |
+| T7c | also on `logrotate` (l.185, the last app with plugs) | exit 1, the new check FAILs | killed |
+| T7d | also on `go2rtc` (l.91, the first app), placed first in the list | exit 1, the new check FAILs | killed |
+| T7e | removed from frigate | exit 1, the D24 exact-list check and the new check FAIL | killed |
+| T7f | moved from frigate to `validate-config` | exit 1, both checks FAIL | killed |
+| T7g | `validate-config`'s plugs rewritten as a YAML block list (`- system-observe`) | exit 0 | survives (n1) |
+
+shellcheck 0.11.0 at CI's level (`--severity=warning -x -e SC2148,SC2034,SC2164`) on the file: exit 0, no output.
+
+**n1 (nit, no change needed now).** `apps_plugging` reads only the flow form, `plugs: [a, b]`. A block-list
+`plugs:` would hide the plug from it (T7g). Every app in `snapcraft.yaml` uses the flow form today, so the check
+holds for the file as it stands. If an app ever moves to a block list, the check should parse that form too.
+A top-level `system-observe:` declaration does not widen the plug. snapd binds a declared plug to all apps only
+when no app lists it, and frigate lists it.
