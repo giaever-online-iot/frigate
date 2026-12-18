@@ -1,7 +1,7 @@
 # W-37: shorter dark time after a video gap, the end cause on the ledger, and no AppArmor flood (design)
 
-Status: rev 2, 2026-12-17 (rev 1 27f56df, 2026-12-13). Class: **bounded** (two small helper changes, one plug, and
-a coverage note). The change log is §12.
+Status: rev 2b, 2026-12-18 (rev 2a e5b8959, rev 2 9c63009, rev 1 27f56df). Class: **bounded** (two small helper
+changes, one plug, and a coverage note). The change log is §12.
 
 Basis:
 - The findings: `docs/w37-findings.md` (6d1c84f), on this branch.
@@ -514,7 +514,7 @@ acceptance step.
   - The library wraps every read failure in the same top error. Only the root of the chain tells FIN, RST and
     silence apart (findings §6).
   - On net_fail, the errno turns finding 3's inference (the camera left Wi-Fi, so connect fails with EHOSTUNREACH)
-    into a record, and S8's split proves or refutes §1's Wi-Fi reading.
+    into a record, and S8's split shows which side ended each session.
   - protocol_fail comes from the same except branch, so including it costs nothing more.
   - auth_fail latches and needs nothing more.
   - `stop` and `start_timeout` keep W-27's rule: a SIGTERM's end carries no why (D13 is the one exception).
@@ -577,11 +577,12 @@ acceptance step.
 - **D14. (new) W-37's new tests go in new files; only the two moved tests edit existing ones.**
   *Why:* rev 13 rewrites `test_output.py`, `test_fakecam.py` and `test_helper_w25.py`. New files keep the merge
   with rev 13 to the five files of D9.
-- **D15. (new) The drops themselves are his network's; W-37 makes each one cheaper and visible.**
-  *Why:* every one of cam1's lost sessions ends at the camera's side, and the evidence points to its -74 dBm Wi-Fi
-  in the evenings (§1). No hub change can raise that signal. W-37's part is to stop our own share of the dark (A),
-  and to record the cause (B) so that S8 proves or refutes the Wi-Fi reading. If S8 shows `fin` or `rst` from a
-  camera that still answers, a software follow-up is worth a design, on a new wish.
+- **D15. (new; rev 2b wording) W-37 makes each drop cheaper and visible; it does not stop the drops, whose cause is
+  not yet proven.**
+  *Why:* §1's reading: the evidence points at our own session route (how the helper, and the library under it,
+  holds a LAN session), not at the Wi-Fi or the cameras; that is not proven. W-37's part is to stop our own share of
+  the dark (A), and to record the cause (B), so that S8 shows which side ended each session. The follow-up is a spike
+  after (B) has a day of data on the hub, comparing our session handling with the app's (§11).
 
 ## 11. Out of scope
 
@@ -608,6 +609,10 @@ acceptance step.
   rotates out the lines that would explain such a crash.
 
 ## 12. Change log
+
+**rev 2b (2026-12-18), wording only (plan review S-R1):** D15 now says W-37 makes each drop cheaper and visible
+and does not stop the drops, whose cause is not yet proven, with §1's reading as its why and §11's follow-up spike;
+D5's clause says S8's split shows which side ended each session. No D's effect on any task changed.
 
 **rev 2a (2026-12-17), facts and reading only, no D changed:** §1 takes his UniFi reads (R3) for both cameras
 (cam1 -76 to -82 dBm, 3 disconnects and 3 of 28 ends coinciding in the 24 h to 12-17 21:20Z; cam2 -49 to -51 dBm, 2
