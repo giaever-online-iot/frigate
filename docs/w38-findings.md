@@ -119,7 +119,7 @@ From [A], [B] and [D], over 24 sessions, 12 of which published:
   no media packet arrived.
   - The library's keyframe step sends an I-frame request on its own new connection and reads one answer. After it,
     `start()` reads the first media frame on the media socket (library `session.py:1254-1337`).
-  - The ledger cannot tell those two reads apart. The spec's `at` field does (§10 there).
+  - The ledger cannot tell those two reads apart. The spec's `at` field does (§5.1 there).
 - The 9 streaming sessions that ended lasted 18 s to 34,346 s, with a median of 3,024 s. Only 1 lasted under 300 s.
 
 ## 4. Who ended it: the evidence
@@ -211,7 +211,7 @@ share; one pair is not enough to say.
   control, play-login, the media socket, keepalives, and an I-frame request.
 - We use that plan unchanged. We change only its keepalive list (`camera.build_plan`, P5).
 - Each step opens a new TCP connection, as the app's capture showed. The library closes each control socket after
-  its step (`session.py:1324`) and keeps only the media socket.
+  its step (`session.py:1312`) and keeps only the media socket.
 
 **What differs, and whether the end causes point at it:**
 
