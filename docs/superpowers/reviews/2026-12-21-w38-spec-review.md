@@ -825,3 +825,30 @@ it, provided the carrier is numbered inside the video sequence. R13's §7 line s
 ## Privacy (the spec)
 
 ipv4 0, MAC 0, his names and the operator's host prefix 0, serial-like 0, network/key/path words 0. **No blocker.**
+
+---
+
+# Diff check of spec rev 5 (8c081e1), 2026-12-21
+
+Scope: `98467a9..8c081e1`, which touches only the spec (+28 / −7).
+
+## Verdict: approve
+
+- **R13: closed.**
+  - §5.2a's `sk` row now records each parsed packet's sequence number per payload type right after `_track`,
+    before the parameter-carrier check. The step counts only on the video route, or on PT 96 while held.
+  - A healthy carrier numbered inside the video sequence therefore leaves a step of 1, not 2. I checked this
+    against `annexb.py:255-262` (`_track`, then `param`, then the route).
+  - The `frame`/`rtp` sentence is in.
+  - §7's healthy case now numbers its carriers inside the video sequence on PT 96, and the mutant moves the
+    recording back after the check. That case kills it.
+- **n13: closed.** A session's clock band is the band holding most of its time. Check: 13:38Z + 3.3 h gives
+  2 h 22 min before 16:00Z and 56 min after, so 06-16Z, as stated.
+- **n14: closed as a note.** §3 says the fed-`kg` control may fail on long sessions, and that the controller
+  reports it at the first read. Nothing is built now, which is the right call for a statistic not yet seen to
+  misbehave.
+- **Card.** §8 is unchanged in this diff, and the card's S19 still matches it word for word in substance. The
+  carrier-numbering detail lives in §7's case, which S19 points to.
+- **Privacy** (the spec): ipv4 0, MAC 0, names and host prefix 0, serial-like 0, network/key/path words 0.
+
+Nothing open from slot 2's rounds: R1-R13 and n1-n14 are all closed or recorded as notes.
