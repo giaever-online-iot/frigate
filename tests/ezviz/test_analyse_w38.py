@@ -52,5 +52,32 @@ class E7Rule(unittest.TestCase):
         self.assertEqual(an.band(an.T("2026-12-20T23:00:00Z"), an.T("2026-12-21T03:00:00Z")), 0)
 
 
+class VidRow(unittest.TestCase):
+    PUB = an.T("2026-12-20T13:38:00Z")
+
+    def ses(self, **vid_over):
+        vid = {"au": 90000, "idr": 40, "kg": 2000, "sk": 3, "dr": 0}
+        vid.update(vid_over)
+        return {"published": self.PUB, "end": {"t": self.PUB + 3600, "vid": vid}}
+
+    def test_valid_vid_makes_a_row(self):
+        r = an.vid_row(self.ses(), 1.5)
+        self.assertEqual(r, {"starved": True, "mins": 60.0, "au": 90000, "kg": 2000, "sk": 3, "band": 1})
+        self.assertFalse(an.vid_row(self.ses(), 0.5)["starved"])
+
+    def test_invalid_vid_or_rate_makes_none(self):
+        self.assertIsNone(an.vid_row(self.ses(), None))
+        self.assertIsNone(an.vid_row(self.ses(kg=True), 1.5))
+        self.assertIsNone(an.vid_row(self.ses(kg=2000.0), 1.5))
+        self.assertIsNone(an.vid_row(self.ses(extra=1), 1.5))
+        bad = self.ses()
+        del bad["end"]["vid"]["dr"]
+        self.assertIsNone(an.vid_row(bad, 1.5))
+        bad["end"]["vid"] = [1, 2, 3, 4, 5]
+        self.assertIsNone(an.vid_row(bad, 1.5))
+        bad["end"] = None
+        self.assertIsNone(an.vid_row(bad, 1.5))
+
+
 if __name__ == "__main__":
     unittest.main()

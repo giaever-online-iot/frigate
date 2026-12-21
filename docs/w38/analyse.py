@@ -367,19 +367,23 @@ def e7_rule(rows):
     return {"outcome": top if ok else "undecided", "files": dict(files), "reason": f"{n} of {len(starved)} starved"}
 
 
+def vid_row(s, rate):
+    """One e7_rule row from a [J] row (session, watchdog rate), or None when the rate is missing or the end record has
+    no valid `vid` (a dict of exactly its five keys, each an int, not a bool)."""
+    e = s["end"]
+    v = e.get("vid") if e else None
+    if (rate is None or not isinstance(v, dict) or set(v) != VID_KEYS
+            or any(type(x) is not int for x in v.values())):
+        return None
+    return {"starved": rate >= 1.0, "mins": (e["t"] - s["published"]) / 60, "au": v["au"], "kg": v["kg"],
+            "sk": v["sk"], "band": band(s["published"], e["t"])}
+
+
 def e7_read(p1, p2, pj):
-    """[L] The E7 rule per camera: [J]'s rows whose end record has a valid `vid` (exactly its five integer keys).
+    """[L] The E7 rule per camera: [J]'s rows whose end record has a valid `vid`.
     Starved: Frigate's watchdog at 1 a minute or more; fed: under 1. Prints counts and words only."""
     for cam, jrows in frigate_rows(p1, p2, pj).items():
-        rows = []
-        for s, rate, _ in jrows:
-            e = s["end"]
-            v = e.get("vid") if e else None
-            if (rate is None or not isinstance(v, dict) or set(v) != VID_KEYS
-                    or any(type(x) is not int for x in v.values())):
-                continue
-            rows.append({"starved": rate >= 1.0, "mins": (e["t"] - s["published"]) / 60, "au": v["au"], "kg": v["kg"],
-                         "sk": v["sk"], "band": band(s["published"], e["t"])})
+        rows = [r for r in (vid_row(s, rate) for s, rate, _ in jrows) if r is not None]
         res = e7_rule(rows)
         print("\n[L] %s: %s (%s)" % (cam, res["outcome"], res["reason"]))
         print("    sessions with vid %d, starved %d; filed: %s" % (
