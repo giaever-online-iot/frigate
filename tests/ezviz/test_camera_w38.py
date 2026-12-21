@@ -84,6 +84,12 @@ class Where(unittest.TestCase):                                           # §5.
         top.__cause__ = lib("step 9 'media' media drain failed: x")
         self.assertEqual(camera.where(top), "media.drain")
 
+    def test_a_link_that_is_not_the_librarys_gives_no_word(self):         # its text may only look like the library's
+        top = RuntimeError(PRE + "media packet read failed: x")
+        top.__cause__ = lib("step 9 'media' media drain failed: x")
+        self.assertEqual(camera.where(top), "media.drain")
+        self.assertEqual(camera.where(RuntimeError(PRE + "media packet read failed: x")), "other")
+
     def test_never_raises(self):
         class Bad(PyEzvizError):
             def __str__(self):

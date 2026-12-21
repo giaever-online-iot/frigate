@@ -46,6 +46,15 @@ class E7Rule(unittest.TestCase):
         self.assertEqual(self.out(FED + [row(True, sk=120)] * 2 + [row(True)] * 2), "undecided")
         self.assertEqual(self.out(FED + [row(True, sk=120)] * 2), "too few")
 
+    def test_the_share_is_two_thirds(self):                               # spec §3: at least 2/3, so 3 of 5 is not enough
+        gaps, plain = row(True, sk=120), row(True)
+        self.assertEqual(self.out(FED + [gaps] * 3 + [plain] * 2), "undecided")
+        self.assertEqual(self.out(FED + [gaps] * 4 + [plain] * 2), "packet gaps")      # exactly 2/3
+
+    def test_one_skipped_packet_a_minute_is_a_packet_gap(self):          # spec §3 row 1: 1 a minute or more
+        self.assertEqual(self.out(FED + [row(True, sk=60)] * 3), "packet gaps")
+        self.assertEqual(self.out(FED + [row(True, sk=59)] * 3), "downstream")
+
     def test_band_holds_most_of_the_time(self):                          # n13: 12-20 13:38Z for 3.3 h
         pub = an.T("2026-12-20T13:38:00Z")
         self.assertEqual(an.band(pub, pub + 3.3 * 3600), 1)

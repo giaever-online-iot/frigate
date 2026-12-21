@@ -121,5 +121,12 @@ check "causes: cam1's line, the older net left out, a bad net and a bad vid coun
 check "causes: right after the camera's first line" "ledger cam1 causes:" "$(O cz | sed -n 2p | cut -d' ' -f1-3)"
 check "causes: a ledger without the fields reads -" "ledger cam2 causes: at_since=- net_since=- vid_since=-" "$(O cz | grep '^ledger cam2 causes:')"
 check "causes: the old fixtures' first lines are unchanged (a)" 1 "$(O a | sed -n 1p | grep -c '^ledger cam1: attempts=2 ')"
+# W-38 §5.3: a net or vid is summed only with exactly its keys, each an int: a bool and an extra key are bad (one at a
+# time, so each rule stands alone); a kg of exactly 20000 is a 20 s gap
+LN() { printf '{"t":%s,"ev":"session_end","dur":1.0,"net":{"ts":1,"lr":%s,"rtt":3,"rtx":0,"si":1000,"ooo":10%s},"vid":{"au":9,"idr":1,"kg":%s,"sk":%s,"dr":0%s}}\n' "$(( E + $1 ))" "$2" "$3" "$4" "$5" "$6"; }   # LN <off> <lr> <,extra net> <kg> <sk> <,extra vid>
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LN 100 5 '' 20000 1 ''; LN 200 true '' 19999 true ''; LN 300 5 ',\"x\":0' 19999 1 ',\"x\":0'; } > $S/cam1.ledger" run cv --
+check "causes: a bool and a seventh key are bad, never summed; kg 20000 counts" \
+  "ledger cam1 causes: at_since=- net_since=n:1,ooo_pm:10,lr_ge9s:0,ts:1:1,bad:2 vid_since=n:1,kg_ge20s:1,sk:1,dr:0,bad:2" \
+  "$(O cv | grep '^ledger cam1 causes:')"
 [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
 exit "$fail"

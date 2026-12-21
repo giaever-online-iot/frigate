@@ -4,7 +4,7 @@ import unittest.mock
 
 from ezviz_source import annexb
 from ezviz_source.annexb import AccessUnits, Reassembler
-from fixtures import SENTINEL, fu, hevc_nal, rtp_body
+from fixtures import SENTINEL, fu, hevc_nal, rtp_body, tlvs
 
 SC = b"\0\0\0\1"
 VPS, SPS, PPS = hevc_nal(32, 24), hevc_nal(33, 40), hevc_nal(34, 12)
@@ -413,6 +413,33 @@ class W38Counters(unittest.TestCase):
         pk = [(96, 65534, 0, VPS, False), (96, 1, 0, PPS, False)]
         self.assertEqual(self.feed(Reassembler(), pk)[0], 2)
 
+    def test_sk_ignores_gaps_in_the_audio(self):                         # only the video route counts, not every PT
+        pk = [(96, 1, 0, VPS, False), (104, 7, 0, b"\xd5" * 20, True), (96, 2, 0, SPS, False),
+              (104, 12, 0, b"\xd5" * 20, True), (96, 3, 0, PPS, False), (104, 40, 0, b"\xd5" * 20, True)]
+        self.assertEqual(self.feed(Reassembler(), pk), (0, 0))
+
+    def test_sk_step_1001_counts_and_1002_is_a_renumbering(self):
+        for step, want in ((1001, 1000), (1002, 0)):
+            with self.subTest(step=step):
+                pk = [(96, 1, 0, VPS, False), (96, 1 + step, 0, PPS, False)]
+                self.assertEqual(self.feed(Reassembler(), pk)[0], want)
+
+    def test_a_step_back_keeps_the_last_number(self):                    # 11 follows 10, not the late 5
+        pk = [(96, 10, 0, VPS, False), (96, 5, 0, SPS, False), (96, 11, 0, PPS, False)]
+        self.assertEqual(self.feed(Reassembler(), pk)[0], 0)
+
+    def test_sk_counts_pt_96_while_held(self):                           # hevc announced on PT 15: PT 96 waits
+        r = Reassembler()
+        r.push_ts(rtp_body(96, 1, 0, hevc_nal(1, 20), ext=tlvs(bytes([0x45, 2, 0x24, 15]))))
+        self.assertEqual(r.drop, "held")
+        r.push_ts(rtp_body(96, 4, 0, hevc_nal(1, 20)))
+        self.assertEqual((r.drop, r.sk), ("held", 2))
+
+    def test_a_short_fu_is_one_dr(self):                                 # an FU indicator with no FU header
+        r = Reassembler()
+        self.assertEqual(self.feed(r, [(96, 1, 0, VPS, False), (96, 2, 0, bytes([49 << 1, 1]), True)]), (0, 1))
+        self.assertEqual(r.drop, "short")
+
     def test_an_implausible_nal_is_one_dr(self):
         pk = [(96, 1, 0, VPS, False), (96, 2, 0, bytes([49 << 1, 1, 0xC0 | 41]) + b"\x5a" * 8, True)]
         self.assertEqual(self.feed(Reassembler(), pk), (0, 1))
@@ -429,6 +456,15 @@ class W38Counters(unittest.TestCase):
             for au, idr, _ in aus.push_ts(nal, 0):
                 got.append((idr, aus.last_irap))
         self.assertEqual(got, [(False, True), (True, True), (False, False)])
+
+    def test_last_irap_marks_every_irap_type_and_no_neighbour(self):      # BLA 16-18, IDR 19-20, CRA 21
+        for t in (1, 9, 16, 17, 18, 19, 20, 21):
+            with self.subTest(type=t):
+                aus = AccessUnits()
+                aus.push_ts(VPS, 0)
+                aus.push_ts(hevc_nal(t, 40), 0)
+                self.assertEqual([idr for _, idr, _ in aus.flush_ts()], [t in (19, 20)])
+                self.assertEqual(aus.last_irap, 16 <= t <= 21)
 
 
 if __name__ == "__main__":
