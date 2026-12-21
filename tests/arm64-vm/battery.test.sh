@@ -37,7 +37,7 @@ has   "channel: V5 FAIL line" "FAIL: V5 install: snap install frigate --channel=
 has   "channel: later checks skipped" "FAIL: V17 lifecycle: skipped: install failed" "$(R c1)"
 run c2 M7C_BATTERY_CHECKS=v17_lifecycle -- latest/edge/pr9
 check "channel, V5+V17: exit 0" 0 "$(rc c2)"
-has   "channel: V5 PASS" "PASS: V5 install: 4 plugs connected" "$(R c2)"
+has   "channel: V5 PASS" "PASS: V5 install: 5 plugs connected" "$(R c2)"
 has   "channel: F11 auto-connect measured" "INFO: V5 auto-connected at install (F11): none" "$(R c2)"
 has   "channel: V17 downloads from the Store" "snap download frigate --channel=latest/edge/pr9" "$(L c2)"
 has   "channel: V17 PASS, revert to the Store rev" "PASS: V17 lifecycle: hold rc=0; explicit refresh rc=0; revert -> Store r8" "$(R c2)"
@@ -57,7 +57,7 @@ check "file: V5 + V17 dangerous + purge cycle = 3 installs" 3 "$(grep -c '^snap 
 hasnt "file: never a channel" "--channel" "$(L f2)"
 hasnt "file: never snap download" "snap download" "$(L f2)"
 has   "file: V5 bytes PASS" "PASS: V5 bytes: the guest copy of $SNAPF has sha256 $SHA" "$(R f2)"
-has   "file: V5 PASS" "PASS: V5 install: 4 plugs connected" "$(R f2)"
+has   "file: V5 PASS" "PASS: V5 install: 5 plugs connected" "$(R f2)"
 has   "file: F11 not exercised" "INFO: V5 F11 Store auto-connect: not exercised: private snap, no Store in the VM" "$(R f2)"
 has   "file: V17 refresh not exercised" "INFO: V17 refresh under hold: not exercised: private snap, no Store in the VM" "$(R f2)"
 has   "file: V17 download not exercised" "INFO: V17 snap download: not exercised: private snap, no Store in the VM" "$(R f2)"
