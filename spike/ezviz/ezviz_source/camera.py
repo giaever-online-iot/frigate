@@ -227,7 +227,7 @@ def _why_of(e: BaseException):
     if isinstance(e, TimeoutError) and e.errno is None:
         return "tmo"                                   # a socket silent for its timeout
     if isinstance(e, OSError) and e.errno is not None:
-        return errno.errorcode[e.errno]                # KeyError/TypeError for an unnamed one: other, below
+        return errno.errorcode.get(e.errno)            # an unnamed one gives None: the walk goes on (W-38 D10)
     if isinstance(e, DeviceException):
         return "dev"
     return None
