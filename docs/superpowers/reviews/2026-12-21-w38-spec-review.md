@@ -735,3 +735,93 @@ serial-like 0     unifi|ssid|wlan|ezviz_key|password|/home/|scratchpad/|.ssh/|lo
 ```
 
 **No blocker.**
+
+---
+
+# Diff check of spec rev 4 (98467a9), 2026-12-21
+
+Scope: `ecbfa87..98467a9`, which touches only the spec (+133 / −47). I checked R11, R12, n12, the card's S18 and
+S19, and privacy.
+
+## Verdict: approve_with_changes (R13, one line)
+
+R12 and n12 are closed. R11 is closed in substance: `sk` counts missing sequence numbers, `dr` counts only real
+losses, and the tests build each lost-packet position. One placement in `sk`'s definition would make it count
+healthy parameter packets as lost (R13). It is a one-line text fix, and a diff check suffices after it.
+
+## R11: closed, except R13
+
+- **`sk` per missing sequence number.** It sees a lost first, middle or last fragment and a lost single-packet NAL.
+  The step rules are sound:
+  - a repeat or a step back adds 0;
+  - a renumbering moves the last number seen;
+  - the wrap is plain mod 2^16.
+  A reordered late packet counts once as missing, which cannot happen over one TCP stream.
+- **`dr`.** Only `fu_cap`, `plausible` and `short`, counted in `_no`. After a `fu_cap`, the NAL's later fragments
+  fall to `fu_gap` (`_active` is None), which `dr` does not count. So it is one per NAL, as stated, and the test pins
+  it ("`dr` 1, not one per fragment").
+- **Tests and mutants.**
+  - the five-packet case (`sk` 1, not 3);
+  - `--skip-pkt first-cont|mid|last|single`;
+  - the healthy stream with audio and parameter carriers;
+  - mutants for `dr` counting `fu_part` or `fu_gap`, and for `sk` counted per `fu_gap`.
+  These kill the faults I named.
+
+### R13 (required): `sk` "after the route check" misses parameter carriers on the video payload type
+
+In `push_ts`, the parameter-carrier check comes before the route check (`annexb.py:258-262`). A body starting
+`00 01` or `00 02` returns `_no("param")` before `_is_hevc_route` is ever asked. The repo's own test sends such a
+carrier on PT 96, the video type, inside the video sequence (`test_annexb.py:244`, seq 2). If the camera numbers
+its carriers in the video sequence, `sk` updated "after the route check" never sees their numbers. The next video
+packet then shows a step of 2, so every healthy parameter carrier adds 1 to `sk`.
+
+- **What it would do.** The S18 control (fed `sk` under 0.1 a minute) would then fail on every read whose camera
+  resends parameter sets often, so the "packet gaps" row would read undecided. Or, if the rate fell just under the
+  control, `sk` would be inflated by our own skipping and could push a starved session into row 1, "the camera's
+  side".
+- **Fix (§5.2a's `sk` row):** record the last sequence number per payload type for every packet `_rtp_of` parsed,
+  right after `_track`, before the parameter check. Add the step to `sk` only for packets on the video route (or on
+  PT 96 while it is held).
+- **§7:** in the healthy-stream case, a parameter carrier numbered inside the video sequence gives `sk` 0. Add the
+  mutant: `sk` updated after the parameter check.
+- **Note.** `frame` and `rtp` failures happen before any sequence number is known, so a body lost there would count
+  in `sk` if it carried video. On the hub these should be rare, and the fed-session control catches a steady rate.
+  One sentence in §5.2a saying so is enough.
+
+## R12: closed
+
+- **The order.** Packet gaps, then `kg`, then the frame rate, then downstream. The night case (half the frame rate,
+  `kg` 30,000, filed as "long keyframe gaps") and its mutant pin it.
+- **`kg` over IRAP (16-21).** `idr` and the publish point are unchanged. The CRA fixture and the "IDR only" mutant
+  pin it.
+- **The two controls** (fed `sk` median under 0.1 a minute; fed `kg` of 20 s or less in 2/3 of the fed sessions)
+  are stated in §3 and S18. Each turns the read undecided rather than wrong.
+- **The clock band** is the same camera's fed sessions in the same band, with fewer than 3 of them giving
+  undecided.
+- **The renamed row** says what the counter shows. Each row has a reachable case in §7.
+- **The rule as a function in `analyse.py` [L]**, tested on hand-written lists, is right (D16).
+
+Two nits, no change needed before the plan:
+- **n13:** a session that spans two clock bands has no band defined. Say which: the band holding most of its time,
+  or that of its `published`. The 3.3 h fed cam1 session of 12-20 13:38Z spans 06-16Z and 16-24Z.
+- **n14:** `kg` is a maximum over the whole session, so one rare gap in a 9 h fed session counts as much as a steady
+  pattern. The fed-`kg` control may then fail on long, healthy sessions. If the first read shows that, a count of
+  IRAP gaps over 20 s an hour would be the steadier figure. Not needed now; noted for the S18 read.
+
+## n12: closed
+
+§7 has the `login` row (a P1 `net_fail`, the port closed, writes `at` `login`; a P2 end never does) and its mutant.
+
+## The card
+
+S18 and S19 match §8:
+- S18: the two controls first, then the rule in order.
+- S19: the reassembler cases, `--gop-s`, open-GOP (CRA), `--skip-pkt`, the open gap, P2/P3, and the E7-rule
+  cases with both controls.
+
+S10 and S12 also match. Once R13 is in, S19's "a healthy stream with audio and parameter packets gives `sk` 0" pins
+it, provided the carrier is numbered inside the video sequence. R13's §7 line says so.
+
+## Privacy (the spec)
+
+ipv4 0, MAC 0, his names and the operator's host prefix 0, serial-like 0, network/key/path words 0. **No blocker.**
