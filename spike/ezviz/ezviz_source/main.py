@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 
-from . import aac, annexb, gate, ledger, output, paths, signals, timeline
+from . import aac, annexb, gate, ledger, output, paths, signals, timeline, vid
 from . import constants as C
 from .audio import AudioTrack
 
@@ -38,6 +38,8 @@ class Helper:
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
         self.at = None                                    # W-38 D3: (ev, word) beside why
         self.tl = timeline.Timeline()                     # W-34 D2: the start timeline, time base = the attempt
+        self.vid = vid.Counters()                         # W-38 D17: what the helper wrote (§5.2a)
+        self.reasm = None                                 # W-38 D17: this session's reassembler (sk, dr)
 
     # --- records -----------------------------------------------------------------------------------------
     def _append(self, ev: str, *, dur=None, **extra) -> None:
@@ -99,6 +101,7 @@ class Helper:
             self.sess = camera.CameraSession(self.cam, plan=plan, timeout=C.SOCKET_TIMEOUT_S,
                                              on_login_ok=self.on_login_ok, timeline=self.tl)
             reasm, aus, last_ka = annexb.Reassembler(), annexb.AccessUnits(), 0.0
+            self.reasm = reasm                                # W-38 D17
             last_au = time.monotonic()                        # W-27 D3: the last AU handed to write_au
             with self.sess:
                 for body in self.sess.packets():
@@ -106,6 +109,7 @@ class Helper:
                         for au, idr, au_ts in aus.push_ts(nal, ts):   # C16: is_idr; T21: the AU's RTP ts
                             self.out.write_au(au, idr, au_ts)
                             last_au = time.monotonic()
+                            self.vid.wrote(idr, aus.last_irap, last_au)    # W-38 D17
                     if self.route is not None:                # after the video loop, so a 0x45 in this body counts (plan Task 9)
                         self._audio_step(body, reasm.descriptors())
                     if self.phase == "P2" and self.out.published_due():
@@ -214,6 +218,15 @@ class Helper:
         except Exception:                                    # noqa: BLE001
             return None
 
+    def _vid(self):
+        """W-38 D17 (§5.2a): what the helper wrote; None when the session never reached the media socket or on any
+        error (the record goes on without it)."""
+        try:
+            return (self.vid.record(self.reasm, time.monotonic())
+                    if self.sess is not None and self.sess.reached_media() else None)
+        except Exception:                                    # noqa: BLE001
+            return None
+
     def _logout(self) -> None:
         """W-34 D8-D11: one bounded logout for a captured login, after the end record, and its own record."""
         try:
@@ -247,6 +260,7 @@ class Helper:
                     signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
                     st = self._st()                          # W-34 D3: inside the retry, before the section
                     net = self._net()                        # W-38 D4: likewise
+                    vid = self._vid()                        # W-38 D17: likewise
                     aud = self._aud()                        # W-25 D28: likewise
                     with signals.critical():
                         signals.mark_ended()
@@ -261,6 +275,8 @@ class Helper:
                                 r["st"] = st                 # W-34 D1
                             if net is not None:
                                 r["net"] = net               # W-38 D4
+                            if vid is not None:
+                                r["vid"] = vid               # W-38 D17
                             if aud is not None:
                                 r["aud"] = aud               # W-25 D28
                             L.append(r)
