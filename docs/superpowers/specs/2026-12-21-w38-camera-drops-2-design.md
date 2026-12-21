@@ -1,6 +1,6 @@
 # W-38: who ends the camera sessions, end-record fields to prove it, and a flap ladder instead of the flat ceiling (design)
 
-Status: rev 3, 2026-12-21. Class: **spike**, turning into a **bounded** build: three small end-record fields, one policy
+Status: rev 4, 2026-12-21. Class: **spike**, turning into a **bounded** build: three small end-record fields, one policy
 rule, one ledger-tool line, and four small leftovers. The change log is §12.
 
 Basis:
@@ -117,18 +117,35 @@ the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published sess
 
 **The E7 rule: why Frigate starves while a session is up.** Per camera, over the same read. A **starved session** is
 a published session that [J] rates (a window of 30 s or more) at one Frigate watchdog line a minute or more; the
-others are **fed**. Each starved session's `vid` (§5.2a) is compared with the same camera's fed sessions. The AU rate
-is `vid.au` per second from `published` to the end.
+others are **fed**. Rates are per minute from `published` to the end. The AU rate is `vid.au` per second.
 
-| outcome | it holds when, in at least 2/3 of the starved sessions | what follows |
-|---|---|---|
-| **packet gaps** (the camera skips RTP packets; our reassembler then loses whole keyframes) | `vid.fg` is 1 a minute or more | the camera's side, like the link; a later wish may look at keeping what a gapped keyframe still holds, but no fix is designed now |
-| **long keyframe gaps** (ours to fix) | not "packet gaps"; `vid.kg` is over 20,000 ms while the AU rate is at least 80 % of the fed sessions' median | a design wish: ask for a keyframe again when none has come for a while (the library's I-frame request, today sent once at start), or hold the last GOP for a restarting reader |
-| **fewer frames from the camera** | not "packet gaps"; the AU rate is under 80 % of the fed sessions' median | the camera's side: it drops frames before sending |
-| **downstream** (ours to look at) | none of the above: `vid.kg` at most 20,000 ms, the AU rate normal, `vid.fg` under 1 a minute | a design wish to look at go2rtc and Frigate's reader, not the camera |
+- **Record quality first.** The camera's fed sessions must show `vid.sk` under 0.1 a minute (median). If they do not,
+  the camera numbers its RTP packets in a way the per-type count does not fit (§5.2a), and the "packet gaps" row
+  cannot be read: the outcome is **undecided**, with that as the reason.
+- **The control for keyframes.** The fed sessions' `vid.kg` must be 20,000 ms or less in at least 2/3 of them. If it is
+  not, long keyframe gaps do not starve this camera's readers (Frigate starts from something `kg` does not see), and
+  the "long keyframe gaps" row cannot be read: a starved session that reaches it is **undecided**.
 
-- **Undecided** when the starved sessions split with no outcome at 2/3; **too few** with fewer than 3 starved
-  sessions. Either way the read repeats; neither comes back to him.
+Each starved session gets the first row that holds, in this order:
+
+| # | outcome | it holds when | what follows |
+|---|---|---|---|
+| 1 | **packet gaps** | `vid.sk` is 1 a minute or more | the camera's side or the link, like the drops: packets never reached us. No fix is designed now; a later wish may keep what a gapped keyframe still holds |
+| 2 | **long keyframe gaps: a keyframe request is the fix to try** | not 1; `vid.kg` is over 20,000 ms | a design wish: ask the camera for a keyframe again when none has come for a while (the library's I-frame request, today sent once at start), or hold the last keyframe for a restarting reader. It helps whatever withheld the keyframe |
+| 3 | **fewer frames from the camera** | not 1 or 2; the AU rate is under 80 % of the median of the fed sessions in the same clock band (00-06Z, 06-16Z, 16-24Z, as E8) | the camera's side: it sends fewer pictures than it does when Frigate is fed at that time of day. With fewer than 3 fed sessions in the band the session is **undecided** |
+| 4 | **downstream** | none of the above | a design wish to look at go2rtc and Frigate's reader, not the camera |
+
+- The camera's outcome is the row that holds for at least 2/3 of its starved sessions. **Undecided** when no row
+  reaches 2/3, or a control fails; **too few** with fewer than 3 starved sessions. Either way the read repeats;
+  neither comes back to him.
+- **Why this order.** Row 1 is a direct count of packets that never arrived, and a lost keyframe packet also makes
+  `kg` long, so it goes first. Row 2 comes before the frame rate because a camera that lowers its frame rate at night
+  can sit under a daytime median with no loss at all, and a long keyframe gap is what actually starves a restarting
+  reader; its follow-up is worth trying whatever the frame rate (R12). Row 3 compares a camera only with itself at the
+  same time of day. Row 4 is what is left when every count at our end is normal.
+- **Each row can be reached.** Row 1: a camera that skips packets. Row 2: no skipped packets, a keyframe every 30 s.
+  Row 3: no skipped packets, keyframes within 20 s, half the evening's usual frames. Row 4: all three normal. The
+  E7 tests in §7 build one case of each.
 - Today's data cannot apply this rule: `vid` does not exist yet.
 
 **On today's data:**
@@ -241,23 +258,39 @@ is `vid.au` per second from `published` to the end.
 ### 5.2a `vid`: what the helper wrote, per session (R9)
 
 - **Why.** E7 shows Frigate starving while our session is up, and three explanations with different owners fit. The
-  helper already sees each access unit, each keyframe and each reassembler drop, so five counters at the end tell
-  them apart (§3's E7 rule). `net` cannot: it sees bytes, not pictures.
-- **The counters.** `main.Helper.run`'s packet loop keeps them on the helper, from the session's first packet:
+  helper already sees each RTP packet, each access unit and each keyframe, so five counters at the end tell them
+  apart (§3's E7 rule). `net` cannot: it sees bytes, not pictures.
+- **The counters.** `au`, `idr` and `kg` are kept in `main.Helper.run`'s packet loop; `sk` and `dr` on the session's
+  `annexb.Reassembler`, which is new for each media session (`main.py:100`), read at the end:
 
   | key | what | how |
   |---|---|---|
   | `au` | access units handed to the output | +1 per `write_au` call (before the first IDR the output drops them, as today) |
-  | `idr` | keyframes handed to the output | +1 per `write_au` with `idr` true |
-  | `kg` | the longest gap between keyframes, ms | the monotonic time between successive keyframe writes, and at the end the open gap from the last keyframe to the end; 0 with fewer than one keyframe |
-  | `fg` | NALs the reassembler dropped on a sequence gap or a timestamp change | +1 per `push_ts` whose `Reassembler.drop` is `fu_gap` (`annexb.py:301-303`) |
-  | `dr` | NALs the reassembler dropped for any reason | +1 per `push_ts` whose `drop` is not `None` |
+  | `idr` | IDR access units handed to the output | +1 per `write_au` with `idr` true (types 19 and 20, the publish point, C16) |
+  | `kg` | the longest gap between random-access points, ms | the monotonic time between successive `write_au` calls of an IRAP access unit (any VCL NAL of types 16-21: BLA, IDR or CRA, which a decoder can start from), and at the end the open gap from the last one to the end; 0 before the first |
+  | `sk` | RTP packets missing on the video route | in `push_ts`, after the route check, per video payload type: the step from the last sequence number seen, mod 2^16. A step of 1 adds 0; a step of 2 to 1,001 adds step − 1; a step of 0 or of 32,768 or more (a repeat or a step back) adds 0 and keeps the last; a step of 1,002 to 32,767 (a renumbering) adds 0 and moves the last |
+  | `dr` | NALs the reassembler threw away whole although no packet was missing | +1 in `Reassembler._no` for `fu_cap`, `plausible` and `short` only; never for `fu_gap` (a missing packet, which `sk` counts), `fu_part`, `held`, `param`, `route`, `frame`, `rtp`, `direct` or `evidence` (states of a healthy stream, `annexb.py:166-171`) |
+
+  - `AccessUnits` marks IRAP beside `idr`, so `kg` sees the keyframes Frigate can start from even if the camera
+    sends its periodic ones as CRA (R12); `idr` and the publish point are unchanged.
+  - `sk` counts every lost packet wherever it sat in a NAL: a lost first, middle or last fragment, or a lost
+    single-packet NAL. The `fu_gap` state cannot: it fires once per fragment after a gap and never for a lost last
+    fragment or a single-packet NAL (R11). Packets held on PT 96 before the promotion decision are not counted, and
+    the count assumes the camera numbers each payload type on its own; S18's record-quality control checks that.
+  - `dr` is counted in `_no` itself, so a drop inside a batch of held bodies flushed at once counts too. Each of its
+    reasons ends one NAL once (`fu_cap` clears the active NAL; `plausible` and `short` are per NAL), so it counts
+    NALs, not packets.
 
   - Integers, clamped to 0..2^32-1. Counting never raises into the session: the counters are plain additions on
     values the loop already holds.
 - **The record.** `end()` writes `r["vid"]` with exactly these five keys on every end record whose session reached
   the media socket, the same rule as `net` (§5.2), whatever the event.
-- **Privacy.** Five integers under fixed keys; no payload byte, address or message. The S1 privacy matrix covers it.
+- **The read.** `docs/w38/analyse.py` gains a section [L] that applies §3's E7 rule per camera: it joins each
+  published session's `vid` with [J]'s watchdog count, checks the two controls, files each starved session by the
+  rule's order and prints the outcome with its counts. Its rule is a function the tests call on hand-written
+  session lists (§7), so the read is a script, as every other count in this spike (D16).
+- **Privacy.** Five integers under fixed keys (`au`, `idr`, `kg`, `sk`, `dr`); no payload byte, address or message.
+  The S1 privacy matrix covers it.
 
 ### 5.3 The ledger tool reads both
 
@@ -265,7 +298,7 @@ is `vid.au` per second from `published` to the end.
 of the `aud` part of the first line does not collide:
 
 `ledger <cam> causes: at_since=<ev+why@at>:<n>,… net_since=n:<k>,ooo_pm:<p>,lr_ge9s:<m>,ts:<state>:<n>,…
-vid_since=n:<k>,kg_ge20s:<m>,fg:<sum>,dr:<sum>`
+vid_since=n:<k>,kg_ge20s:<m>,sk:<sum>,dr:<sum>`
 
 - `at_since` counts the end records since `--since` that carry an `at`, as `ev+why@at`, or `ev@at` when there is no
   why.
@@ -275,7 +308,7 @@ vid_since=n:<k>,kg_ge20s:<m>,fg:<sum>,dr:<sum>`
   - `lr_ge9s` counts those with `lr` ≥ 9,000;
   - `ts` counts them by state.
 - `vid_since` summarizes the end records since `--since` that carry a valid `vid`: how many, how many with `kg` ≥
-  20,000, and the sums of `fg` and `dr`.
+  20,000, and the sums of `sk` and `dr`.
 - A `net` or `vid` that is not a dict of exactly its integer keys counts as `bad:<n>` in its field. With none, the
   field is `-`.
 - The line holds counts only, and the exit code is unchanged.
@@ -464,6 +497,8 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   'keyframe' frame 1 command 0x90100 response 1 failed: …") from ConnectionResetError()` gives `keyframe.read`.
   Likewise `control-0.read`, `media.first`, `media.drain` and `media.read`, and `play-login.send` for a connect
   failure.
+- The `login` row: in the helper, a P1 `net_fail` (the fake camera's port closed, so the login connect fails) writes
+  `at` `login`; a P2 end never does.
 - An unknown step name (`'nope'`) gives `other`, and so does a message with an address-like tail. The output is
   always in the closed set (a property test over random tails).
 - A chain whose top is not a `PyEzvizError` but has one beneath it: the walk finds it.
@@ -475,7 +510,7 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   - A new fake-camera option, `--reset-step NAME` (RST on that step's socket instead of answering), gives
     `session_end+rst@keyframe.read` for `keyframe` and `@control-3.read` for `control-3`.
 - **Mutants:** the raw step text copied into `at`; `media.first` mapped as `media.read`; `where()` without its own
-  catch; `at` written on a `stop`.
+  catch; `at` written on a `stop`; `login` written on a P2 end (n12).
 
 **`net` (§5.2):**
 - `tcp_counters` on a local connected socket pair after 1 MB has been sent: `si` and `rtt` equal what `ss -tin`
@@ -494,18 +529,40 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   socket chosen as call 11 (keyframe) instead of 10.
 
 **`vid` (§5.2a):**
-- With the fake camera sending a keyframe every 2 s for 30 s: `idr` is 15 ± 1, `au` equals the access units the fake
-  camera sent after its first keyframe, `kg` is 2,000 ± 300, and `fg` and `dr` are 0.
-- A new fake-camera option, `--gop-s S`: with S = 25 and a session of 60 s, `kg` ≥ 24,000.
-- The open gap counts: a session that ends 25 s after its last keyframe has `kg` ≥ 24,000 though every earlier gap
-  was 2 s.
-- A new fake-camera option, `--skip-fu-every N`: it leaves out one middle fragment of every Nth fragmented NAL; `fg`
-  then equals the NALs left out, and `dr` ≥ `fg`.
-- A P2 end before the media step has no `vid`; a P3 `stop` has it. The record's `vid` has exactly the five integer
-  keys.
+- In `test_annexb.py`, on `Reassembler` and `AccessUnits` directly, with hand-built RTP packets:
+  - a healthy stream with fragmented keyframes, parameter carriers and PT-104 audio between them: `sk` 0, `dr` 0;
+  - one fragmented NAL of five packets with its 2nd fragment left out: `sk` 1 (not 3, the fragments after the gap),
+    `dr` 0;
+  - the same NAL with its last fragment left out, then the next NAL: `sk` 1;
+  - a single-packet NAL left out between two others: `sk` 1;
+  - a step back (a repeated sequence number) adds 0; a jump of 5,000 adds 0 and the next packet in order adds 0;
+    the wrap from 65,535 to 0 adds 0;
+  - one NAL that fails `_plausible`: `dr` 1; one FU past `FU_MAX_BYTES` with its later fragments: `dr` 1, not one
+    per fragment;
+  - `AccessUnits` marks an access unit with a CRA (21) as IRAP and not IDR, and one with an IDR as both.
+- In the helper with the fake camera:
+  - a stream with a keyframe every 2 s for 30 s: `idr` 15 ± 1, `au` equals the access units the fake camera sent
+    from its first keyframe, `kg` 2,000 ± 300, `sk` 0 and `dr` 0;
+  - a new option `--gop-s S` (the fixture encodes keyint = S × fps, as the existing one does with keyint 50): with
+    S = 25 and 60 s, `kg` ≥ 24,000;
+  - the open gap counts: a session that ends 25 s after its last keyframe has `kg` ≥ 24,000 though every earlier gap
+    was 2 s;
+  - an open-GOP fixture whose later keyframes are CRA (checked when the fixture is built: NAL type 21 present, one
+    IDR): `idr` 1 and `kg` 2,000 ± 300;
+  - a new option `--skip-pkt WHERE:N`, WHERE one of `first-cont`, `mid`, `last` or `single`: it leaves out that packet
+    of every Nth NAL of that kind; `sk` equals the packets left out, and `dr` is 0;
+  - a P2 end before the media step has no `vid`; a P3 `stop` has it. The record's `vid` has exactly the five integer
+    keys.
 - The S1 privacy matrix adds a `vid` end.
-- **Mutants:** `kg` without the open gap at the end; `fg` counting every drop (the `--skip-fu-every` case and a
-  `plausible` drop case tell them apart); `idr` counting every AU; `vid` written on a P1 end.
+- The E7 rule (§3), in `tests/ezviz/test_analyse_w38.py` on [L]'s rule function with hand-written session lists:
+  one case per row (packet gaps, long keyframe gaps, fewer frames, downstream), a night session at half the daytime frame rate with `kg` 30,000 filed as
+  "long keyframe gaps", the two controls failing (fed `sk` median ≥ 0.1 a minute; fed `kg` over 20 s in 2 of 3),
+  undecided at a 1/2 split and too few at 2 starved sessions.
+- **Mutants:** `kg` without the open gap at the end; `kg` over IDR only (the CRA case); `idr` counting every AU;
+  `vid` written on a P1 end; `dr` counting `fu_part` (the healthy case); `dr` counting `fu_gap` (the `--skip-pkt mid`
+  case); `sk` counted per `fu_gap` drop instead of per missing sequence number (the five-packet case and
+  `--skip-pkt last`); the E7 rule testing the frame rate before `kg` (the night case); the frame-rate median taken
+  over all fed sessions instead of the same band.
 
 **The flap ladder (§5.4), in `test_policy_w38.py`:**
 - One short live session (44 s after `published`) after a long one waits 60 s from its end. The 2nd, 3rd and 4th
@@ -539,9 +596,9 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   - a `session_end` with `why` `rst` and `at` `keyframe.read`;
   - a `session_end` with `why` `tmo`, `at` `media.read` and a `net`;
   - an end with a bad `net`;
-  - two ends with a `vid`, one with `kg` 25,000 and `fg` 3, and one with a bad `vid`.
+  - two ends with a `vid`, one with `kg` 25,000 and `sk` 3, and one with a bad `vid`.
 - The test checks `at_since=session_end+rst@keyframe.read:1`, `ooo_pm`, `lr_ge9s`, `bad:1` in each field,
-  `kg_ge20s:1`, `fg:3`, and that the first line is unchanged.
+  `kg_ge20s:1`, `sk:3`, and that the first line is unchanged.
 - **Mutant:** `ooo_pm` computed over all records instead of those since `--since`.
 
 **F2:**
@@ -589,9 +646,10 @@ for the video counter (rev 3).
     the count behind each condition. Only "camera side, cause open" brings the question back to him (the cloud-view
     check, then the app capture; Q2.a1).
   - cam2's pre-publish `rst` ends, split by `at` (`keyframe.read` against `media.first`).
-  - **E7.** Apply §3's E7 rule with `analyse.py` [J] and `vid`, and report the outcome (packet gaps, long keyframe
-    gaps, fewer frames from the camera, downstream, undecided or too few) with the counts. Every end past the media
-    socket has a valid `vid`.
+  - **E7.** Every end past the media socket has a valid `vid`. Check the two controls first (fed sessions' `sk`
+    median under 0.1 a minute; fed `kg` of 20 s or less in at least 2/3), then apply §3's E7 rule in its order with
+    `analyse.py` [J] and `vid`, and report the outcome (packet gaps, long keyframe gaps, fewer frames from the
+    camera, downstream, undecided or too few) with the counts behind it.
   - **The dark.** For each streaming drop, the time to the next `published`, counted in three groups:
     - **no failed start in between and not held by the ceiling:** none is longer than 15 minutes (the flap ladder's
       600 s plus a start);
@@ -599,8 +657,11 @@ for the video counter (rev 3).
     - **held by the ceiling:** counted apart, with the ceiling in effect.
   - The most attempts in any hour stays within the ceiling in effect.
 
-- **S19** Agent: the `vid` tests in §7 pass (the fake camera's `--gop-s` and `--skip-fu-every` cases, the open gap,
-  P2 without `vid`, P3 `stop` with it), and each `vid` mutant in §7 is killed.
+- **S19** Agent: the `vid` tests in §7 pass: the reassembler cases (a lost first, middle or last fragment or a lost
+  single-packet NAL each give `sk` 1; a healthy stream with audio and parameter packets gives `sk` 0 and `dr` 0), the
+  fake camera's `--gop-s`, open-GOP (CRA) and `--skip-pkt` cases, the open gap, P2 without `vid`, P3 `stop` with it,
+  and the E7 rule's cases (one per row, the night case, both controls); each `vid` and E7-rule mutant in §7 is
+  killed.
 
 No step needs his eyes, ears, voice or fingerprint. His go is needed for the deploy and for the ceiling (D7), which
 are not acceptance steps.
@@ -752,15 +813,28 @@ are not acceptance steps.
   - In 9 of 20 cam1 sessions Frigate had nothing to decode while our session was up (E7). Three explanations fit:
     the camera drops frames, a long keyframe interval (ours to fix), or our reassembler losing keyframes on packet
     gaps. They have different owners, and the hub's records cannot tell them apart today (R9).
-  - The helper already sees every access unit, keyframe and reassembler drop, so the counters cost a few additions
-    in the loop and five integers on the end record, with the same privacy argument as `net`.
+  - The helper already sees every RTP packet, access unit and keyframe, so the counters cost a few additions and
+    five integers on the end record, with the same privacy argument as `net`.
+  - `sk` counts missing sequence numbers, not the reassembler's `fu_gap` state: that state fires once per fragment
+    after a gap and never for a lost last fragment or a single-packet NAL, so its count would not equal the packets
+    lost (R11). `dr` counts only the reasons that throw a whole NAL away with no packet
+    missing, so a healthy stream gives 0 and a nonzero `dr` points at our parser, not the camera.
+  - `kg` is measured between IRAP access units, not IDR only, because Frigate can start from a CRA; counting IDR
+    only would report long gaps for a camera whose periodic keyframes are CRA while Frigate is fed (R12). The
+    fed-session control in §3 catches any other start point `kg` does not see.
   - 20 s is the line for a long keyframe gap because Frigate's watchdog restarts its reader after 20 s with nothing
     to decode: a gap longer than that starves every restarted reader.
-  - 80 % of the same camera's fed-session AU rate is the line for "fewer frames": one picture in five missing is
-    enough to break reference chains, and comparing a camera only with itself removes its own frame rate from the
-    question.
-  - 1 `fg` drop a minute is the line for "packet gaps": a keyframe lost a minute leaves a reader starved for most of
-    that minute, while a healthy session should show none.
+  - The rule's order (R12): missing packets first, since they also make `kg` long; then `kg`, since a camera's
+    night frame rate can sit under a daytime median with no loss, and a long keyframe gap is what starves a
+    restarting reader; then the frame rate; downstream last.
+  - 80 % of the same camera's fed-session AU rate in the same clock band is the line for "fewer frames": one picture
+    in five missing is enough to break reference chains, and comparing a camera only with itself at the same time of
+    day removes its own and its night frame rate from the question.
+  - 1 skipped packet a minute is the line for "packet gaps": a keyframe spans many packets and loses itself to any
+    one of them, so one a minute can cost a keyframe a minute, while a fed session should show close to none (the
+    control: under 0.1 a minute).
+  - The outcome is named "long keyframe gaps: a keyframe request is the fix to try", not "ours", because the counter
+    shows the gap, not who caused it: a camera that withholds keyframes looks the same. The request helps either way.
   - 2/3 of at least 3 starved sessions, as for cam2's starts (D14), so one session cannot decide it.
   - It is read apart from the drops because it answers a different question: whether the picture reaches Frigate,
     not who ends the session.
@@ -803,6 +877,18 @@ the reason:
 - **RST on the porch camera "soon after a drop"** (D12): read again after S18.
 
 ## 12. Change log
+
+**rev 4 (2026-12-21):** the re-review of rev 3's R11, R12 and n12 (slot 2, report at 69177db).
+- R11: `vid.fg` is replaced by `sk`, RTP sequence numbers missing on the video route, per payload type, which sees a
+  lost first, middle or last fragment and a lost single-packet NAL alike. `dr` counts only `fu_cap`, `plausible` and
+  `short`, the reasons that throw a NAL away with no packet missing, so a healthy stream gives 0 (§5.2a, D17). S18
+  checks that the fed sessions' `sk` is near 0 before the "packet gaps" row is read. Tests and mutants in §7 now build
+  each lost-packet position and a healthy stream with audio and parameter packets; S19 says so.
+- R12: §3's E7 rule tests in order: packet gaps, then the keyframe gap, then the frame rate against fed sessions in
+  the same clock band, then downstream. `kg` is measured between IRAP access units (CRA included); a fed-session
+  control (`kg` ≤ 20 s) guards the row. The row is named "long keyframe gaps: a keyframe request is the fix to try".
+  Each row is reachable, and §7 builds one case of each plus the night case (D17).
+- n12: §7 has the `login` row's case (a P1 connect failure gives `at` `login`) and its mutant.
 
 **rev 3 (2026-12-21):** the re-review's R9, R10 and nits n9-n11 (slot 2, the same report at 84f0e86).
 - R9: E7 says only what the data shows: Frigate starving in 9 of 20 cam1 sessions with a window of 30 s or more,
