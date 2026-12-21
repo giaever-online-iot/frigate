@@ -25,10 +25,6 @@ make the camera more likely to stall. The two cameras fail in two different ways
     It would not stop the camera accepting a new connection.
   - cam1's live socket receives **about 26-30 times more out-of-order packets** than cam2's, over each connection's
     life (1.5 % against 0.05-0.06 % of segments, E3). That is packet loss on the path from the camera.
-  - **Frigate got no usable video** for 20 s or more at least once a minute, on average, during 10 of cam1's 23
-    sessions that the journal covers, while our session to the camera was still up. That never happened on cam2's 5
-    (E7). Both cameras send HEVC through the same helper, go2rtc and Frigate, and TCP delivers what it carries
-    whole and in order, so those frames were lost before TCP: at the camera.
   - The streaming sessions end after anything from 17 s to 3.9 h (median 14 min), with no fixed period (E5). A
     keepalive or counter fault would give a fixed length.
   - Young sessions drop most: 4.6 drops per streaming hour in a session's first 5 minutes, 0.6 after 2 hours (E8).
@@ -37,8 +33,7 @@ make the camera more likely to stall. The two cameras fail in two different ways
   The hub itself is not the cause either: the porch camera **kept streaming** through every cam1 drop where it was
   live at the time, over the same hub link (19 of 19, E2).
 
-  The signature fits a lossy Wi-Fi hop at the camera, or a camera that drops frames and stalls when its uplink is
-  poor. That would agree with the camera's weak signal in his router's readings (-76 to -82 dBm on 12-17). The hub
+  The signature fits a lossy Wi-Fi hop at the camera, or a camera that stalls when its uplink is poor. That would agree with the camera's weak signal in his router's readings (-76 to -82 dBm on 12-17). The hub
   cannot tell those two apart. Not proven.
 - **cam2 (porch) fails while starting, not while streaming.** It lost 10 starts before publishing: 9 `rst` and 1
   `tmo`, and 8 of the 9 resets came at the last start step (E4). In each failed start the camera was slow before we
@@ -50,11 +45,16 @@ make the camera more likely to stall. The two cameras fail in two different ways
   So the trigger is on the camera's side: it was busy or its link was struggling, and our protocol cannot slow a TCP
   handshake. Whether our start copes with a slow camera as well as the app's does is open: a lead in §9 shows our
   60 s restart meeting a camera that is still busy. Once a cam2 session is up it lasts: median 50 min, longest 9.5 h.
+- **A second problem, apart from the drops: Frigate often has nothing to decode while a cam1 session is up.** In 9
+  of 20 of cam1's sessions that the journal covers (and none of cam2's), Frigate's watchdog found no usable video at
+  least once a minute while our session ran (E7). Where those frames went is not decided: the camera dropping them,
+  a long keyframe interval (then the fix would be ours), or our reassembler losing keyframes on a packet gap. The
+  spec adds a video counter that tells them apart.
 - **The biggest share of the dark is ours: the 3-logins-an-hour ceiling.** After cam1's 26 measurable drops, 18 were
   dark for 67-77 s each (1,262 s in all). The other 8 hit the ceiling and were dark for 261-3,407 s each (15,143 s in
   all, 92 % of the dark after drops). That is F1 (§6).
 
-So W-38 designs no change to the session protocol. The design is two new end-record fields that turn this inference
+So W-38 designs no change to the session protocol. The design is new end-record fields that turn this inference
 into a record on the next spell, and a replacement for the flat ceiling (the spec,
 `docs/superpowers/specs/2026-12-21-w38-camera-drops-2-design.md`).
 
@@ -220,29 +220,49 @@ the same: a slow login predicts a failed start, in runs of minutes.
 05:59:35Z. That is the one pair of drops within two minutes of each other. It could be the access point both cameras
 share; one pair is not enough to say.
 
-**E7. Frigate got no usable video during many of cam1's live sessions, and none of cam2's.**
+**E7. Frigate often had nothing to decode during cam1's live sessions, and never during cam2's. Where the frames
+went is not decided.**
 - **What I counted.** Frigate's watchdog logs "No frames received from <camera> in 20 seconds" and restarts its
   ffmpeg reader. It goes on doing so every 20 s while a camera stays dark. For each published session that the
-  journal covers, [J] counts those lines from 30 s after `published` to the session's end (`analyse.py` with the
-  journal extract as a third argument). The journal has no lines for 12-19 01:28-09:41Z, so the sessions that overlap
-  that gap are left out.
-- **cam1.** 23 published sessions can be checked. In 10 of them the watchdog fired at least once a minute, on
-  average, while our session was up: 1.05-4.22 a minute. Three a minute means no usable frame at all. Examples:
-  - every countable session on 12-20 from 16:56Z to 18:08Z (44, 183, 227 and 364 s long), at 2.4-4.2 a minute (the
-    17 s session at 17:02Z was too short to count);
-  - the 12-20 13:38Z session, which lasted 3.3 h, at 0.01 a minute;
-  - the two longest, 12-19 12:01Z (6,826 s) and 14:26Z (14,180 s), at 0.3-0.4 a minute: gaps here and there.
-- **cam2.** All 3 of its checkable sessions longer than a few seconds, among them the 9.5 h one, had none.
-- **What it means.** Both cameras send HEVC: Frigate's ffmpeg logs `[hevc @ …]` decoder lines under both cameras'
-  names on x5 (one read of the journal since the deploy, counted by camera and by hour). cam2's all fall in the hours
-  when it was blocked or between sessions, none during its 9.5 h session; cam1's peak on 12-20 16-22Z, during its
-  live sessions. The two go through the same helper, go2rtc and Frigate. TCP hands the helper every byte in order, whatever it loses on the way. So video that Frigate
-  cannot decode was already missing or broken when the camera sent it. That fits a camera that drops frames when its
-  uplink cannot keep up. It also explains many `out_idle` ends: bytes kept coming, but too little usable video.
+  journal covers, [J] counts those lines from 30 s after `published` to the session's end, and rates a session only
+  when that window is 30 s or more (`analyse.py` with the journal extract as a third argument). The journal has no
+  lines for 12-19 01:28-09:41Z, so the sessions that overlap that gap are left out.
+- **cam1.** 23 published sessions are covered, 20 of them with a window of 30 s or more. In 9 of those 20 the
+  watchdog fired at least once a minute, on average, while our session was up: 1.05-2.74 a minute, where 3 a minute
+  means no usable frame at all. They are 12-19 10:58Z, 18:23Z and 19:34Z, and 12-20 16:58Z, 17:57Z, 18:02Z, 18:57Z,
+  19:16Z and 20:44Z. By contrast, the 12-20 13:38Z session, 3.3 h long, had 0.01 a minute.
+- **cam2.** 5 sessions are covered, 3 of them with a window of 30 s or more, the 9.5 h one among them: none had a
+  watchdog line.
+- **Both cameras send HEVC.** Frigate's ffmpeg logs `[hevc @ …]` decoder lines under both cameras' names on x5 (one
+  read of the journal since the deploy, counted by camera and by hour). cam2's all fall in the hours when it was
+  blocked or between sessions, none during its 9.5 h session. cam1's peak on 12-20 16-22Z, during its live sessions.
+  The spec's reviewer counted, for cam1 since the deploy, about 15,000 each of "Skipping invalid undecodable NALU",
+  "Error constructing the frame RPS" and "Could not find ref with POC": pictures whose references the decoder never
+  had.
+- **What our helper saw meanwhile.** In those sessions our own `no_video` watchdog (20 s without an access unit,
+  W-27 D3) and `out_idle` (15 s without output, W-37 D1) stayed quiet for minutes. So access units kept coming from
+  the camera, through the helper and go2rtc, to Frigate. What Frigate's reader lacked was a picture to start
+  decoding from: a keyframe, or one whose references had arrived.
+- **Three explanations fit, and they have different owners. Not decided:**
+  1. **The camera drops frames before sending them**, keyframes or their references among them, behind a congested
+     uplink. That is the camera's side.
+  2. **The camera's keyframe interval is long at those times.** Some H.265 codecs stretch it in static, dark scenes,
+     which would also fit the evening clustering. A reader that restarts mid-GOP then waits more than 20 s for the
+     next keyframe, and every restart repeats that. The fix would be **ours**: ask for keyframes again, or hold the
+     last GOP. Today our I-frame request goes only once, as the start plan's last step.
+  3. **A keyframe is lost in our own path.** The helper's reassembler drops a whole NAL on an RTP sequence gap or a
+     timestamp change (`annexb.py:301-303`). A keyframe is the largest NAL, so a camera that skips RTP packets loses
+     keyframes first. That is camera-side loss (1) made total by our design, and something we could detect.
+- **What it is not evidence for.** E7 is about Frigate being dark while our session is up, not about who ends a
+  session. The spec keeps it out of the verdict's reasons and adds an end-record video counter (its `vid` field)
+  that tells the three explanations apart on the next read.
 - **One case in detail (n = 1).** 12-20 18:08:10Z: a streaming `tmo`, then at 18:09:19Z a `net_fail+EHOSTUNREACH`.
   So a minute after a streaming drop the camera did not even answer ARP, which is F5's shape in short. The reviewer
   found HEVC "Could not find ref with POC" errors in Frigate's ffmpeg lines just before it. My journal extract
   dropped those lines, so I count only the watchdog.
+- **What "video up" means elsewhere here.** The up figures in §6 and the spec's replay count session time from
+  `published` to the end, not frames that Frigate decoded. During E7's spells Frigate may be dark while a session
+  counts as up.
 
 **E8. Young sessions drop most, and drops cluster in the evening.** From [I], over the published sessions in the
 window (the 3 with a synthetic end left out, because their real end time is not known):
@@ -294,7 +314,7 @@ app's LAN view. That is only partly answered here.
 - **What a viewer sees at a drop is not known.** Whether the app shows a freeze, reconnects quietly or shows an error
   was not measured.
 - **The check that costs him no capture.** The cloud stream leaves the camera over the same Wi-Fi hop as ours. If
-  the drops come from that hop or from the camera (E1, E3, E7), a cloud view held through an evening burst freezes
+  the drops come from that hop or from the camera (E1, E3), a cloud view held through an evening burst freezes
   too. If the cloud view stays smooth while our session drops, the reading here is in trouble. The spec offers him
   that check if its next read is undecided, before the app capture.
 - I could not measure the cloud route or the app's view from the hub. A capture of the app's traffic would show its
@@ -383,7 +403,7 @@ From [H], cam2's start outcomes ([published, failed]) by the time since its last
   silently).
   - What it needs: a capture on his phone while the app holds a LAN view for 30+ minutes.
   - What it would show: whether the app does anything on a long session that we do not.
-  - Value: low, given E1, E3, E7 and E8. Asked on the item; the controller ruled it out for now (Q2.a1).
+  - Value: low, given E1, E3 and E8. Asked on the item; the controller ruled it out for now (Q2.a1).
 - **The router's event log for cam1** at 12-19 19:39Z and 12-20 13:38Z (F5), and its Wi-Fi disconnect times on 12-20
   16:55-21:00Z.
   - What it needs: his router's controller.

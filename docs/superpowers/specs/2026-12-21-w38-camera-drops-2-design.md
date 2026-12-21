@@ -1,6 +1,6 @@
-# W-38: who ends the camera sessions, two end-record fields to prove it, and a flap ladder instead of the flat ceiling (design)
+# W-38: who ends the camera sessions, end-record fields to prove it, and a flap ladder instead of the flat ceiling (design)
 
-Status: rev 2, 2026-12-21. Class: **spike**, turning into a **bounded** build: two small helper fields, one policy
+Status: rev 3, 2026-12-21. Class: **spike**, turning into a **bounded** build: three small end-record fields, one policy
 rule, one ledger-tool line, and four small leftovers. The change log is §12.
 
 Basis:
@@ -56,10 +56,12 @@ The window is 12-18 23:10Z to 12-20 23:03Z. It leaves out each camera's long out
   reads the order flipped, so only sums over whole sessions compare.
 - **E4.** cam2's failed starts were slow before our protocol said anything. The TCP handshake took 38-4,813 ms
   (published starts: median 8 ms), the login 1.3-19.3 s, and the plan's ten steps 3.5-52 s (published: 0.18 s).
-- **E7.** In 10 of cam1's 23 live sessions that the journal covers, Frigate's watchdog found no usable video for 20 s
-  or more, at least once a minute on average, while our session to the camera was up. That happened in none of
-  cam2's. Both cameras send HEVC over TCP through the same helper, go2rtc and Frigate, so the missing frames were
-  lost before TCP: at the camera.
+- **E7 (a second problem, not about who ends a session).** In 9 of cam1's 20 live sessions that the journal covers
+  with a window of 30 s or more, Frigate's watchdog found nothing to decode for 20 s, at least once a minute on
+  average, while our session was up. That happened in none of cam2's 3. Our own `no_video` and `out_idle` watchdogs
+  stayed quiet, so access units kept flowing; what Frigate lacked was a keyframe to start from. Three explanations
+  fit, with different owners, and none is decided: the camera drops frames; its keyframe interval is long at those
+  times (then ours to fix: ask for keyframes again); or our reassembler drops a keyframe on an RTP sequence gap.
 - **E8.** cam1's drop rate falls as a session ages: 4.55 per streaming hour in the first 5 minutes, 1.87 at 5-30
   minutes, 0.75 at 30-120 minutes and 0.61 after that. By clock it is highest in the evening (1.93 per streaming hour
   at 16-24Z, 0.95 at 06-16Z).
@@ -73,7 +75,6 @@ camera's Wi-Fi hop and the camera itself.**
 - **cam1's streaming drops.**
   - The camera stops taking even a new connection when the stream dies (E1).
   - Its socket loses packets (E3).
-  - It drops video frames before TCP while our session is still up (E7).
   - Drops come in bursts by the clock and hit young sessions most (E8), which a fault that builds up in our long
     session would not do.
   - A fault in our protocol would show as a camera that closes or resets the session while it still answers, as
@@ -89,8 +90,8 @@ camera's Wi-Fi hop and the camera itself.**
     sessions wearing it down, but over 28 drops;
   - the app's own behaviour at a drop (not measured; Q2.a1: no capture now).
 
-**The rule that settles it on the next read (D1, D14, S9).** It is applied per camera to its streaming drops, over at
-least one evening and at most a week from the deploy, using the two new fields (§5.1, §5.2), the logout record and
+**The rule that settles it on the next read (D1, D14, S18).** It is applied per camera to its streaming drops, over at
+least one evening and at most a week from the deploy, using the new fields `at` and `net` (§5.1, §5.2), the logout record and
 the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published session that ended with a camera-side end
 (T-END rung). It has three outcomes, and a fourth for a thin read:
 
@@ -104,13 +105,31 @@ the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published sess
 
 - **`at` on streaming drops is a data-quality check, not evidence.** The library raises every P3 read failure at one
   place (`session.py:1443`), so `at` is `media.read` on every streaming drop that carries a library error, whatever
-  the cause. S9 checks that it is there. `at` tells causes apart only for cam2's starts.
+  the cause. S18 checks that it is there. `at` tells causes apart only for cam2's starts.
+- **Frigate dark while our session is up (E7)** is a separate question with its own rule, below. It does not change
+  the outcome for the drops.
 - **cam2's starts** (at least 6 failed starts in the read; otherwise "too few"):
   - **trigger camera side** when at least 2/3 of the failed starts had a login TCP handshake slower than the slowest
     published start of the same camera in the same read;
   - **ours to look at** when at least 2/3 of them handshook within that range **and** they share one `at` value;
   - otherwise undecided, read again. In both cases, whether our start copes with a slow camera as well as the app's
     stays open until a later wish tries a different start (§11).
+
+**The E7 rule: why Frigate starves while a session is up.** Per camera, over the same read. A **starved session** is
+a published session that [J] rates (a window of 30 s or more) at one Frigate watchdog line a minute or more; the
+others are **fed**. Each starved session's `vid` (§5.2a) is compared with the same camera's fed sessions. The AU rate
+is `vid.au` per second from `published` to the end.
+
+| outcome | it holds when, in at least 2/3 of the starved sessions | what follows |
+|---|---|---|
+| **packet gaps** (the camera skips RTP packets; our reassembler then loses whole keyframes) | `vid.fg` is 1 a minute or more | the camera's side, like the link; a later wish may look at keeping what a gapped keyframe still holds, but no fix is designed now |
+| **long keyframe gaps** (ours to fix) | not "packet gaps"; `vid.kg` is over 20,000 ms while the AU rate is at least 80 % of the fed sessions' median | a design wish: ask for a keyframe again when none has come for a while (the library's I-frame request, today sent once at start), or hold the last GOP for a restarting reader |
+| **fewer frames from the camera** | not "packet gaps"; the AU rate is under 80 % of the fed sessions' median | the camera's side: it drops frames before sending |
+| **downstream** (ours to look at) | none of the above: `vid.kg` at most 20,000 ms, the AU rate normal, `vid.fg` under 1 a minute | a design wish to look at go2rtc and Frigate's reader, not the camera |
+
+- **Undecided** when the starved sessions split with no outcome at 2/3; **too few** with fewer than 3 starved
+  sessions. Either way the read repeats; neither comes back to him.
+- Today's data cannot apply this rule: `vid` does not exist yet.
 
 **On today's data:**
 - cam1 meets "the link" on everything we can count today: 79 % of the streaming drops had a logout `tmo` unsent; no
@@ -147,7 +166,7 @@ the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published sess
 
   A longer read timeout (say 14 s) would ride out only silences between 10 and 14 s, because go2rtc drops the
   publish after 15 s with nothing to read (W-37 §2). The logout shows the camera unreachable at that moment anyway.
-  So we change nothing in the session until the S9 read says otherwise.
+  So we change nothing in the session until the S18 read says otherwise.
 
 ## 5. Design
 
@@ -219,12 +238,34 @@ the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published sess
 - **Privacy.** Six integers under fixed keys. No address, port, serial or message is read or written; the code never
   calls `getsockname` or `getpeername` on that socket. The S1 privacy matrix covers the new keys (§7).
 
+### 5.2a `vid`: what the helper wrote, per session (R9)
+
+- **Why.** E7 shows Frigate starving while our session is up, and three explanations with different owners fit. The
+  helper already sees each access unit, each keyframe and each reassembler drop, so five counters at the end tell
+  them apart (§3's E7 rule). `net` cannot: it sees bytes, not pictures.
+- **The counters.** `main.Helper.run`'s packet loop keeps them on the helper, from the session's first packet:
+
+  | key | what | how |
+  |---|---|---|
+  | `au` | access units handed to the output | +1 per `write_au` call (before the first IDR the output drops them, as today) |
+  | `idr` | keyframes handed to the output | +1 per `write_au` with `idr` true |
+  | `kg` | the longest gap between keyframes, ms | the monotonic time between successive keyframe writes, and at the end the open gap from the last keyframe to the end; 0 with fewer than one keyframe |
+  | `fg` | NALs the reassembler dropped on a sequence gap or a timestamp change | +1 per `push_ts` whose `Reassembler.drop` is `fu_gap` (`annexb.py:301-303`) |
+  | `dr` | NALs the reassembler dropped for any reason | +1 per `push_ts` whose `drop` is not `None` |
+
+  - Integers, clamped to 0..2^32-1. Counting never raises into the session: the counters are plain additions on
+    values the loop already holds.
+- **The record.** `end()` writes `r["vid"]` with exactly these five keys on every end record whose session reached
+  the media socket, the same rule as `net` (§5.2), whatever the event.
+- **Privacy.** Five integers under fixed keys; no payload byte, address or message. The S1 privacy matrix covers it.
+
 ### 5.3 The ledger tool reads both
 
 `tests/hub/ezviz-ledger.sh` prints one more line per camera, after its existing line, so that W-25 rev 13's rewrite
 of the `aud` part of the first line does not collide:
 
-`ledger <cam> causes: at_since=<ev+why@at>:<n>,… net_since=n:<k>,ooo_pm:<p>,lr_ge9s:<m>,ts:<state>:<n>,…`
+`ledger <cam> causes: at_since=<ev+why@at>:<n>,… net_since=n:<k>,ooo_pm:<p>,lr_ge9s:<m>,ts:<state>:<n>,…
+vid_since=n:<k>,kg_ge20s:<m>,fg:<sum>,dr:<sum>`
 
 - `at_since` counts the end records since `--since` that carry an `at`, as `ev+why@at`, or `ev@at` when there is no
   why.
@@ -233,7 +274,10 @@ of the `aud` part of the first line does not collide:
   - `ooo_pm` is the summed `ooo` × 1000 / the summed `si`, as an integer;
   - `lr_ge9s` counts those with `lr` ≥ 9,000;
   - `ts` counts them by state.
-- A `net` that is not a dict of exactly the six integer keys counts as `bad:<n>`. With none, the field is `-`.
+- `vid_since` summarizes the end records since `--since` that carry a valid `vid`: how many, how many with `kg` ≥
+  20,000, and the sums of `fg` and `dr`.
+- A `net` or `vid` that is not a dict of exactly its integer keys counts as `bad:<n>` in its field. With none, the
+  field is `-`.
 - The line holds counts only, and the exit code is unchanged.
 
 ### 5.4 The flap ladder (F1)
@@ -277,6 +321,10 @@ replay gives 17-20 logins an hour for such patterns at the code's default ceilin
   hour and waits 600 s (from `T0 + 1340` to `T0 + 1880`). D3b still resets the main ladder; the flap ladder is what a
   10-second session no longer clears. All 46 other tests in `test_policy.py` and `test_policy_w34.py` keep their
   values: I ran them with the rule patched in as the replay's wrapper.
+
+**What "up" means here.** The replay's "up %" is session time, from `published` to the end, not frames that Frigate
+decoded. During E7's spells Frigate may be dark while a session counts as up, so the real gain is smaller than the
+figures read.
 
 **What it does, in numbers.** `docs/w38/replay.py` replays drop patterns against the repo's own `policy.decide`, with
 D6 as a wrapper (the build moves it inside `decide`). Every attempt goes 5 s after the first allowed moment, a start
@@ -328,8 +376,12 @@ so the deploy ask puts this choice to him, numbered, with the risk:
 - **Why 12 is recommended.** It never binds in the replays except at the worst patterns, where it equals the rule's
   own bound. So it costs nothing on the patterns seen, and it caps anything the replays did not try.
 - **Why not 6.** It costs a camera that drops every 10 minutes 13 points of video and up to 16 minutes dark.
-- **Why keeping 3 is still a gain.** With the flap ladder, the 12-20 evening goes from 73.7 % to 96.6 % even at 3,
-  because the waits during the 16:55-17:02Z burst save the hour's logins for later. Only the steady patterns lose.
+- **Why keeping 3 is still a gain, in one model.** With the flap ladder, the 12-20 evening goes from 73.7 % to 96.6 %
+  even at 3, because the waits during the 16:55-17:02Z burst save the hour's logins for later. That holds in the
+  drop-time model, which assumes D1's reading: drops are camera-side events at wall-clock times, so waiting through
+  a burst costs no sessions. In the session-length model the flap ladder at 3 changes nothing ([R4]: 3 an hour in
+  every row). The steady patterns lose in both.
+- **"Up" is session time** in every column, not decoded frames (§5.4).
 
 ### 5.5 F2: the VM and smoke harnesses connect system-observe
 
@@ -441,6 +493,20 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 - **Mutants:** `ooo` read at offset 228; `lr` read at offset 48; sampling after `close()` (always `None`); the
   socket chosen as call 11 (keyframe) instead of 10.
 
+**`vid` (§5.2a):**
+- With the fake camera sending a keyframe every 2 s for 30 s: `idr` is 15 ± 1, `au` equals the access units the fake
+  camera sent after its first keyframe, `kg` is 2,000 ± 300, and `fg` and `dr` are 0.
+- A new fake-camera option, `--gop-s S`: with S = 25 and a session of 60 s, `kg` ≥ 24,000.
+- The open gap counts: a session that ends 25 s after its last keyframe has `kg` ≥ 24,000 though every earlier gap
+  was 2 s.
+- A new fake-camera option, `--skip-fu-every N`: it leaves out one middle fragment of every Nth fragmented NAL; `fg`
+  then equals the NALs left out, and `dr` ≥ `fg`.
+- A P2 end before the media step has no `vid`; a P3 `stop` has it. The record's `vid` has exactly the five integer
+  keys.
+- The S1 privacy matrix adds a `vid` end.
+- **Mutants:** `kg` without the open gap at the end; `fg` counting every drop (the `--skip-fu-every` case and a
+  `plausible` drop case tell them apart); `idr` counting every AU; `vid` written on a P1 end.
+
 **The flap ladder (§5.4), in `test_policy_w38.py`:**
 - One short live session (44 s after `published`) after a long one waits 60 s from its end. The 2nd, 3rd and 4th
   wasted logins in the hour wait 120, 300 and 600 s after a short live session, and the 5th also 600 s.
@@ -461,6 +527,9 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   start not counted (the `N-300`/`N-1-N-300` case must fail); a failed start triggering a flap wait (E6 must fail);
   `FLAP_S[u]` instead of `FLAP_S[u-1]`; `stop` counted as wasted; the window measured from `now` instead of the
   session's end; the count over `every` instead of the tail after `unlatch`.
+- **The build re-checks "only one test moves" itself** (n11): with the rule in `decide` and before editing any
+  existing test, it runs `tests/ezviz/test_policy.py` and `tests/ezviz/test_policy_w34.py` and records that exactly
+  one fails, `test_D3b…`, with `1800001880.0 != 1800001340.0`. Then it moves that one.
 - **The one existing test that moves.** `test_D3b_a_published_session_resets_the_ladder_to_60` moves from
   `T0 + 1340` to `T0 + 1880` (§5.4), renamed to say what it now pins: D3b resets the main ladder, and the flap count
   still sees the three failed logins. All other existing policy tests keep their values (§5.4).
@@ -469,9 +538,10 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 - Fixture lines:
   - a `session_end` with `why` `rst` and `at` `keyframe.read`;
   - a `session_end` with `why` `tmo`, `at` `media.read` and a `net`;
-  - an end with a bad `net`.
-- The test checks `at_since=session_end+rst@keyframe.read:1`, `ooo_pm`, `lr_ge9s`, `bad:1`, and that the first line
-  is unchanged.
+  - an end with a bad `net`;
+  - two ends with a `vid`, one with `kg` 25,000 and `fg` 3, and one with a bad `vid`.
+- The test checks `at_since=session_end+rst@keyframe.read:1`, `ooo_pm`, `lr_ge9s`, `bad:1` in each field,
+  `kg_ge20s:1`, `fg:3`, and that the first line is unchanged.
 - **Mutant:** `ooo_pm` computed over all records instead of those since `--since`.
 
 **F2:**
@@ -488,25 +558,28 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 
 ## 8. Acceptance steps
 
-- **S1** Agent: the `at` tests in `tests/ezviz/test_camera_w38.py` and the helper and fake-camera cases pass, and
+Numbered as on the card: S10-S18 since rev 2 (the card's S1-S9 held rev 1's text and were removed), and S19
+for the video counter (rev 3).
+
+- **S10** Agent: the `at` tests in `tests/ezviz/test_camera_w38.py` and the helper and fake-camera cases pass, and
   each `at` mutant in §7 is killed.
-- **S2** Agent: the `net` tests pass on the runner (`ss` present), including the `ss` comparison, the FIN (8) and RST
+- **S11** Agent: the `net` tests pass on the runner (`ss` present), including the `ss` comparison, the FIN (8) and RST
   (7) states and the helper cases, and each `net` mutant in §7 is killed.
-- **S3** Agent: the S1 privacy matrix in `test_helper_s1.py`, with the new `at` and `net` ends, finds neither the
-  fake camera's host nor its port in stderr or the ledger.
-- **S4** Agent: the flap-ladder tests in `tests/ezviz/test_policy_w38.py` pass, and each flap mutant in §7 is killed.
+- **S12** Agent: the S1 privacy matrix in `test_helper_s1.py`, with the new `at`, `net` and `vid` ends, finds neither
+  the fake camera's host nor its port in stderr or the ledger.
+- **S13** Agent: the flap-ladder tests in `tests/ezviz/test_policy_w38.py` pass, and each flap mutant in §7 is killed.
   The R1 case (`300-1`) gives at most 10 attempts in any hour at ceiling 60, `N-300` at most 12, and the 12-12-like
   spell at most 8; `test_D3b…` moves from `T0 + 1340` to `T0 + 1880` and is the only existing policy test that moves.
-- **S5** Agent: `tests/hub/ezviz-ledger.test.sh` passes with the new fixture lines; the first line of each camera is
-  byte-identical to main's for the old fixtures; the mutant is killed.
-- **S6** Agent: `tests/harness-plugs.test.sh` and `tests/arm64-vm/battery.test.sh` pass, and the harness mutant is
+- **S14** Agent: `tests/hub/ezviz-ledger.test.sh` passes with the new `at`, `net` and `vid` fixture lines; the first
+  line of each camera is byte-identical to main's for the old fixtures; the mutant is killed.
+- **S15** Agent: `tests/harness-plugs.test.sh` and `tests/arm64-vm/battery.test.sh` pass, and the harness mutant is
   killed. The F4 tests pass, and the `errorcode[...]` mutant is killed.
-- **S7** Agent: the F3 edits are in place, and the canary grep finds 0 hits in `docs/w37-findings.md`, the W-37 spec,
+- **S16** Agent: the F3 edits are in place, and the canary grep finds 0 hits in `docs/w37-findings.md`, the W-37 spec,
   this spec and `docs/w38-findings.md`.
-- **S8** Agent: the whole suites are green on the branch through the runner (`tests/ezviz`, `serve-ezviz.test.sh`,
+- **S17** Agent: the whole suites are green on the branch through the runner (`tests/ezviz`, `serve-ezviz.test.sh`,
   `serve-ezviz-audio.test.sh`, `tests/hub/*.test.sh`, `tests/m9-packaging.test.sh`, `tests/arm64-vm/*.test.sh`), and
   shellcheck 0.11 is clean on the changed shell files.
-- **S9** Agent (the controller, on the hub, after the deploy and his go; the read covers the first evening with at
+- **S18** Agent (the controller, on the hub, after the deploy and his go; the read covers the first evening with at
   least 10 streaming drops on cam1, or one week, whichever comes first):
   - **Record quality.** With `tests/hub/ezviz-ledger.sh --since <deploy>` and `docs/w38/analyse.py`: every streaming
     drop that carries a library error has `at` (expected `media.read`), and every end past the media socket has a
@@ -516,12 +589,18 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
     the count behind each condition. Only "camera side, cause open" brings the question back to him (the cloud-view
     check, then the app capture; Q2.a1).
   - cam2's pre-publish `rst` ends, split by `at` (`keyframe.read` against `media.first`).
+  - **E7.** Apply §3's E7 rule with `analyse.py` [J] and `vid`, and report the outcome (packet gaps, long keyframe
+    gaps, fewer frames from the camera, downstream, undecided or too few) with the counts. Every end past the media
+    socket has a valid `vid`.
   - **The dark.** For each streaming drop, the time to the next `published`, counted in three groups:
     - **no failed start in between and not held by the ceiling:** none is longer than 15 minutes (the flap ladder's
       600 s plus a start);
     - **failed starts in between** (the main ladder's 60/300/900 s): counted apart, with their number;
     - **held by the ceiling:** counted apart, with the ceiling in effect.
   - The most attempts in any hour stays within the ceiling in effect.
+
+- **S19** Agent: the `vid` tests in §7 pass (the fake camera's `--gop-s` and `--skip-fu-every` cases, the open gap,
+  P2 without `vid`, P3 `stop` with it), and each `vid` mutant in §7 is killed.
 
 No step needs his eyes, ears, voice or fingerprint. His go is needed for the deploy and for the ceiling (D7), which
 are not acceptance steps.
@@ -532,9 +611,10 @@ are not acceptance steps.
   A fixed rule with three outcomes (§3) decides it on the next read.**
   *Why:*
   - For cam1's streaming drops: a new connection also fails right after them (E1, 22 of 28); its socket loses
-    packets (E3, 26-30 times cam2's over each connection's life); Frigate gets no usable video during many of its
-    live sessions, which over TCP means frames lost at the camera (E7, 10 of 23 against 0 of 5); and young sessions
-    drop most, in evening bursts (E8).
+    packets (E3, 26-30 times cam2's over each connection's life); and young sessions drop most, in evening bursts
+    (E8).
+  - E7 (Frigate starving while a session is up) is not a reason here: it is not about who ends a session, and where
+    its frames went is open (D17).
   - A fault in our protocol would show as the camera closing a session while it still answers (once in 28), as `ka`
     ends (none), or as a fixed session length (none).
   - E2 rules out the hub and the shared path, not our protocol, and is cited only for that.
@@ -565,7 +645,7 @@ are not acceptance steps.
   - Those are the facts §3's rule needs.
   - Fixed offsets in a stable Linux uapi struct, checked against `ss` (§5.2), and integers only.
 - **D5. The ledger tool prints `at` and `net` on a second line per camera.**
-  *Why:* the controller's S9 read needs them in counts. A separate line keeps W-25 rev 13's rewrite of the first
+  *Why:* the controller's S18 read needs them in counts. A separate line keeps W-25 rev 13's rewrite of the first
   line conflict-free (§6).
 - **D6. The flap ladder, rev 2: only after a short live session (a camera-side end within 300 s of `published`), wait
   60, 120, 300 or 600 s by the number of wasted logins (short live sessions and failed starts) in the hour up to it.
@@ -666,6 +746,24 @@ are not acceptance steps.
   *Why:* D6 and D7 rest on these figures, and an independent model got the same order but other absolute numbers
   (R7). Committed scripts, run the same way, let anyone re-derive every table. They read ledger copies only and print
   counts.
+- **D17. Record `vid`, five counters of what the helper wrote, on every end past the media socket, and read E7 with
+  its own rule (§3).**
+  *Why:*
+  - In 9 of 20 cam1 sessions Frigate had nothing to decode while our session was up (E7). Three explanations fit:
+    the camera drops frames, a long keyframe interval (ours to fix), or our reassembler losing keyframes on packet
+    gaps. They have different owners, and the hub's records cannot tell them apart today (R9).
+  - The helper already sees every access unit, keyframe and reassembler drop, so the counters cost a few additions
+    in the loop and five integers on the end record, with the same privacy argument as `net`.
+  - 20 s is the line for a long keyframe gap because Frigate's watchdog restarts its reader after 20 s with nothing
+    to decode: a gap longer than that starves every restarted reader.
+  - 80 % of the same camera's fed-session AU rate is the line for "fewer frames": one picture in five missing is
+    enough to break reference chains, and comparing a camera only with itself removes its own frame rate from the
+    question.
+  - 1 `fg` drop a minute is the line for "packet gaps": a keyframe lost a minute leaves a reader starved for most of
+    that minute, while a healthy session should show none.
+  - 2/3 of at least 3 starved sessions, as for cam2's starts (D14), so one session cannot decide it.
+  - It is read apart from the drops because it answers a different question: whether the picture reaches Frigate,
+    not who ends the session.
 
 ## 10. What the build does not change
 
@@ -676,7 +774,7 @@ are not acceptance steps.
 
 ## 11. Out of scope, and the next steps
 
-**If S9's read is "camera side, cause open"**, the question comes back to him in this order (D15), with that read as
+**If S18's read is "camera side, cause open"**, the question comes back to him in this order (D15), with that read as
 the reason:
 1. **The cloud-view check.** On an evening when the terrace camera is dropping, he holds the EZVIZ app's cloud view
    (not the LAN view) of it open for 20-30 minutes and notes when the picture freezes. We give him our drop times
@@ -694,7 +792,7 @@ the reason:
 - **"Ours: protocol" or "ours: session age":** a design wish for the named cause: the keepalive, the length, the
   close, or a planned reconnect before the age where drops rise.
 - **"The link":** improving the terrace camera's Wi-Fi is his, not ours (no camera or Wi-Fi changes, W-37 scope).
-- **If S9 puts cam2's resets at `keyframe.read`:** a later wish can try a non-fatal keyframe step. The plan is ours
+- **If S18 puts cam2's resets at `keyframe.read`:** a later wish can try a non-fatal keyframe step. The plan is ours
   to build (`camera.build_plan`), so it could drop the I-frame request and wait for the camera's own next IDR. That
   costs up to one GOP at each start, and it is also the test of whether our start copes with a slow camera as well
   as the app's (§3). Not now: `at` must show it first.
@@ -702,14 +800,23 @@ the reason:
 **Out of scope:**
 - **An alert when a camera latches or stays unreachable** (the separate wish W-37 §11 named).
 - **The four other docs that name him** (§5.6): a follow-up for the controller.
-- **RST on the porch camera "soon after a drop"** (D12): read again after S9.
+- **RST on the porch camera "soon after a drop"** (D12): read again after S18.
 
 ## 12. Change log
+
+**rev 3 (2026-12-21):** the re-review's R9, R10 and nits n9-n11 (slot 2, the same report at 84f0e86).
+- R9: E7 says only what the data shows: Frigate starving in 9 of 20 cam1 sessions with a window of 30 s or more,
+  our own watchdogs quiet, three explanations, none decided (§2, findings E7). E7 is out of D1's reasons. A new
+  end-record field `vid` (§5.2a, D17), its own rule in §3, its tests and mutants (§7, S19), the ledger tool's
+  `vid_since` (§5.3, S14) and the E7 read in S18. "Up" is session time, not decoded frames (§5.4, §5.4a).
+- R10: the acceptance steps are numbered as on the card, S10-S18, plus S19 (§8).
+- n9: "keeping 3 is a gain" holds in the drop-time model only (§5.4a). n10: [J] rates a session only over a window
+  of 30 s or more (9 of 20, not 10 of 23). n11: the build re-checks that only `test_D3b…` moves (§7).
 
 **rev 2 (2026-12-21):** the review's R1-R8 (slot 2, `docs/superpowers/reviews/2026-12-21-w38-spec-review.md` at
 2db50eb).
 - R1: the flap ladder counts wasted logins in the hour and a long session no longer resets it (§5.4, D6); the bound
-  is 12 an hour over 16,104 patterns, 8 in the 12-12-like spell; one existing test moves (`test_D3b…`); §7 and S4
+  is 12 an hour over 16,104 patterns, 8 in the 12-12-like spell; one existing test moves (`test_D3b…`); §7 and S13
   pin the mixed patterns.
 - R2: §3's rule has three outcomes plus "too few drops" (ours: protocol or session age; the link; camera side, cause
   open); `at` on streaming drops is a record check only; the session-age row (findings E8); E2 is "not the hub" (D1).
@@ -717,8 +824,8 @@ the reason:
   the app's behaviour at a drop is unmeasured; the cloud-view check is the step before the capture (§11, D15).
 - R4: cam2's verdict says the trigger is camera-side and our tolerance is open; its threshold is the same camera's
   slowest published start in the same read (§3, D14).
-- R5: S9's dark bound covers drops with no failed start and no ceiling hold; the others are counted apart; a thin
-  week is "too few drops" (§3, S9, D15).
+- R5: S18's dark bound covers drops with no failed start and no ceiling hold; the others are counted apart; a thin
+  week is "too few drops" (§3, S18, D15).
 - R6: D14 gives every threshold its reason.
 - R7: the replay is committed as `docs/w38/replay.py` (D16); D7 is a numbered choice with each ceiling's figures and
   the risk (§5.4a).

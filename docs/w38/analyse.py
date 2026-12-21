@@ -272,7 +272,8 @@ JGAP = (T("2026-12-19T01:28:00Z"), T("2026-12-19T09:41:00Z"))    # no journal li
 
 def frigate_no_frames(p1, p2, pj):
     """[J] Frigate's watchdog ("No frames received from <cam> in 20 seconds") per minute inside each published
-    session, from 30 s after `published` to its end. Sessions before the extract or across its gap are left out."""
+    session, from 30 s after `published` to its end, rated only when that window is 30 s or more. Sessions before the
+    extract or across its gap are left out."""
     jt = {"cam1": [], "cam2": []}
     pat = re.compile(r"(\S+) \S+ frigate\.frigate\[\d+\]: .*No frames received from (cam[12]) in")
     with open(pj, errors="replace") as f:
@@ -294,11 +295,12 @@ def frigate_no_frames(p1, p2, pj):
                 continue
             lo, hi = s["published"] + 30, e
             rate = None
-            if hi > lo:
+            if hi - lo >= 30:                               # at least 30 s, so one line cannot read as > 3 a minute
                 rate = (bisect.bisect_left(jt[cam], hi) - bisect.bisect_left(jt[cam], lo)) / ((hi - lo) / 60)
             rows.append((s, rate, e - s["published"]))
-        print("\n[J] %s: published sessions the journal covers %d; with the watchdog >= 1 a minute: %d" % (
-            cam, len(rows), sum(1 for r in rows if r[1] is not None and r[1] >= 1.0)))
+        print("\n[J] %s: published sessions the journal covers %d, %d with a window of 30 s or more; with the watchdog"
+              " >= 1 a minute: %d" % (cam, len(rows), sum(1 for r in rows if r[1] is not None),
+                                      sum(1 for r in rows if r[1] is not None and r[1] >= 1.0)))
         for s, rate, ln in rows:
             print("    %s  %6d s  per min %s  %s" % (fmt(s["published"]), ln, "-" if rate is None else "%.2f" % rate,
                                                    key(s)))
