@@ -386,3 +386,228 @@ def flap_end(recs):
             f, last_end = 0, None                                  # a long published session ends the run
     return 0.0 if not f else last_end + (60, 120, 300, 600)[min(f, 4) - 1]
 ```
+
+---
+
+# Re-review of spec rev 2 (f5443d8), 2026-12-21
+
+Scope: the diff `fc5cb11..f5443d8`, which touches the spec, the findings, `analyse.py` and the new `docs/w38/replay.py`,
+plus whatever that diff touches. Tree: `origin/spec/w38-camera-drops-2` at f5443d8. Ledger copies: the same two as
+above (cam1 b3d7c4f5…, cam2 606a3c2c…). Two new read-only journal reads, through the master only, kept as counts in
+`$S/hub`:
+- every "No frames received from camN in 20 seconds" line since the deploy, as a time and a camera name (cam1 4,362,
+  cam2 4,693);
+- every `ffmpeg.camN.* ERROR : [hevc` line, as a time and a camera name (cam1 44,498, cam2 9,680).
+
+## Verdict: approve_with_changes (R9, R10, plus nits)
+
+R1 to R7 are closed. The flap ladder's new bound of 12 logins an hour holds in the committed replay, and in my own
+model with other timings and random sequences. One new finding goes further than its evidence: E7's "lost at the
+camera" (R9). Fix its wording before the spec goes to him. The card also carries two sets of acceptance steps (R10).
+Neither change touches the design's code paths, so a quick look at the diff is enough, not another full review.
+
+## 1. R1-R7: closed, with the evidence
+
+| R | status | evidence |
+|---|---|---|
+| R1 flap bound | **closed** | §5.4: `u` now counts wasted logins in the hour, and only time resets it. replay [R5]: worst 12/h over 16,104 patterns (rev 1: 20); my model agrees (below). §7 and S4/S13 pin `300-1` ≤ 10, `N-300` ≤ 12 and the 12-12 spell ≤ 8, with a mutant "a long session resetting `u`" |
+| R2 three outcomes | **closed** | §3: ours: protocol / ours: session age / the link / camera side, cause open, plus too few drops (< 10). Each has a measurable condition on `at`/`net`/logout/[I] and a "what follows". `at` on streaming drops is now a record check only; E2 is "not the hub"; the session-age row exists (D14 gives its threshold) |
+| R3 his point | **closed** | findings §5 and spec §4: median 14 min against mean 37 min; a 10-min evening view meets a drop about 0.27 of the time; the app's behaviour at a drop is unmeasured; the cloud view shares the hop, and that check comes before the capture (§11, D15) |
+| R4 cam2 | **closed** | §3: "trigger camera side; our tolerance open"; the threshold is the same camera's slowest published start in the same read, with at least 6 failed starts |
+| R5 S9 | **closed** | S9/S18 split the dark into three groups (no failed start and no ceiling hold ≤ 15 min; failed starts apart; ceiling apart); "too few drops" has its own outcome and does not reopen the capture question |
+| R6 reasons | **closed** | D14 gives each threshold its reason (10 drops, 60 %, half, ±10 %, 3×, 2× with 2 h of exposure, cam2's 2/3 of ≥ 6, `FLAP_SHORT_S`, `FLAP_S`) |
+| R7 replay + choice | **closed** | `docs/w38/replay.py` is committed (D16); §5.4a puts 12 (recommended) / 6 / 3 (today, kept if he says nothing) / 60 to him as a numbered choice, with up %, longest dark, the 12-12 rate, the worst rate and the 12-12 risk stated |
+| R8 nits | **closed** | n1-n8 are all in (0.88 s, 54/57 min, the `login` row, `fileno`, 600/900, comment lines, sums only, the 18:08 case) |
+
+## 2. R1 in depth: does 12 an hour hold?
+
+**The committed replay, run by me** (`python3 -I -B docs/w38/replay.py $S/hub/cam1.ledger $S/hub/cam2.ledger`, 4 min
+17 s):
+
+```
+[R0] cam1 12-20 13:38-23:03:35Z: 12 drops in the model; measured video up 69.2 %
+[R1] ceiling 3, no flap ladder (the hub today)  up 73.7 %  max/h 3  longest dark 3223 s
+     ceiling 60, no flap ladder                 up 96.7 %  max/h 4  longest dark  380 s
+     rev 2 flap ladder, ceiling 3 / 6 / 12 / 60 up 96.6 %  max/h 3  longest dark  380 s
+[R2] 12-12-like, seeds 1-5: ceiling 60 no flap max/h 21-25; rev 2 ceiling 12 and 60 max/h 8-8; ceiling 6 6; ceiling 3 3
+[R3] every 10 min: rev 2 ceiling 12 up 88.0 % max/h 7 dark 72 s; ceiling 6 74.6 %, 942 s; ceiling 3 33.3 %, 2742 s
+[R4] 300-1: today@60 17 | rev 2@60 10      305-1-1: 21 | 10      44-N: 18 | 9      1: 50 | 9
+[R5] ceiling 60, no flap ladder: worst 50/h (1)   rev 1 @60: worst 20/h (1-1-300)
+     rev 2 @12: worst 12/h (N-300; 57 of 16104)   rev 2 @60: worst 12/h (N-300; 57 of 16104)
+```
+
+Every figure in §5.4's table and §5.4a reproduces.
+
+**My own model** (`$S/rv/sim3.py`, rev 2 written again from the §5.4 text, not from `replay.py`): the repo's
+`policy.decide`, plus a wait of `FLAP_S[u-1]` from the end of a short live session when it is the last session, with
+`u` counting wasted logins whose attempt lies in the hour up to that end, in the tail after `unlatch`. The most
+attempts in any hour is taken over a sliding 3,600 s window, so hour boundaries are covered.
+
+```
+2954 repeating patterns of 1-3 from N F 0.5 1 30 120 240 290 299 300 301 320 360 450, ceiling 60, 3 h each:
+  timing start 7 / retry 5 / net 3.5 / fail 12 s: worst 12 (N-300, N-301, N-320)
+  timing start 1 / retry 0.1 / net 0.2 / fail 1 s: worst 12 (the same)
+  timing start 2 / retry 0.5 / net 1.5 / fail 3 s: worst 12 (the same)
+40,000 random 60-element sequences from N F 1 44 150 250 299 300 305 400 900, fast timing, 4 h each: worst 12
+```
+
+What I conclude:
+- **12 is the bound** for anything built from these elements, at any of the three timings. Its worst case, `N-300`,
+  is the main ladder's own (a failed login is the second rung, 300 s), not the flap ladder's.
+- **auth_fail still latches.** D6 adds `flap_end` only to `next_allowed`. `allow = not latched and …` and the latch
+  write stay as they are, and §7 keeps "an `auth_fail` after four short live sessions latches at once".
+- **Two edges the models do not cover, neither a hole:**
+  - An `unlatch` clears `u` and the main ladder (the tail rule). The ceiling still counts every attempt, but at the
+    default 60 an hour that straddles the unlatch could see the pre-latch logins plus a fresh 12. This needs an
+    `auth_fail` and his own unlatch in between, so it is his action, bounded by the ceiling.
+  - A helper or snap restart writes `stop` or `unknown_end`. Neither is a wasted login, and neither triggers the flap
+    wait: E13's 60 s spacing and E17's fixed 60 s apply, as today. A `stop` loop is still bounded only by the ceiling
+    (W-33 §4, unchanged).
+- **The moved test is right.** `test_D3b_a_published_session_resets_the_ladder_to_60`
+  (`tests/ezviz/test_policy.py:146-149`) has three `net_fail` logins at 0, 61 and 362, then a session published at
+  1270 that ends at 1280. Attempts at 0, 61, 362 and 1263 all lie in the hour up to 1280, so `u` = 4, and the wait is
+  600 s: 1280 + 600 = **T0 + 1880**, as §5.4 says. `test_E6_published_resets_the_ladder` keeps 3069, because a failed
+  start never triggers the flap wait.
+
+## 3. R2 in depth
+
+The rule now has three outcomes plus "too few drops". Each outcome is a count on the new fields or the existing
+records, and each says what follows:
+- **ours: protocol** → a design wish for the named step (`ka`, the length, or the close via `net.ts` 7/8);
+- **ours: session age** → a planned reconnect;
+- **the link** → nothing of ours; his Wi-Fi;
+- **camera side, cause open** → the cloud-view check, then the capture;
+- **too few drops** → repeat the read.
+
+The "ours: session age" row is the one that can catch "our long session wears the camera down", which is his point.
+It can come out either way: today the rate falls with age, and it would need to double upward.
+
+## 4. The ceiling as his choice (D7, §5.4a)
+
+It is fair, with one caveat:
+- The four options are numbered. The default when he says nothing (3) is named, and each row gives up %, longest
+  dark, the 12-12 rate and the worst rate. The risk (12-12's `net_fail` after 20 logins an hour, cause unknown) is
+  stated, and so is the reason 12 is recommended over 60 when every column is equal: it caps what the replays did
+  not try.
+- The caveat (n9): "keeping 3 is still a gain, 73.7 % → 96.6 %" holds in the drop-time model only. That model assumes
+  D1's reading, that drops are camera-side events at wall-clock times, so waiting through a burst costs no
+  sessions. In the session-length model, the flap ladder at 3 changes nothing ([R4]: 3 in every row). Say that in
+  §5.4a's "why keeping 3" line.
+
+## 5. The new findings E7 and E8, re-derived
+
+### E8 holds
+
+Recomputed from my ledger copies (`$S/rv/e7e8.py`). For each bucket: drops, streaming hours, rate per streaming hour.
+
+```
+cam1, ended sessions only (no synthetic): 0-5 min 9 / 1.9 h = 4.75 | 5-30 min 11 / 5.5 h = 2.01 |
+                                          30-120 min 6 / 6.5 h = 0.92 | >120 min 2 / 3.2 h = 0.62
+```
+
+The findings' table (4.55 / 1.87 / 0.75 / 0.61 over 2.0 / 5.9 / 8.0 / 3.3 h) also counts the open 20:59Z session's
+exposure, about 2.1 h, which is the right handling of a session still running. Adding it gives exactly their hours.
+Either way the rate falls about sevenfold with age. The clock table (1.48 / 0.95 / 1.93) also excludes the synthetic
+ends' unknown exposure; my rev-1 §B4 included it (1.09 / 0.64 / 1.75). The evening peak is the same in both.
+
+### E7: the counts hold. The conclusion "lost at the camera" does not follow yet (R9)
+
+Recomputed from my journal timestamps against my ledger sessions: watchdog lines from `published + 30 s` to the end,
+leaving out sessions across the 12-19 01:28-09:41Z journal gap and those with a synthetic end:
+
+```
+cam1: 23 sessions the journal covers; 20 with a window of 30 s or more; 9 of those at >= 1 a minute
+  (1.05, 1.40, 2.21, 2.74, 2.43, 2.51, 2.08, 2.72, 2.39 a minute: 12-19 10:58Z, 18:23Z, 19:34Z; 12-20 16:58Z,
+   17:57Z, 18:02Z, 18:57Z, 19:16Z, 20:44Z); 12-20 13:38Z (3.3 h) 0.01 a minute
+cam2: 5 covered, 3 countable, 0 lines in each (the 9.5 h session included); cam2's [hevc] lines inside its sessions: 0
+```
+
+- **Count.** 9 of 20 against the findings' "10 of 23, 1.05-4.22 a minute". The difference is `analyse.py` [J]
+  rating a 14 s window (the 44 s session at 16:56Z): one line in 14 s is "4.22 a minute", above the watchdog's own
+  maximum of 3 a minute. Use a minimum window, for example 30 s, and say 9 of 20 (n10). The finding stands either
+  way: about half of cam1's sessions, none of cam2's.
+- **Shape.** Inside those sessions the watchdog fires every 20-24 s, back to back:
+  - 12-20 18:02-18:08Z: gaps 24, 21, 24, 20, 21, 37, 20, …
+  - 18:57-19:14Z: gaps 23, 21, 41, 20, 44, …
+  - 20:44-20:54Z: gaps 24, 20, 21, 20, 33, …
+
+  Frigate restarts its reader each time, and the new reader decodes nothing within 20 s.
+- **cam1's decoder errors since the deploy.** "Skipping invalid undecodable NALU" 15,106, "Error constructing the
+  frame RPS" 14,699, "Could not find ref with POC" 14,693: one set per picture whose reference pictures the decoder
+  never had.
+- **What our own helper saw.** In those same sessions our `no_video` watchdog (20 s with no access unit while packets
+  arrive, W-27 D3) and our `out_idle` (15 s with no output, W-37 D1) did **not** fire for minutes. Access units kept
+  coming from the camera, through our helper and go2rtc, to Frigate. What Frigate's reader lacked was a picture it
+  could start decoding from: a keyframe, or one whose references had arrived.
+
+So E7 shows that **Frigate had no decodable start point within 20 s, repeatedly, during about half of cam1's
+sessions**. It does not show where the keyframes went. Three explanations fit the counts, and they lead to
+different owners:
+1. **The camera dropped frames before sending** (the findings' reading): a camera behind a congested uplink drops
+   pictures, and with them the keyframes or their references.
+2. **The camera's keyframe interval is long at those times.** Many cameras' "smart" or H.265+ codecs stretch the
+   keyframe interval in static, dark scenes, which would also fit the evening clustering. Then a reader that restarts
+   mid-GOP waits longer than 20 s for the next keyframe, and every restart repeats it. The data is fine; the join
+   point is not. The fix would be **ours**: send the library's I-frame request again, or have go2rtc or the helper
+   hold the last GOP. Today our I-frame request goes only once, at the start (the plan's last step).
+3. **A keyframe is lost in our own path.** `annexb.Reassembler` drops a whole NAL on an RTP sequence gap or a
+   timestamp change (`annexb.py:302`). A keyframe is the largest NAL, made of the most fragments, so a camera that
+   skips RTP packets loses keyframes first, in our helper as in any receiver. This is camera-side loss (1) that our
+   design then makes total, and it is also something we could detect.
+
+**What it means for the verdict.** D1 rests on E1 (the camera unreachable after 79 % of drops), E3 (out-of-order),
+E8 (no wear with age), and one camera-side close in 28. Those carry "not our protocol" without E7. E7 is about a
+different symptom: Frigate dark while our session is **up**. It matters a lot for him:
+- The "video up" figures in §5.4/§5.4a and S9 count session time, so about half of cam1's sessions are counted up
+  while Frigate shows nothing. The real gain of the flap ladder is smaller than "96.6 % up" reads.
+- If explanation 2 holds, part of what he sees as "the camera keeps losing connection" is ours to fix, and cheaply.
+
+**R9 (required before it goes to him):**
+- (a) In findings E7, spec §2 E7, D1's reasons and §3's cam1 bullet, replace "so the missing frames were lost before
+  TCP: at the camera" with the three explanations above and "not yet decided". Take E7 out of the reasons for D1 (it
+  is not about who ends a session), and keep E1, E3 and E8 there.
+- (b) State in §5.4/§5.4a that "up %" is session time, not frames Frigate decoded. During E7 spells Frigate may be
+  dark while a session counts as up.
+- (c) Recommended, and cheap enough to ride in this build: add a third end-record field next to `net`, built from
+  counters the helper already has: AUs written, keyframes (IDR) written, the longest gap between keyframes in
+  seconds, and NALs dropped on a sequence gap (`Reassembler.drop`). Integers under fixed keys, the same privacy
+  argument as `net`. It decides E7 on the next read:
+  - sequence-gap drops rising with Frigate's watchdog → explanations 1 and 3 (camera-side loss);
+  - no gaps, but a longest keyframe gap over 20 s → explanation 2 (ours: re-request keyframes);
+  - regular keyframes and no gaps while Frigate starves → downstream (go2rtc or Frigate).
+
+  If the controller would rather keep the build as is, record (c) as a follow-up and give the S9 read a row for
+  E7's three explanations as "open".
+
+## 6. Acceptance steps S10-S18 and the moved test (R10)
+
+- **Measurable, with mutants.** The spec's §8 S1-S9 (rev 2) are measurable and name their mutants:
+  - S4: the R1 case, `N-300`, the 12-12 spell, and the D3b move as the only moved test;
+  - §7's new mutants: a long session resetting `u`; a failed start not counted; a failed start triggering a wait (E6
+    must fail); the window measured from `now`.
+
+  The D3b arithmetic is checked in §2 above.
+- **R10 (card hygiene, for the controller).** The card now carries **S1-S9 (rev 1's text) and S10-S18 (rev 2's)**,
+  while the spec numbers rev 2's as S1-S9. Remove the stale S1-S9 from the card, or renumber, so that every step is
+  checked once and the spec's numbers match the card's. As it stands, S9 (rev 1) still carries the old 15-minute
+  dark bound that R5 fixed.
+
+## 7. Privacy (every changed file)
+
+```
+$ F="docs/superpowers/specs/2026-12-21-w38-camera-drops-2-design.md docs/w38-findings.md docs/w38/analyse.py docs/w38/replay.py"
+ipv4: 0   MAC (colon or dash form): 0   his names (5 spellings) and the operator's host prefix: 0
+serial-like ([A-Z][A-Z0-9]{8,9} with a digit, errno names aside): 0
+unifi|ssid|wlan|ezviz_key|password|/home/|scratchpad/|.ssh/|cm/: 0   the hub's hostname: 0 in each file
+```
+
+**No blocker.** This section holds no address, socket, network name or name either.
+
+## Nits (rev 2)
+
+- n9. §5.4a "Why keeping 3 is still a gain": the 96.6 % at a ceiling of 3 holds in the drop-time model only (§4
+  above).
+- n10. E7: use a minimum window, for example 30 s, in [J], and give the count as 9 of 20. 4.22 a minute is above the
+  watchdog's own maximum of 3 a minute.
+- n11. §5.4 says "All 46 other tests … I ran them with the rule patched in". Keep that run's command in the plan, so
+  S4/S13's "only test that moves" is re-checked by the build and not taken from the spec.
