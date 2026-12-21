@@ -260,7 +260,7 @@ class Helper:
                     signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
                     st = self._st()                          # W-34 D3: inside the retry, before the section
                     net = self._net()                        # W-38 D4: likewise
-                    vid = self._vid()                        # W-38 D17: likewise
+                    vd = self._vid()                         # W-38 D17: likewise
                     aud = self._aud()                        # W-25 D28: likewise
                     with signals.critical():
                         signals.mark_ended()
@@ -275,8 +275,8 @@ class Helper:
                                 r["st"] = st                 # W-34 D1
                             if net is not None:
                                 r["net"] = net               # W-38 D4
-                            if vid is not None:
-                                r["vid"] = vid               # W-38 D17
+                            if vd is not None:
+                                r["vid"] = vd                # W-38 D17
                             if aud is not None:
                                 r["aud"] = aud               # W-25 D28
                             L.append(r)

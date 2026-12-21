@@ -64,6 +64,8 @@ class AtEnds(EndsCase):
         end = ends(h)[-1]
         self.assertEqual(end["ev"], "stop", h.new())
         self.assertNotIn("at", end)
+        self.assertEqual(sorted(end["net"]), ["lr", "ooo", "rtt", "rtx", "si", "ts"], h.new())   # Review Focus 2
+        self.assertEqual(sorted(end["vid"]), ["au", "dr", "idr", "kg", "sk"], h.new())
 
 
 NET_KEYS = ["lr", "ooo", "rtt", "rtx", "si", "ts"]

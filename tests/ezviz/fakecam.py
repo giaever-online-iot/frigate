@@ -679,6 +679,12 @@ def parse_args(argv=None):
         ap.error("--audio needs --real-shape")
     if a.gop_s is not None and a.real_shape:         # W-38: the synthetic GOPs are the non-real-shape path only
         ap.error("--gop-s does not go with --real-shape")
+    if a.cra and a.gop_s is None:                    # W-38: the CRA is a synthetic-GOP feature
+        ap.error("--cra needs --gop-s")
+    if a.skip_pkt is not None and a.real_shape:      # W-38: the packet skipper counts the synthetic path's NALs only
+        ap.error("--skip-pkt cannot be used with --real-shape")
+    if a.skip_pkt is not None and a.skip_pkt[1] < 2:  # W-38: N=1 would skip the first counted NAL; no session would publish
+        ap.error("--skip-pkt WHERE:N needs N >= 2")
     return a
 
 
