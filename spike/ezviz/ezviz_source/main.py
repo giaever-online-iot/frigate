@@ -206,6 +206,14 @@ class Helper:
         except Exception:                                    # noqa: BLE001
             return None
 
+    def _net(self):
+        """W-38 D4 (§5.2): the media socket's TCP counters, sampled in CameraSession.__exit__; None when the session
+        never reached the media socket or on any error (the record goes on without it)."""
+        try:
+            return self.sess.net if self.sess is not None and isinstance(self.sess.net, dict) else None
+        except Exception:                                    # noqa: BLE001
+            return None
+
     def _logout(self) -> None:
         """W-34 D8-D11: one bounded logout for a captured login, after the end record, and its own record."""
         try:
@@ -238,6 +246,7 @@ class Helper:
                 try:
                     signals.hook("pause_end")                # R2-N9 test: a SIGTERM before the section
                     st = self._st()                          # W-34 D3: inside the retry, before the section
+                    net = self._net()                        # W-38 D4: likewise
                     aud = self._aud()                        # W-25 D28: likewise
                     with signals.critical():
                         signals.mark_ended()
@@ -250,6 +259,8 @@ class Helper:
                                 r["at"] = self._at(ev)       # W-38 D3
                             if st:
                                 r["st"] = st                 # W-34 D1
+                            if net is not None:
+                                r["net"] = net               # W-38 D4
                             if aud is not None:
                                 r["aud"] = aud               # W-25 D28
                             L.append(r)

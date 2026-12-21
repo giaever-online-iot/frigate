@@ -61,3 +61,30 @@ class AtEnds(EndsCase):
         end = ends(h)[-1]
         self.assertEqual(end["ev"], "stop", h.new())
         self.assertNotIn("at", end)
+
+
+NET_KEYS = ["lr", "ooo", "rtt", "rtx", "si", "ts"]
+
+
+class NetEnds(EndsCase):
+    def test_stall_has_a_silent_established_socket(self):
+        h, end = self.end_of(["--stall-after-s", "8"])         # after the publish (5 s after the first IDR)
+        self.assertEqual((sorted(end["net"]), end["net"]["ts"]), (NET_KEYS, 1), h.new())
+        self.assertGreaterEqual(end["net"]["lr"], 9000)
+        self.assertTrue(all(type(v) is int for v in end["net"].values()))
+
+    def test_close_has_close_wait(self):
+        h, end = self.end_of(["--close-after-s", "8"])
+        self.assertEqual(end["net"]["ts"], 8, h.new())
+
+    def test_p2_end_before_media_has_no_net(self):
+        h, end = self.end_of(["--reset-step", "control-3"], published=False)
+        self.assertNotIn("net", end)
+
+    def test_p3_stop_has_net(self):
+        h = Helper(self.tmp, "cam1", [])
+        h.wait_ev("published", 30)
+        h.term()
+        h.wait_exit(10)
+        end = ends(h)[-1]
+        self.assertEqual((end["ev"], sorted(end.get("net", {}))), ("stop", NET_KEYS), h.new())

@@ -14,6 +14,7 @@ import errno
 import logging
 import re
 import socket
+import struct
 import time
 from typing import Callable, Iterator
 
@@ -35,6 +36,32 @@ LOGIN_FAILED = "HCNetSDK command-port login failed"     # hcnetsdk/discovery.py 
 KEEPALIVE_CMD = 0x30006
 LOGOUT_CMD = 0x10100                                      # W-34 D8: sd_session.py LanSdSession.logout
 _BASE_DELTAS = (10, 16, 22, 28, 34, 40)                   # session.py L493
+# W-38 D4 (§5.2): Linux struct tcp_info (include/uapi/linux/tcp.h): (key, byte offset, struct format)
+TCP_FIELDS = (("ts", 0, "B"), ("lr", 52, "I"), ("rtt", 68, "I"), ("rtx", 100, "I"), ("si", 140, "I"),
+              ("ooo", 224, "I"))
+_TCP_INFO_MIN = 228                                       # through tcpi_rcv_ooopack (Linux 5.4 and later)
+_U32_MAX = 2 ** 32 - 1
+MEDIA_CALL, LAZY_CALL = 10, 12                            # §5.2: the plan's step 'media'; the one lazy reconnect
+
+
+def tcp_counters(sock):
+    """W-38 D4 (§5.2): six integers from the socket's TCP_INFO (rtt in ms), each clamped to 0..2^32-1; None for a
+    closed socket object, a failed option or a short buffer. Reads no address or port. Never raises."""
+    try:
+        if sock.fileno() == -1:
+            return None
+        buf = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
+        if len(buf) < _TCP_INFO_MIN:
+            return None
+        out = {}
+        for key, off, fmt in TCP_FIELDS:
+            v = struct.unpack_from("<" + fmt, buf, off)[0]
+            if key == "rtt":
+                v //= 1000                                 # µs to ms
+            out[key] = min(max(int(v), 0), _U32_MAX)
+        return out
+    except Exception:                                      # noqa: BLE001 - the record goes on without net
+        return None
 
 
 def silence_library_logging() -> None:
@@ -97,6 +124,9 @@ class CameraSession:
         self._on_login_ok = on_login_ok
         self._tl = timeline if timeline is not None else _timeline.Timeline()   # W-34 D2: rsa, hk, c, pk
         self.local_ip = None                    # W-34 D8: the login socket's own address, in memory only
+        self._n = 0                             # W-38 D4: factory calls, numbered from 1 (W-34 D2's numbering)
+        self._calls = {}                        # call number -> the socket it returned (successful calls only)
+        self.net = None                         # the media socket's TCP counters, sampled once in __exit__
         endpoint = self._endpoint = HcNetSdkLanEndpoint(serial=cam.serial, host=cam.host, command_port=cam.port)
         self._stream = open_hcnetsdk_command_port_generated_multi_socket_stream(
             endpoint, plan, password=cam.login, username="admin", timeout=timeout, socket_factory=self._factory)
@@ -107,6 +137,8 @@ class CameraSession:
         # The gate is "the first call that sees login_session set", which is call 2 there and survives an extra
         # pre-login connect. The keepalive thread can reach this factory lazily after a media-socket invalidation
         # (client.connect() reconnects on demand); the hook is latched by logged_in, so that is harmless.
+        self._n += 1                            # W-38 D4: first, so a failed connect still takes its number
+        n = self._n
         if not self.logged_in and self._stream.login_session is not None:
             signals.hook("pause_call2")         # W-34 D9 test: a SIGTERM after login() returned, before call 2
             self.logged_in = True
@@ -125,7 +157,19 @@ class CameraSession:
         self._tl.call(t0, time.monotonic() - t0)                   # W-34 D2: [start, connect] per call
         if self.local_ip is None:
             self.local_ip = sock.getsockname()[0]                  # W-34 D8: call 1, the login socket
+        self._calls[n] = sock                                      # W-38 D4: kept for media_socket()
         return sock
+
+    def media_socket(self):
+        """W-38 D4 (§5.2): call 12's socket (the one lazy reconnect) if there is one, else call 10's (step 'media'),
+        else None."""
+        if LAZY_CALL in self._calls:
+            return self._calls[LAZY_CALL]
+        return self._calls.get(MEDIA_CALL)
+
+    def reached_media(self) -> bool:
+        """W-38 D4: True once the factory returned call 10's socket (the plan's step 'media')."""
+        return MEDIA_CALL in self._calls
 
     def login_captured(self) -> bool:
         """W-34 D9: a logout is owed iff the library holds a login session (it survives close())."""
@@ -187,6 +231,8 @@ class CameraSession:
     def __exit__(self, *exc) -> None:
         # R2-N2: one __exit__. Idempotent (Task 11's finish() calls it again) and never raises.
         try:
+            if self.net is None and self.media_socket() is not None:
+                self.net = tcp_counters(self.media_socket())       # W-38 D4: once, before close() (§5.2)
             self._stream.close()
         except Exception:  # noqa: BLE001 - closing must not mask the end reason
             pass
@@ -254,8 +300,9 @@ STEP_NAMES = ("control-0", "control-1", "control-2", "control-3", "control-4", "
 _AT_STEP = re.compile(r"HCNetSDK command-port step \d+ '([^']*)'(?: frame \d+)?(?: command 0x[0-9a-f]+)? "
                       r"(send failed|response \d+ failed|first media read failed|media drain failed):")
 _AT_READ = "HCNetSDK command-port media packet read failed:"
-# send failed -> <name>.send; response N failed -> <name>.read; first media read failed -> media.first (name media);
-# media drain failed -> media.drain (name media); a name outside STEP_NAMES -> no word from this link.
+# send failed -> <name>.send; response N failed -> <name>.read; first media read failed -> media.first and media
+# drain failed -> media.drain, for name media only (another name: no word from this link); a name outside STEP_NAMES
+# -> no word from this link.
 
 
 def _at_of(msg: str):
@@ -267,10 +314,10 @@ def _at_of(msg: str):
             return None
         if kind == "send failed":
             return f"{name}.send"
-        if kind == "first media read failed":
-            return "media.first"
-        if kind == "media drain failed":
-            return "media.drain"
+        if kind in ("first media read failed", "media drain failed"):     # §5.1's rows are for step 'media' only
+            if name != "media":
+                return None
+            return "media.first" if kind == "first media read failed" else "media.drain"
         return f"{name}.read"
     if msg.startswith(_AT_READ):
         return "media.read"
