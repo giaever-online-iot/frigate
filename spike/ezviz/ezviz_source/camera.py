@@ -12,6 +12,7 @@ Library references are pyezvizapi/streaming/local/... at 2.0.0:
 import dataclasses
 import errno
 import logging
+import re
 import socket
 import time
 from typing import Callable, Iterator
@@ -242,5 +243,50 @@ def cause(exc: BaseException) -> str:
             if w is not None:
                 why = w
         return why
+    except Exception:                                  # noqa: BLE001 - D11
+        return "other"
+
+
+# W-38 D3: the built-in plan's ten step names, in plan order (session.py L440-503; build_plan keeps them)
+STEP_NAMES = ("control-0", "control-1", "control-2", "control-3", "control-4", "control-5", "control-111050",
+              "play-login", "media", "keyframe")
+# The library's step context (session.py L607-621) and raise sites (L1046-1082, L1203, L1250, L1443)
+_AT_STEP = re.compile(r"HCNetSDK command-port step \d+ '([^']*)'(?: frame \d+)?(?: command 0x[0-9a-f]+)? "
+                      r"(send failed|response \d+ failed|first media read failed|media drain failed):")
+_AT_READ = "HCNetSDK command-port media packet read failed:"
+# send failed -> <name>.send; response N failed -> <name>.read; first media read failed -> media.first (name media);
+# media drain failed -> media.drain (name media); a name outside STEP_NAMES -> no word from this link.
+
+
+def _at_of(msg: str):
+    """One link's word from the closed set, or None (a name is used only once it is one of STEP_NAMES)."""
+    m = _AT_STEP.match(msg)
+    if m is not None:
+        name, kind = m.group(1), m.group(2)
+        if name not in STEP_NAMES:
+            return None
+        if kind == "send failed":
+            return f"{name}.send"
+        if kind == "first media read failed":
+            return "media.first"
+        if kind == "media drain failed":
+            return "media.drain"
+        return f"{name}.read"
+    if msg.startswith(_AT_READ):
+        return "media.read"
+    return None
+
+
+def where(exc: BaseException) -> str:
+    """W-38 D3 (§5.1): where the library raised, as one closed-set word: the first one a PyEzvizError link's text
+    gives, walking the chain top first as Python displays it (_shown); else other. Never raises (as cause(), W-37
+    D11): anything inside gives other."""
+    try:
+        for e in _shown(exc):
+            if isinstance(e, PyEzvizError):
+                w = _at_of(str(e))
+                if w is not None:
+                    return w
+        return "other"
     except Exception:                                  # noqa: BLE001 - D11
         return "other"

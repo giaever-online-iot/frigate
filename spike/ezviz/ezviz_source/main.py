@@ -36,6 +36,7 @@ class Helper:
         self.phase, self.attempt_t, self.lp = "P0", None, None
         self.cam, self.sess, self.out = None, None, None
         self.why = None                                   # (ev, why) a watchdog chose (W-27 D5)
+        self.at = None                                    # W-38 D3: (ev, word) beside why
         self.tl = timeline.Timeline()                     # W-34 D2: the start timeline, time base = the attempt
 
     # --- records -----------------------------------------------------------------------------------------
@@ -143,6 +144,11 @@ class Helper:
                     self.why = (cls, camera.cause(e))
                 except Exception:                                        # noqa: BLE001 - D11: the end is written anyway
                     self.why = (cls, "other")
+                try:                                                     # W-38 D3: classify gives net_fail only
+                    signals.hook("raise_where")                          # before login, so login is P1 only
+                    self.at = (cls, "login" if cls == "net_fail" else camera.where(e))
+                except Exception:                                        # noqa: BLE001 - as D11
+                    self.at = (cls, "other")
             return cls, (C.EXIT_AUTH if cls == "auth_fail" else C.EXIT_TEMP)
 
     # --- the end -----------------------------------------------------------------------------------------
@@ -156,6 +162,10 @@ class Helper:
     def _why(self, ev: str):
         """W-27 D5: the watchdog's why, only on the end it chose (a SIGTERM's stop carries none)."""
         return self.why[1] if self.why is not None and self.why[0] == ev else None
+
+    def _at(self, ev: str):
+        """W-38 D3: where the library raised, only on the end it was set for (as _why)."""
+        return self.at[1] if self.at is not None and self.at[0] == ev else None
 
     def _audio_end(self) -> str:
         """W-25 5.6: the audio counters, only with the switch on. Never raises (the ledger record is written)."""
@@ -236,6 +246,8 @@ class Helper:
                             r = {"t": t, "ev": ev, "dur": round(t - self.attempt_t, 3)}
                             if self._why(ev) is not None:
                                 r["why"] = self._why(ev)
+                            if self._at(ev) is not None:
+                                r["at"] = self._at(ev)       # W-38 D3
                             if st:
                                 r["st"] = st                 # W-34 D1
                             if aud is not None:
