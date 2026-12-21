@@ -143,10 +143,10 @@ class TestBudget(unittest.TestCase):
             got.append(t)
         self.assertEqual(got, [61, 362, 1263, 2164, 3065, 3966])        # S1: after the third rung, 900 s each time
 
-    def test_D3b_a_published_session_resets_the_ladder_to_60(self):     # D3b, S1
+    def test_D3b_resets_the_main_ladder_and_the_flap_count_still_sees_the_three_failed_logins(self):     # D3b, S1
         recs = P1(0) + P1(61) + P1(362) + [R(1263, "attempt"), R(1265, "login_ok"), R(1270, "published"),
                                              R(1280, "session_end")]   # three rungs, then 10 s published, then a drop
-        self.assertEqual(at(recs, 1281).next_allowed, T0 + 1340)        # 60 s after its end, not 900 s
+        self.assertEqual(at(recs, 1281).next_allowed, T0 + 1880)        # D3b: main ladder back to 60; W-38 D6: the 4th wasted login in the hour waits 600 s
 
     def test_third_rung_waits_900(self):                               # older attempts: the cap does not bind
         self.assertEqual(at(P1(0) + P1(3000) + P1(3400), 3402).next_allowed, T0 + 3401 + 900)
