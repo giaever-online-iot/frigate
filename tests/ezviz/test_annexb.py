@@ -1,5 +1,6 @@
 import _path
 import unittest
+import unittest.mock
 
 from ezviz_source import annexb
 from ezviz_source.annexb import AccessUnits, Reassembler
@@ -355,6 +356,79 @@ class AccessUnitTests(unittest.TestCase):
         got = drain(AccessUnits(), [hevc_nal(19, 50), hevc_nal(19, 50, first_slice=False)])
         self.assertEqual(len(got), 1)
         self.assertTrue(got[0][1])
+
+
+class W38Counters(unittest.TestCase):
+    """W-38 §5.2a: sk counts missing sequence numbers on the video route (recorded before the parameter check, R13);
+    dr counts NALs thrown away whole with no packet missing (fu_cap, plausible, short only)."""
+
+    @staticmethod
+    def feed(r, pkts):
+        for pt, seq, ts, payload, marker in pkts:
+            r.push_ts(rtp_body(pt, seq, ts, payload, marker=marker))
+        return r.sk, r.dr
+
+    @staticmethod
+    def idr_fus(seq0, ts, skip=None):
+        """One IDR in five FU packets from seq0; `skip` leaves out that fragment's packet (its number is used)."""
+        frags = fu(hevc_nal(19, 5000), 1001)
+        assert len(frags) == 5
+        return [(96, seq0 + i, ts, f, i == 4) for i, f in enumerate(frags) if i != skip], seq0 + 5
+
+    def test_healthy_stream_with_carriers_and_audio_counts_nothing(self):
+        r, pk, seq = Reassembler(), [], 1
+        for n in (VPS, SPS, PPS):
+            pk.append((96, seq, 0, n, False)); seq += 1
+        pk.append((96, seq, 0, b"\x00\x01" + hevc_nal(1, 20)[2:], False)); seq += 1   # a carrier in the video sequence
+        pk.append((104, 7, 0, b"\xd5" * 20, True))
+        g, seq = self.idr_fus(seq, 3600); pk += g
+        pk.append((104, 8, 0, b"\xd5" * 20, True))
+        pk.append((96, seq, 7200, hevc_nal(1, 600), True))
+        self.assertEqual(self.feed(r, pk), (0, 0))
+
+    def test_a_lost_middle_fragment_is_one_packet(self):                  # not 3 (the fragments after the gap)
+        g, seq = self.idr_fus(2, 3600, skip=1)
+        self.assertEqual(self.feed(Reassembler(), [(96, 1, 0, VPS, False)] + g + [(96, seq, 7200, hevc_nal(1, 600), True)]),
+                         (1, 0))
+
+    def test_a_lost_last_fragment_is_one_packet(self):
+        g, seq = self.idr_fus(2, 3600, skip=4)
+        self.assertEqual(self.feed(Reassembler(), [(96, 1, 0, VPS, False)] + g + [(96, seq, 7200, hevc_nal(1, 600), True)])[0],
+                         1)
+
+    def test_a_lost_single_packet_nal_is_one_packet(self):
+        self.assertEqual(self.feed(Reassembler(), [(96, 1, 0, VPS, False), (96, 3, 0, PPS, False)])[0], 1)
+
+    def test_sk_ignores_repeats_jumps_and_the_wrap(self):                 # Review Focus 1
+        pk = [(96, 1, 0, VPS, False), (96, 1, 0, VPS, False), (96, 5001, 0, PPS, False), (96, 5002, 0, SPS, False),
+              (96, 65535, 0, VPS, False), (96, 0, 0, VPS, False)]
+        self.assertEqual(self.feed(Reassembler(), pk)[0], 0)
+
+    def test_sk_crosses_the_wrap_without_a_phantom_gap(self):             # X3: really crosses 65535 -> 0
+        pk = [(96, 65533, 0, VPS, False), (96, 65534, 0, PPS, False), (96, 65535, 0, SPS, False),
+              (96, 0, 0, VPS, False), (96, 1, 0, PPS, False)]
+        self.assertEqual(self.feed(Reassembler(), pk)[0], 0)
+
+    def test_sk_counts_packets_missing_across_the_wrap(self):             # X3: 65535 and 0 are missing
+        pk = [(96, 65534, 0, VPS, False), (96, 1, 0, PPS, False)]
+        self.assertEqual(self.feed(Reassembler(), pk)[0], 2)
+
+    def test_an_implausible_nal_is_one_dr(self):
+        pk = [(96, 1, 0, VPS, False), (96, 2, 0, bytes([49 << 1, 1, 0xC0 | 41]) + b"\x5a" * 8, True)]
+        self.assertEqual(self.feed(Reassembler(), pk), (0, 1))
+
+    def test_an_fu_past_the_cap_is_one_dr_not_one_per_fragment(self):
+        g, _ = self.idr_fus(2, 3600)
+        with unittest.mock.patch.object(annexb, "FU_MAX_BYTES", 600):
+            self.assertEqual(self.feed(Reassembler(), [(96, 1, 0, VPS, False)] + g), (0, 1))
+
+    def test_last_irap_marks_cra_and_idr_not_trail(self):
+        aus = AccessUnits()
+        got = []
+        for nal in (VPS, hevc_nal(21, 40), VPS, hevc_nal(19, 40), hevc_nal(1, 40), VPS):
+            for au, idr, _ in aus.push_ts(nal, 0):
+                got.append((idr, aus.last_irap))
+        self.assertEqual(got, [(False, True), (True, True), (False, False)])
 
 
 if __name__ == "__main__":
