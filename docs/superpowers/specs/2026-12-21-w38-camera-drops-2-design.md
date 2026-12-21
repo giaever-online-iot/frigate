@@ -349,8 +349,9 @@ replay gives 17-20 logins an hour for such patterns at the code's default ceilin
   - Counted in the ledger tail after the last `unlatch`, as the ladder counts.
   - A long session does **not** reset `u`; only time does. That is the R1 fix.
   - After a failed start, `stop` or `unknown_end` nothing changes: the main ladder, E13's spacing and E17's fixed 60 s
-    apply as today. A `stop` and an `unknown_end` are never wasted logins (a SIGTERM or a dead helper is not the
-    camera flapping), nor is an `auth_fail`.
+    apply as today. After video, a `stop` and an `unknown_end` are never wasted logins (a SIGTERM or a dead helper is
+    not the camera flapping), nor is an `auth_fail` at any point; before video, an `unknown_end` or a `start_timeout`
+    is a failed start and counts in `u`.
 - `policy.decide` takes `next_allowed = max(now, spacing, cap, wait_end, flap_end)`. Everything else is unchanged:
   - the ladder and D3b on it;
   - the 60 s spacing between video logins (W-33 D4);
@@ -456,7 +457,8 @@ connect only the older list, so no laptop or VM run boots Frigate with the plug 
   W-38 reads the causes.)" That was the reviewer's n6.
 - **The W-37 spec, D11.** One dated note: "W-38 D10 (2026-12-21): an errno with no name no longer stops the walk; the
   link is skipped, and `other` comes only when no link is recognized."
-- **Four other docs** name him (`docs/superpowers/plans/2026-12-10-w34-start-timeouts.md:171, 3092, 3096, 3137`,
+- **Two other docs** name him in these places
+  (`docs/superpowers/plans/2026-12-10-w34-start-timeouts.md:171, 3092, 3096, 3137`,
   `docs/superpowers/plans/2026-12-11-hub-camera-audio-rev9.md:2643`). They are outside this card's scope and are
   recorded as a follow-up for the controller, not edited here.
 
@@ -735,8 +737,8 @@ are not acceptance steps.
   - Counting failed starts but not triggering after them is the variant that bounds the rate (12, not 14) and moves
     only one existing test, whose old value is the case the ladder exists for: three failed logins, then 10 s of
     video (§5.4).
-  - `stop` and `unknown_end` are left out, so a go2rtc restart keeps W-23 S2's no-gap rule (E13), and a dead helper
-    keeps E17's fixed 60 s.
+  - `stop` and `unknown_end` after video are left out, so a go2rtc restart keeps W-23 S2's no-gap rule (E13), and a
+    dead helper keeps E17's fixed 60 s.
   - The auth latch stays because it is the one danger everyone agrees on (W-33 D1).
 - **D7. The hub's ceiling is his choice, put to him in the deploy ask as a numbered list: 12 (recommended), 6, 3
   (today's, kept if he says nothing), 60 (the code default), each with its figures (§5.4a).**
