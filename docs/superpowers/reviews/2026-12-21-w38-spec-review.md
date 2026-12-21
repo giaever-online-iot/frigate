@@ -611,3 +611,127 @@ unifi|ssid|wlan|ezviz_key|password|/home/|scratchpad/|.ssh/|cm/: 0   the hub's h
   watchdog's own maximum of 3 a minute.
 - n11. §5.4 says "All 46 other tests … I ran them with the rule patched in". Keep that run's command in the plan, so
   S4/S13's "only test that moves" is re-checked by the build and not taken from the spec.
+
+---
+
+# Re-review of spec rev 3 (ecbfa87), 2026-12-21
+
+Scope: the diff `f5443d8..ecbfa87`, which touches the spec, the findings and `analyse.py`. Checked: R9, R10, n9-n11,
+the new `vid` field and §3's E7 rule, and the card's steps S10-S19.
+
+## Verdict: approve_with_changes (R11, R12)
+
+R9 and R10 are closed, the nits are applied, and D1 stands without E7. The new `vid` field is the right instrument,
+but two of its five counters are defined on the wrong events of the reassembler. As written, S19's own tests would
+fail (`fg` and `dr` would not be 0 on a healthy fake camera, and `fg` would not equal the NALs left out) (R11). The
+E7 rule checks the frame rate before the keyframe gap, so a long keyframe gap at night could be filed as the
+camera's (R12). Both are text changes to §5.2a, §3 and §7. A diff check is enough after them.
+
+## 1. R9: closed, and D1 holds without E7
+
+- **E7's counts, re-derived.** My rev-2 recount (§5 of the rev-2 re-review, `$S/rv/e7e8.py` against my journal
+  timestamps and ledger copies) gives exactly what findings E7 now says:
+  - cam1: 23 sessions covered, 20 with a window of 30 s or more, and **9 of 20** at one or more watchdog lines a
+    minute, at 1.05-2.74 a minute. My list of sessions is the same as the findings' list: 12-19 10:58, 18:23 and
+    19:34Z; 12-20 16:58, 17:57, 18:02, 18:57, 19:16 and 20:44Z.
+  - cam2: 5 covered, 3 countable, **0 of 3**.
+  - `analyse.py` [J] now rates a session only over a window of 30 s or more.
+- **E7's wording.** It now says what the data shows: Frigate starved while our watchdogs stayed quiet, three
+  explanations, none decided (findings E7, spec §2). It is out of D1's reasons, and D1 says why.
+- **D1 without E7.** It stands. "Not our protocol" rests on:
+  - E1: the camera unreachable after 22 of 28 drops, where a protocol fault leaves it answering within milliseconds;
+  - E8: the drop rate falls about sevenfold with session age, against wear;
+  - the protocol signatures (1 camera-side close in 28, no `ka`, no fixed length).
+
+  E3 adds the link reading. "Hop or camera" stays undecided, as D1 says. E7 never bore on who ends a session.
+
+## 2. The `vid` field and the E7 rule
+
+### R11 (required): `fg` and `dr` count the reassembler's per-packet states, not lost NALs
+
+`annexb.Reassembler.push_ts` sets `drop` on **every** push that yields no NAL, and its own docstring
+(`annexb.py:166-171`) names states that are not losses: `fu_part` (a fragment held for more), `held`, `param` (a
+parameter carrier, skipped routinely) and `route` (a packet on a non-HEVC payload type, the audio for one). So:
+- **`dr`** = "+1 per `push_ts` whose `drop` is not None" counts every middle fragment of every healthy fragmented
+  NAL, plus every audio and parameter packet. On a healthy stream it is large. §7's first `vid` case ("`fg` and `dr`
+  are 0") fails whenever the fake camera fragments a keyframe, which `--skip-fu-every` assumes it does.
+- **`fg`** = "+1 per `push_ts` whose `drop` is `fu_gap`" counts **every fragment after the gap**, not the NAL.
+  After the first missing fragment, `_active` becomes `None` (`annexb.py:301-303`). Each later continuation of the
+  same NAL then fails `_continues` (`act is None`) and returns `fu_gap` again. §7's "`fg` then equals the NALs left
+  out" fails for any NAL with two or more fragments after the gap. D17's line of "1 a minute" also changes meaning
+  with the NAL's size.
+- **Blind spots of `fu_gap`.** A lost **last** fragment is never seen: the next NAL's start fragment overwrites
+  `_active` (`annexb.py:305-306`) with no drop reason. Neither is a lost single-packet NAL, which is not an FU at
+  all. So `fg` undercounts camera-side packet loss whenever the lost packet is not a middle or first-continuation
+  fragment.
+
+Fix, in §5.2a and §7:
+- **`fg`:** count the RTP sequence numbers skipped on the HEVC route (the missing packets), from `pkt.seq`
+  continuity per payload type. This sees every lost packet, whatever its place in a NAL. If the build keeps a
+  NAL-level count instead, count each lost NAL once: a `fu_gap` while `_active` was set, plus a start fragment
+  that finds an unfinished `_active`.
+- **`dr`:** count only the loss reasons (`fu_gap` as above, `fu_cap`, `plausible`, `short`), never `fu_part`,
+  `held`, `param`, `route`, `frame`, `rtp`, `direct` or `evidence`. Or drop `dr`: the rule does not use it.
+- **S18 record quality:** before the rule is applied, the camera's fed sessions should show `fg` near 0. If they do
+  not, the camera numbers its RTP packets in a way the per-type count does not fit, and the "packet gaps" row cannot
+  be read yet.
+- **Mutants:** `dr` counting `fu_part`, killed by the healthy case; `fg` per fragment instead of per lost packet or
+  NAL, killed by `--skip-fu-every` with a NAL of three or more fragments after the gap; a lost last fragment not
+  counted, killed by a new fake-camera case.
+
+### R12 (required): the E7 rule's order sends long keyframe gaps at night to "the camera"
+
+As written, "long keyframe gaps" needs the AU rate at 80 % or more of the fed sessions' median, and "fewer frames
+from the camera" takes any starved session under 80 %.
+- E7's starved sessions are mostly evening ones (6 of 9 on 12-20 16:58-20:44Z), and the fed ones include the
+  daytime.
+- Many cameras lower their frame rate in low light (night mode), so a starved evening session can sit under 80 %
+  of a daytime median with no loss at all. If its `kg` is also over 20 s, which is what actually starves a
+  restarting reader, the rule files it as "fewer frames: the camera's side". That routes it away from the one
+  outcome we can fix.
+
+Fix:
+- **Test `kg` first.** `kg` over 20 s gives "long keyframe gaps" whatever the AU rate, and its follow-up (ask for a
+  keyframe again) helps whatever the cause. "Fewer frames" then applies only when `kg` is 20 s or less.
+- **Compare like with like.** Take the AU-rate median from fed sessions in the same clock band (for example
+  16-24Z), or state the fps the camera runs at night as a known.
+- **Count keyframes as IRAP.** `AccessUnits` marks only IDR (NAL types 19 and 20, `annexb.py:334-335, 373`). If
+  cam1 sends its periodic keyframes as CRA (21), `vid.idr` and `kg` would show "long keyframe gaps" while Frigate,
+  which can start at a CRA, is fed. Either count IRAP (types 16-21) for `kg`, or require the fed sessions' `kg` to be
+  20 s or less as the control before "long keyframe gaps" can be read.
+- **Name the outcome by what it shows.** "Long keyframe gaps (ours to fix)" claims a cause the counter does not
+  see. A camera that drops its keyframes under congestion without RTP gaps looks the same. Call it "long keyframe
+  gaps: a keyframe request is the fix to try", which is true either way.
+
+**Everything else in the rule is measurable:**
+- packet gaps: `fg` a minute;
+- fewer frames: the AU rate against a median;
+- downstream: all three normal;
+- undecided at 2/3, and too few with fewer than 3 starved sessions.
+
+Each outcome says what follows. Once R11 and R12 are in, S19's tests and mutants are enough: the open-gap mutant,
+`idr` counting every AU, and `vid` on a P1 end are the right ones.
+
+## 3. R10: the card matches the spec
+
+The card holds S10-S19, and the stale S1-S9 are removed (by the controller, 00:33Z). S12, S14 and S18 now carry
+§8's wording with `vid` and the E7 read, and S19 matches §8. One small gap (n12): the card's S10 says "and the P1
+`net_fail` login row", but §7's `at` tests have no case for the `login` row of §5.1's table. Add it to §7 (a P1
+connect failure gives `at` `login`), and give it a mutant (`login` written on a P2 end).
+
+## 4. n9-n11 and "up %": applied
+
+- n9: "keeping 3 is a gain" now says it holds in the drop-time model only.
+- n10: [J]'s window of 30 s; 9 of 20.
+- n11: the build re-runs the policy suites before moving `test_D3b`, and expects exactly one failure,
+  `1800001880.0 != 1800001340.0`.
+- "Up" is session time, not decoded frames, in §5.4 and §5.4a.
+
+## 5. Privacy (changed files: the spec, the findings, `analyse.py`)
+
+```
+ipv4 0 / 0 / 0    MAC 0 / 0 / 0    his names and the operator's host prefix 0 / 0 / 0
+serial-like 0     unifi|ssid|wlan|ezviz_key|password|/home/|scratchpad/|.ssh/|localhost 0 / 0 / 0
+```
+
+**No blocker.**
