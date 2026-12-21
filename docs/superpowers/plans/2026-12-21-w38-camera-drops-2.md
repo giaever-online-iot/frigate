@@ -72,6 +72,24 @@ a step block; each says "Runs on: Claude".
   - after the peer's close, `ts` 8;
   - after an `SO_LINGER 0` close, `ts` 7.
 
+**Rev 2 (after the plan review, approve_with_changes):** P-R1, P-R2, P-R3 and nits n1-n3. These were re-run in a
+scratch tree at rev 1 with the plan's Tasks 2, 5 and 6 code and the fake camera's new `--gop-s`, `--cra` and
+`--skip-pkt` written as Task 6 describes them, under the suites lock. The tree was removed afterwards.
+- **P-R2:** the stall at 8 s ends `session_end tmo` after the publish, with `net` `ts 1`, `lr` 10011.
+- **P-R1:**
+  - first-cont, mid and last at `:2` over 14 s each skip 3 packets, and `vid` shows `sk 3, dr 0` (and `kg` 4000:
+    two keyframes in a row lost their middle);
+  - single at `:3` skips 114, `sk 114`.
+- **The other `vid` cases:**
+  - healthy 2 s GOP: `au 749` of 750 sent, `idr 15`, `kg 2001`;
+  - 25 s GOP at 27 s: `kg 25000`;
+  - CRA: `idr 1`, `kg 2000`.
+  - The module: `Ran 6 tests … OK`.
+- **P-R3:** Task 12's canary step, run as written with a dummy names pattern, prints `2` for the planted file and `0`
+  for the branch diff. With no names pattern it stops at the guard.
+- **Not re-run:** the sample-after-close mutant against the 8 s stall test. The suites lock was busy; the reviewer
+  showed that test kills it.
+
 ## Global Constraints
 
 - **Where to build.** Base: origin/main 72019c7, or origin/main as it is when the build starts (D13). Build in
@@ -115,7 +133,7 @@ a step block; each says "Runs on: Claude".
   - IPv4 addresses (`[0-9]{1,3}(\.[0-9]{1,3}){3}`, with loopback `127.0.0.1`, the RFC 5737 `192.0.2.*` test markers
     and version strings judged by eye);
   - MAC patterns;
-  - `/home/`;
+  - `/home/` followed by a path character (`/home/[[:alnum:]_]`);
   - the names pattern `$NAMES_RE` the controller's build brief gives. The repo is public, so the plan does not spell
     his names or the network name.
   
@@ -540,9 +558,12 @@ class Bounds(unittest.TestCase):                                          # [R2]
 
 Run: `(cd tests/ezviz && "$PY" -m unittest test_policy_w38 -v)`
 Expected:
+- `Ran 15 tests`, `FAILED (failures=11, errors=1)`.
 - `test_constants` ERROR (no `FLAP_SHORT_S`).
-- The climb, R1, boundary, window, stop and unlatch cases FAIL.
-- `Bounds` FAILs, for example `17 not less than or equal to 10` for `(300, 1)`.
+- The climb, R1, boundary and window cases FAIL, and so do `Bounds`, for example `17 not less than or equal to 10`
+  for `(300, 1)`.
+- The stop, unknown-end and unlatch cases already pass: they pin behaviour the main ladder has today, which the flap
+  term must keep.
 
 - [ ] **Step 3: Implement**
   - `constants.py`: `FLAP_SHORT_S = 300` and `FLAP_S = (60, 120, 300, 600)`, each commented `# W-38 D6: …`.
@@ -698,13 +719,19 @@ def ends(h):
     return [r for r in fixtures.plain(h.new()) if r["ev"] not in ("latch",)]
 
 
-class AtEnds(HelperCase):
-    def end_of(self, fake_args, published=True, **kw):
-        h = Helper(self.tmp, "cam1", fake_args, **kw)
+class EndsCase(HelperCase):
+    """The shared runner, with no tests of its own: AtEnds, NetEnds and VidEnds subclass it, not each other, so no
+    helper run happens twice (plan review n2). `sub` gives a run its own tree, for subtests."""
+
+    def end_of(self, fake_args, published=True, sub=None, **kw):
+        h = Helper(self.tmp / sub if sub else self.tmp, "cam1", fake_args, **kw)
         if published:
             h.wait_ev("published", 30)
         h.wait_exit(45)
         return h, ends(h)[-1]
+
+
+class AtEnds(EndsCase):
 
     def test_close_is_fin_at_media_read(self):
         h, end = self.end_of(["--close-after-s", "8"])
@@ -721,7 +748,7 @@ class AtEnds(HelperCase):
     def test_reset_steps(self):                                           # cam2's question: keyframe or media
         for step in ("keyframe", "control-3"):
             with self.subTest(step=step):
-                h, end = self.end_of(["--reset-step", step], published=False)
+                h, end = self.end_of(["--reset-step", step], published=False, sub=step)
                 self.assertEqual((end["ev"], end.get("why"), end.get("at")), ("session_end", "rst", f"{step}.read"),
                                  h.new())
 
@@ -948,9 +975,9 @@ class SessionNet(unittest.TestCase):
 NET_KEYS = ["lr", "ooo", "rtt", "rtx", "si", "ts"]
 
 
-class NetEnds(AtEnds):
+class NetEnds(EndsCase):
     def test_stall_has_a_silent_established_socket(self):
-        h, end = self.end_of(["--stall-after-s", "3"])
+        h, end = self.end_of(["--stall-after-s", "8"])         # after the publish (5 s after the first IDR)
         self.assertEqual((sorted(end["net"]), end["net"]["ts"]), (NET_KEYS, 1), h.new())
         self.assertGreaterEqual(end["net"]["lr"], 9000)
         self.assertTrue(all(type(v) is int for v in end["net"].values()))
@@ -1037,11 +1064,16 @@ git commit -m "feat(ezviz): end records carry the media socket's TCP counters (n
   - `main.Helper._vid() -> dict | None`: `None` unless `self.sess.reached_media()`; never raises.
   - fakecam:
     - `--gop-s S` (non-`--real-shape` path only): the clip is replaced by synthetic access units. The first is
-      `[VPS, SPS, PPS, IDR(19, 3000)]`, then `S × fps − 1` of `[TRAIL(1, 600)]`, repeating.
-    - `--cra`: every GOP after the first starts with `CRA(21, 3000)` instead of an IDR.
-    - `--skip-pkt WHERE:N`, WHERE in `first-cont`, `mid`, `last`, `single`: it leaves out that packet of every Nth NAL
-      of that kind, keeping its sequence number used. `first-cont` is index 1, `mid` is `len // 2`, `last` is -1;
-      `single` is a NAL sent in one packet.
+      `[VPS, SPS, PPS, IDR(19, 7000)]`, then `round(S × fps) − 1` of `[TRAIL(1, 600)]`, repeating. At
+      `MAX_RTP_PAYLOAD` 1400 the keyframe is 6 packets, so the three fragment positions below are distinct.
+    - `--cra`: every GOP after the first starts with `CRA(21, 7000)` instead of an IDR.
+    - `--skip-pkt WHERE:N`, WHERE in `first-cont`, `mid`, `last`, `single`:
+      - It counts the NALs of that kind from 1 and leaves out one packet of the Nth, 2Nth, … NAL, keeping that
+        packet's sequence number used. So the first is never skipped, and a session still publishes.
+      - The kind: `first-cont`, `mid` and `last` count NALs sent in more than one packet, and skip index 1,
+        `len // 2` and `len - 1`. `single` counts VCL NALs (type < 32) sent in one packet; the parameter sets are
+        left alone.
+      - Each skip adds 1 to `pkts_skipped`.
     - Stats `aus_sent` (with `--gop-s`) and `pkts_skipped` (with `--skip-pkt`) exist only with their option, so the
       exact-key test in `test_fakecam.py` keeps passing.
 
@@ -1057,9 +1089,9 @@ from test_helper_w37 import URL, Clock
 VID_KEYS = ["au", "dr", "idr", "kg", "sk"]
 
 
-class VidEnds(AtEnds):
-    def vid_of(self, args):
-        h, end = self.end_of(args)
+class VidEnds(EndsCase):
+    def vid_of(self, args, sub=None):
+        h, end = self.end_of(args, sub=sub)
         self.assertEqual(sorted(end.get("vid", {})), VID_KEYS, h.new())
         self.assertTrue(all(type(v) is int for v in end["vid"].values()))
         return h, end["vid"]
@@ -1072,7 +1104,7 @@ class VidEnds(AtEnds):
         self.assertLessEqual(abs(v["kg"] - 2000), 300)
         self.assertEqual((v["sk"], v["dr"]), (0, 0))
 
-    def test_a_25_s_gop(self):
+    def test_a_25_s_gop(self):                    # spec §7 says a 60 s session; 27 s already holds one whole 25 s gap
         h, v = self.vid_of(["--gop-s", "25", "--close-after-s", "27"])
         self.assertGreaterEqual(v["kg"], 24000)
 
@@ -1082,9 +1114,12 @@ class VidEnds(AtEnds):
         self.assertLessEqual(abs(v["kg"] - 2000), 300)
 
     def test_skipped_packets(self):
-        for where in ("first-cont", "mid", "last", "single"):
+        # The keyframe is 7000 bytes: 6 packets, so first-cont, mid and last are indexes 1, 3 and 5. 14 s at a 2 s GOP
+        # sends 7 keyframes; :2 skips in the 2nd, 4th and 6th (the 1st never: the session still publishes). Every
+        # TRAIL is one packet, so single:3 skips about a hundred.
+        for where, every in (("first-cont", 2), ("mid", 2), ("last", 2), ("single", 3)):
             with self.subTest(where=where):
-                h, v = self.vid_of(["--gop-s", "2", "--skip-pkt", f"{where}:3", "--close-after-s", "10"])
+                h, v = self.vid_of(["--gop-s", "2", "--skip-pkt", f"{where}:{every}", "--close-after-s", "14"], sub=where)
                 n = h.stats()["pkts_skipped"]
                 self.assertGreaterEqual(n, 3)
                 self.assertIn(v["sk"], (n - 1, n))                   # the last skip can be after the helper's last read
@@ -1577,9 +1612,10 @@ git commit -m "test: the VM, smoke and rehearsal harnesses connect system-observ
 
 - [ ] **Step 1: Show the hits before the change**
 
-Run: `grep -n -i -E "$NAMES_RE|192\.168\.[0-9]+\.[0-9]+|([0-9a-f]{2}:){5}[0-9a-f]{2}" docs/w37-findings.md docs/superpowers/specs/2026-12-13-w37-camera-drops-design.md docs/superpowers/specs/2026-12-21-w38-camera-drops-2-design.md docs/w38-findings.md`
+Run: `: "${NAMES_RE:?set it from the build brief}"; grep -n -i -E "$NAMES_RE|192\.168\.[0-9]+\.[0-9]+|([0-9a-f]{2}:){5}[0-9a-f]{2}" docs/w37-findings.md docs/superpowers/specs/2026-12-13-w37-camera-drops-design.md docs/superpowers/specs/2026-12-21-w38-camera-drops-2-design.md docs/w38-findings.md`
 
-Expected: two hits, `docs/w37-findings.md:15` and `:63`. `$NAMES_RE` is the names pattern from the build brief; the
+Expected: two hits, `docs/w37-findings.md:15` and `:63`. `$NAMES_RE` is the names pattern from the build brief. The
+guard stops the step when it is empty, since an empty first alternative would match every line. The
 address pattern needs a full address, so the spec's own `192.168` in its canary note is not a hit.
 
 - [ ] **Step 2: Edit:**
@@ -1639,11 +1675,19 @@ Expected: no output.
 - [ ] **Step 3: The canary grep over the whole branch diff** (the Global Constraints patterns), then push:
 
 ```bash
-git diff origin/main --name-only | xargs grep -n -i -E "$NAMES_RE|192\.168\.[0-9]+\.[0-9]+|([0-9a-f]{2}:){5}[0-9a-f]{2}|/home/" ; echo "rc=$?"
+: "${NAMES_RE:?set it from the build brief}"          # an empty first alternative would match every line
+CANARY="$NAMES_RE|192\.168\.[0-9]+\.[0-9]+|([0-9a-f]{2}:){5}[0-9a-f]{2}|/home/[[:alnum:]_]"
+printf 'a 192.%s.7.9 b\nc /ho%s/someone d\n' 168 me > "$TMPDIR/canary-plant.txt"
+grep -c -i -E "$CANARY" "$TMPDIR/canary-plant.txt"                                               # 2: it still bites
+git diff --name-only --diff-filter=d -z origin/main | xargs -0 grep -n -i -E "$CANARY" | wc -l   # 0: no hits
 git push -u origin feat/w38-camera-drops-2
 ```
 
-Expected: `rc=1` (no hits); the push succeeds; GitHub's `lint-test` goes green on the branch.
+Expected:
+- `2`, then `0`.
+- `/home/[[:alnum:]_]` needs a path character after the slash, so the plan's own mentions of the bare pattern
+  (Global Constraints, this step) are not hits. `--diff-filter=d` keeps deleted files out of grep's arguments.
+- The push succeeds, and GitHub's `lint-test` goes green on the branch.
 
 - [ ] **Step 4: The mutant ledger.** `.superpowers/sdd/w38-build/mutants.md` lists every mutant of Tasks 1-10 as
   `killed by <test>`. Report the count (33 with Task 7's two). Report each acceptance step S10-S17 and S19 with its evidence lines. S18 is
