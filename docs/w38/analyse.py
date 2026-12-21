@@ -4,7 +4,7 @@ Usage (from the repo root, ledgers copied off the hub read-only into a scratch d
     python3 -I -B docs/w38/analyse.py <cam1.ledger> <cam2.ledger> [<journal extract>]
 With the journal extract (`journalctl -o short-iso-precise`, read-only, kept in the scratch dir), it also prints [J]:
 Frigate's "No frames received" watchdog lines inside each published session, and [K]: go2rtc's producer warnings
-near each streaming end.
+near each streaming end, and [L]: the E7 rule (W-38 spec §3) on the end records' `vid` and [J]'s watchdog.
 Prints counts and times only: event names, whys, start-step names, seconds. No host, serial or login is in a ledger
 (W-23 spec §4.3), and none is printed. The W-34 `st` timeline is used only to name the start step a session ended in.
 """
@@ -270,10 +270,9 @@ def hazard(ses, now):
 JGAP = (T("2026-12-19T01:28:00Z"), T("2026-12-19T09:41:00Z"))    # no journal lines (findings §1)
 
 
-def frigate_no_frames(p1, p2, pj):
-    """[J] Frigate's watchdog ("No frames received from <cam> in 20 seconds") per minute inside each published
-    session, from 30 s after `published` to its end, rated only when that window is 30 s or more. Sessions before the
-    extract or across its gap are left out."""
+def frigate_rows(p1, p2, pj):
+    """{cam: [(session, rate | None, seconds)]}: the rows [J] prints (see frigate_no_frames), from 30 s after
+    `published` to the end, the rate None when that window is under 30 s."""
     jt = {"cam1": [], "cam2": []}
     pat = re.compile(r"(\S+) \S+ frigate\.frigate\[\d+\]: .*No frames received from (cam[12]) in")
     with open(pj, errors="replace") as f:
@@ -284,6 +283,7 @@ def frigate_no_frames(p1, p2, pj):
     first = min(min(v) for v in jt.values() if v)
     led = {"cam1": load(p1), "cam2": load(p2)}
     now = max(r["t"] for r in led["cam1"] + led["cam2"]) + 1
+    out = {}
     for cam in ("cam1", "cam2"):
         jt[cam].sort()
         rows = []
@@ -298,12 +298,93 @@ def frigate_no_frames(p1, p2, pj):
             if hi - lo >= 30:                               # at least 30 s, so one line cannot read as > 3 a minute
                 rate = (bisect.bisect_left(jt[cam], hi) - bisect.bisect_left(jt[cam], lo)) / ((hi - lo) / 60)
             rows.append((s, rate, e - s["published"]))
+        out[cam] = rows
+    return out
+
+
+def frigate_no_frames(p1, p2, pj):
+    """[J] Frigate's watchdog ("No frames received from <cam> in 20 seconds") per minute inside each published
+    session, from 30 s after `published` to its end, rated only when that window is 30 s or more. Sessions before the
+    extract or across its gap are left out."""
+    for cam, rows in frigate_rows(p1, p2, pj).items():
         print("\n[J] %s: published sessions the journal covers %d, %d with a window of 30 s or more; with the watchdog"
               " >= 1 a minute: %d" % (cam, len(rows), sum(1 for r in rows if r[1] is not None),
                                       sum(1 for r in rows if r[1] is not None and r[1] >= 1.0)))
         for s, rate, ln in rows:
             print("    %s  %6d s  per min %s  %s" % (fmt(s["published"]), ln, "-" if rate is None else "%.2f" % rate,
                                                    key(s)))
+
+
+E7_KG_MS = 20000
+E7_SK_PM = 1.0
+E7_FED_SK_PM = 0.1
+E7_RATE = 0.8
+E7_SHARE = 2 / 3
+E7_MIN = 3
+VID_KEYS = {"au", "idr", "kg", "sk", "dr"}
+
+
+def band(pub, end):
+    """Index into CLOCK of the band holding most seconds of [pub, end) (UTC hours); a tie goes to the earlier band."""
+    secs = [0.0] * len(CLOCK)
+    t = pub
+    while t < end:                                          # day by day, so a session across midnight wraps
+        day = t - (t % 86400)
+        seg_end = min(end, day + 86400)
+        for i, (a, b) in enumerate(CLOCK):
+            secs[i] += max(0.0, min(seg_end, day + b * 3600) - max(t, day + a * 3600))
+        t = seg_end
+    return max(range(len(secs)), key=lambda i: secs[i])
+
+
+def e7_rule(rows):
+    """W-38 spec §3's E7 rule on rows {starved, mins, au, kg, sk, band}; the order of the checks is the decision."""
+    fed, starved = [r for r in rows if not r["starved"]], [r for r in rows if r["starved"]]
+
+    def pm(r, k):
+        return r[k] / r["mins"] if r["mins"] > 0 else 0.0
+    if len(starved) < E7_MIN:
+        return {"outcome": "too few", "files": {}, "reason": f"{len(starved)} starved"}
+    if not fed or stt.median(pm(r, "sk") for r in fed) >= E7_FED_SK_PM:
+        return {"outcome": "undecided", "files": {}, "reason": "fed sessions' sk median not under 0.1 a minute"}
+    kg_ok = sum(1 for r in fed if r["kg"] <= E7_KG_MS) >= E7_SHARE * len(fed)
+    files = collections.Counter()
+    for r in starved:
+        if pm(r, "sk") >= E7_SK_PM:
+            files["packet gaps"] += 1
+        elif r["kg"] > E7_KG_MS:
+            files["long keyframe gaps" if kg_ok else "undecided"] += 1
+        else:
+            same = [f["au"] / (f["mins"] * 60) for f in fed if f["band"] == r["band"] and f["mins"] > 0]
+            if len(same) < E7_MIN:
+                files["undecided"] += 1
+            elif r["au"] / (r["mins"] * 60) < E7_RATE * stt.median(same):
+                files["fewer frames"] += 1
+            else:
+                files["downstream"] += 1
+    top, n = files.most_common(1)[0]
+    ok = top != "undecided" and n >= E7_SHARE * len(starved)
+    return {"outcome": top if ok else "undecided", "files": dict(files), "reason": f"{n} of {len(starved)} starved"}
+
+
+def e7_read(p1, p2, pj):
+    """[L] The E7 rule per camera: [J]'s rows whose end record has a valid `vid` (exactly its five integer keys).
+    Starved: Frigate's watchdog at 1 a minute or more; fed: under 1. Prints counts and words only."""
+    for cam, jrows in frigate_rows(p1, p2, pj).items():
+        rows = []
+        for s, rate, _ in jrows:
+            e = s["end"]
+            v = e.get("vid") if e else None
+            if (rate is None or not isinstance(v, dict) or set(v) != VID_KEYS
+                    or any(type(x) is not int for x in v.values())):
+                continue
+            rows.append({"starved": rate >= 1.0, "mins": (e["t"] - s["published"]) / 60, "au": v["au"], "kg": v["kg"],
+                         "sk": v["sk"], "band": band(s["published"], e["t"])})
+        res = e7_rule(rows)
+        print("\n[L] %s: %s (%s)" % (cam, res["outcome"], res["reason"]))
+        print("    sessions with vid %d, starved %d; filed: %s" % (
+            len(rows), sum(1 for r in rows if r["starved"]),
+            ", ".join("%s %d" % kv for kv in sorted(res["files"].items())) or "none"))
 
 
 def go2rtc_against_ends(p1, p2, pj):
@@ -338,3 +419,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 4:
         frigate_no_frames(sys.argv[1], sys.argv[2], sys.argv[3])
         go2rtc_against_ends(sys.argv[1], sys.argv[2], sys.argv[3])
+        e7_read(sys.argv[1], sys.argv[2], sys.argv[3])
