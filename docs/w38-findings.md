@@ -13,33 +13,43 @@ network name or MAC appears in this file. Times are UTC. The library is pyEzvizA
 
 ## Short answer
 
-**On this evidence the drops are not caused by how our helper holds the session. They come from the camera's side of
-the link.** The two cameras fail in two different ways.
+**On this evidence the drops are not caused by our session protocol. Something on the camera's side ends them: its
+Wi-Fi hop, or the camera itself.** Which of those two is not decided, and neither is whether our hours-long sessions
+make the camera more likely to stall. The two cameras fail in two different ways.
 
 - **cam1 (terrace) loses sessions that are already streaming.** Since the W-37 deploy there have been 28 such ends:
   14 `tmo` (the media socket went silent for 10 s), 12 `out_idle` (no video for 15 s), 1 `rst` and 1 `protocol_fail`.
-  Four facts point away from our session handling:
+  These facts point away from our protocol:
   - In 22 of those 28 ends, a **brand-new TCP connection** to the camera, opened 0-1 s after the end for the logout,
     did not even connect within 1.5 s (E1). A fault in our protocol would make the camera close or reset our session.
     It would not stop the camera accepting a new connection.
-  - In every drop where the porch camera was streaming at the time, it **kept streaming** through cam1's drop, over
-    the same hub link (19 of 19, E2).
-  - cam1's live socket receives **30 times more out-of-order packets** than cam2's (1.5 % against 0.05 % of
-    segments, E3). That is packet loss on the path from the camera.
+  - cam1's live socket receives **about 26-30 times more out-of-order packets** than cam2's, over each connection's
+    life (1.5 % against 0.05-0.06 % of segments, E3). That is packet loss on the path from the camera.
+  - **Frigate got no usable video** for 20 s or more at least once a minute, on average, during 10 of cam1's 23
+    sessions that the journal covers, while our session to the camera was still up. That never happened on cam2's 5
+    (E7). Both cameras send HEVC through the same helper, go2rtc and Frigate, and TCP delivers what it carries
+    whole and in order, so those frames were lost before TCP: at the camera.
   - The streaming sessions end after anything from 17 s to 3.9 h (median 14 min), with no fixed period (E5). A
     keepalive or counter fault would give a fixed length.
+  - Young sessions drop most: 4.6 drops per streaming hour in a session's first 5 minutes, 0.6 after 2 hours (E8).
+    A camera worn down by a long session would drop more as the session ages, not less.
 
-  The signature fits a lossy link on the camera's hop. That would agree with the camera's weak signal in his router's
-  readings (-76 to -82 dBm on 12-17), but the hub cannot tell a weak link from the camera itself stalling. Not proven.
+  The hub itself is not the cause either: the porch camera **kept streaming** through every cam1 drop where it was
+  live at the time, over the same hub link (19 of 19, E2).
+
+  The signature fits a lossy Wi-Fi hop at the camera, or a camera that drops frames and stalls when its uplink is
+  poor. That would agree with the camera's weak signal in his router's readings (-76 to -82 dBm on 12-17). The hub
+  cannot tell those two apart. Not proven.
 - **cam2 (porch) fails while starting, not while streaming.** It lost 10 starts before publishing: 9 `rst` and 1
   `tmo`, and 8 of the 9 resets came at the last start step (E4). In each failed start the camera was slow before we
   sent any byte of the protocol:
   - The TCP handshake took 38-4,813 ms, against a median of 8 ms (max 154 ms) for starts that published.
-  - The login took 1.3-19.3 s, against a median of 0.96 s.
+  - The login took 1.3-19.3 s, against a median of 0.95 s.
   - The plan's ten steps took 3.5-52 s, against a median of 0.18 s.
 
-  So the camera was busy or its link was struggling. Our protocol cannot slow a TCP handshake. Once a cam2 session
-  is up it lasts: median 50 min, longest 9.5 h.
+  So the trigger is on the camera's side: it was busy or its link was struggling, and our protocol cannot slow a TCP
+  handshake. Whether our start copes with a slow camera as well as the app's does is open: a lead in §9 shows our
+  60 s restart meeting a camera that is still busy. Once a cam2 session is up it lasts: median 50 min, longest 9.5 h.
 - **The biggest share of the dark is ours: the 3-logins-an-hour ceiling.** After cam1's 26 measurable drops, 18 were
   dark for 67-77 s each (1,262 s in all). The other 8 hit the ceiling and were dark for 261-3,407 s each (15,143 s in
   all, 92 % of the dark after drops). That is F1 (§6).
@@ -60,7 +70,8 @@ into a record on the next spell, and a replacement for the flat ceiling (the spe
   - cam1, 12-19 19:39Z to 12-20 13:38Z: cause unknown (§8).
 - **The analysis script.** Every count in §2-§6 comes from one run of `python3 -I -B docs/w38/analyse.py <cam1.ledger>
   <cam2.ledger>`, committed with this file. It reads the ledgers and uses the repo's own `policy.decide`. Its labels
-  are quoted as [A]-[H].
+  are quoted as [A]-[K] ([J] and [K] need the journal extract as a third argument). The login-policy replay in §6 is `python3 -I -B docs/w38/replay.py <cam1.ledger>
+  <cam2.ledger>`, also committed; its labels are quoted as [R0]-[R5].
 - **The journal.** One read: `journalctl -o short-iso-precise --since "2026-12-18 12:00:00 UTC"`, with the AppArmor,
   audit, Home Assistant, Z-Wave and Frigate ffmpeg lines dropped, leaving 110,694 lines. It holds **no lines between
   12-19 01:28Z and 09:41Z**. The hub's previous boot stopped writing at 01:28Z, and the current boot began at 09:41Z.
@@ -96,7 +107,7 @@ From [A], [B] and [D], over 35 sessions, 32 of which published:
     1.5 s logout, then ffmpeg's close.
   - The tenth `tmo` end (12-20 18:08Z) came 1.6 s after go2rtc's `i/o timeout`.
   - Method: each streaming end matched against go2rtc's `producer.go` warnings for that camera within ±30 s, in the
-    journal extract (a scratch script, not committed; the journal is not in the repo).
+    journal extract: [K], `analyse.py` with the extract as a third argument (the journal itself is not in the repo).
 
 ## 3. cam2 (porch) ends
 
@@ -141,8 +152,9 @@ From [C]:
 | cam2 `tmo`, `out_idle`, `protocol_fail` (9) | 6 (and one `tmo/sent`) | 2 | 0 |
 
 Then about 60 s later the next login usually works at once. cam1's 18 attempts that came within 90 s of a streaming
-drop all published, with a median login of 0.94 s ([E], [H]). So the camera stops accepting connections at the moment
-the stream dies, and is back within a minute.
+drop all published, with a median login of 0.88 s (all 32 published cam1 starts: 0.94 s; [E], [H]). So the camera
+stops accepting connections at the moment the stream dies, and is back within a minute. This shows that the camera
+was unreachable; it does not show why.
 
 - **Compare cam2's starts that the camera reset.** After 6 of its 9 pre-publish `rst` ends, the logout connected
   and was answered `ok`: five within 11-82 ms, one in 1.05 s ([C], and the per-session read in my notes). There the camera was up and
@@ -151,7 +163,8 @@ the stream dies, and is back within a minute.
   refused would end our session with a FIN or an RST from a camera that still accepts new connections. The logout
   would then come back `ok` or `nak` within milliseconds.
 
-**E2. The hub's link carried the other camera through every drop where it could be checked.**
+**E2. Not the hub: its link carried the other camera through every drop where it could be checked.** This rules out
+the hub and the path the two cameras share. It says nothing about our protocol against one camera.
 
 - From [F], whenever cam1's session ended, I looked at whether cam2 was streaming at that moment (published 5 s
   before and still live 5 s after). It was, for 19 of 19 ends; that excludes cam2's own outage window and the 3 ends
@@ -175,11 +188,15 @@ sessions read through our helper's sockets, and the values are counters since ea
 | bytes in over 30 s | 6.57 MB (about 1.75 Mbit/s) | 1.82 MB (about 0.49 Mbit/s) |
 
 - **What an out-of-order count means.** On one TCP connection over one LAN hop, a segment arrives out of order when
-  one before it was lost and is resent. cam1's rate is 30 times cam2's.
+  one before it was lost and is resent. cam1's rate is 30 times cam2's in this read.
 - **Our side of the same link.** Our own sends to cam1 (keepalives) were also resent, 28 of 1,807, against none to
   cam2.
-- **Its limits.** This is one snapshot of one healthy session, not a drop. The spec's `net` field records it on every
-  end.
+- **A second read.** The spec's reviewer took two more snapshots 21 minutes later. The ratio over each
+  connection's life held: cam1 1.59 %, cam2 0.061 % (26 times). But in the 30 s between those two snapshots, cam2's
+  rate (70 of 2,917 segments, 2.4 %) was above cam1's (108 of 5,636, 1.9 %). Short windows are bursty, so only sums
+  over whole sessions compare the two cameras; the spec's rule uses sums of its `net` field and never a window.
+- **Its limits.** These are snapshots of healthy sessions, not of a drop. The spec's `net` field records the counts
+  on every end.
 
 **E4. cam2's failed starts are slow before our protocol says anything.** From [E]:
 
@@ -203,6 +220,51 @@ the same: a slow login predicts a failed start, in runs of minutes.
 05:59:35Z. That is the one pair of drops within two minutes of each other. It could be the access point both cameras
 share; one pair is not enough to say.
 
+**E7. Frigate got no usable video during many of cam1's live sessions, and none of cam2's.**
+- **What I counted.** Frigate's watchdog logs "No frames received from <camera> in 20 seconds" and restarts its
+  ffmpeg reader. It goes on doing so every 20 s while a camera stays dark. For each published session that the
+  journal covers, [J] counts those lines from 30 s after `published` to the session's end (`analyse.py` with the
+  journal extract as a third argument). The journal has no lines for 12-19 01:28-09:41Z, so the sessions that overlap
+  that gap are left out.
+- **cam1.** 23 published sessions can be checked. In 10 of them the watchdog fired at least once a minute, on
+  average, while our session was up: 1.05-4.22 a minute. Three a minute means no usable frame at all. Examples:
+  - every countable session on 12-20 from 16:56Z to 18:08Z (44, 183, 227 and 364 s long), at 2.4-4.2 a minute (the
+    17 s session at 17:02Z was too short to count);
+  - the 12-20 13:38Z session, which lasted 3.3 h, at 0.01 a minute;
+  - the two longest, 12-19 12:01Z (6,826 s) and 14:26Z (14,180 s), at 0.3-0.4 a minute: gaps here and there.
+- **cam2.** All 3 of its checkable sessions longer than a few seconds, among them the 9.5 h one, had none.
+- **What it means.** Both cameras send HEVC: Frigate's ffmpeg logs `[hevc @ …]` decoder lines under both cameras'
+  names on x5 (one read of the journal since the deploy, counted by camera and by hour). cam2's all fall in the hours
+  when it was blocked or between sessions, none during its 9.5 h session; cam1's peak on 12-20 16-22Z, during its
+  live sessions. The two go through the same helper, go2rtc and Frigate. TCP hands the helper every byte in order, whatever it loses on the way. So video that Frigate
+  cannot decode was already missing or broken when the camera sent it. That fits a camera that drops frames when its
+  uplink cannot keep up. It also explains many `out_idle` ends: bytes kept coming, but too little usable video.
+- **One case in detail (n = 1).** 12-20 18:08:10Z: a streaming `tmo`, then at 18:09:19Z a `net_fail+EHOSTUNREACH`.
+  So a minute after a streaming drop the camera did not even answer ARP, which is F5's shape in short. The reviewer
+  found HEVC "Could not find ref with POC" errors in Frigate's ffmpeg lines just before it. My journal extract
+  dropped those lines, so I count only the watchdog.
+
+**E8. Young sessions drop most, and drops cluster in the evening.** From [I], over the published sessions in the
+window (the 3 with a synthetic end left out, because their real end time is not known):
+
+| session age | 0-5 min | 5-30 min | 30-120 min | over 120 min |
+|---|---|---|---|---|
+| cam1 drops / streaming hours | 9 / 2.0 h | 11 / 5.9 h | 6 / 8.0 h | 2 / 3.3 h |
+| cam1 drops per streaming hour | 4.55 | 1.87 | 0.75 | 0.61 |
+| cam2 drops per streaming hour | 1.49 (1 drop) | 0.78 (2) | 1.06 (5) | 0.13 (1) |
+
+| UTC clock | 00-06Z | 06-16Z | 16-24Z |
+|---|---|---|---|
+| cam1 drops per streaming hour | 1.48 (6 drops / 4.1 h) | 0.95 (7 / 7.4 h) | 1.93 (15 / 7.8 h) |
+
+- **What it means.** A fault that builds up over a session would make drops likelier as a session ages. cam1's rate
+  falls instead, about sevenfold from the first 5 minutes to past 2 hours. Bursts explain that: in a bad spell, fresh
+  sessions drop within minutes (12-20 16:57, 17:01 and 17:02Z: sessions 44, 183 and 17 s old, right after the 3.3 h
+  session ended at 16:55Z).
+- **The lengths.** Mean 2,199 s, median 841 s, coefficient of variation 1.58. Drops that came at random with no
+  memory would give 1.0. Bursty, and not rising with age.
+- **Its limits.** 28 drops. The spec's rule (its §3) reads this table again over the next week.
+
 ## 5. Our session against the app's
 
 **What is the same.**
@@ -219,18 +281,24 @@ share; one pair is not enough to say.
 |---|---|---|---|
 | keepalives | 6 on the media socket, every 5 s, addends +10..+40 | 4,320, every 5 s, addends +10, +16, … (W-23 gate GA: 63-min sessions on both cameras, 0 keepalive failures) | no: no `ka` end, and no fixed session length (E5) |
 | read timeout | not known | 10 s (`SOCKET_TIMEOUT_S`) | partly: a `tmo` is a 10 s silence, but the logout shows the camera unreachable at that moment (E1), and go2rtc drops the publish after 15 s anyway (W-37 §2) |
-| session length | minutes, while someone watches | hours, all day | yes, in what it shows: the app never holds a session long enough to meet a drop that comes every 14 min on average; a viewer who meets one sees a freeze and a reconnect |
-| logins | one per view | one per session | no: logins work (0.94 s median on cam1) |
+| session length | minutes, while someone watches | hours, all day | in what it shows: a viewer meets fewer drops; what the app does at a drop is not measured. Whether our long sessions cause drops: E8 says no so far (young sessions drop most) |
+| logins | one per view | one per session | no: logins work (0.94 s median over cam1's 32 published starts) |
 | what a stall costs | a frozen picture for a few seconds | a session end, a 60 s rung, a new login (and with the ceiling, up to an hour) | this is the dark cost, and it is ours (§6) |
 
 **On his point about the cloud and the app view.** He said both cameras stream fine through the EZVIZ cloud and the
-app's LAN view.
-- Both of those are short, on-demand views. Neither holds one session for hours, so neither meets a drop that comes
-  every 14 minutes on average (cam1's median session).
-- A viewer who meets one sees a short freeze and a quiet reconnect, not an error.
+app's LAN view. That is only partly answered here.
+- **How often a view meets a drop.** cam1's ended sessions have a median of 14 minutes, but a mean of 37 minutes
+  (2,199 s). In the evening it drops 1.93 times per streaming hour (E8), so a 10-minute view then meets a drop
+  about a quarter of the time (1 - e^-0.32 = 0.27); in the daytime, at 0.95 an hour, about one in seven. Short views do meet
+  drops, just less often than an all-day session.
+- **What a viewer sees at a drop is not known.** Whether the app shows a freeze, reconnects quietly or shows an error
+  was not measured.
+- **The check that costs him no capture.** The cloud stream leaves the camera over the same Wi-Fi hop as ours. If
+  the drops come from that hop or from the camera (E1, E3, E7), a cloud view held through an evening burst freezes
+  too. If the cloud view stays smooth while our session drops, the reading here is in trouble. The spec offers him
+  that check if its next read is undecided, before the app capture.
 - I could not measure the cloud route or the app's view from the hub. A capture of the app's traffic would show its
-  keepalives and timeouts past 30 s. That needs his phone, so it is a question on the item, not something I did
-  (§10).
+  keepalives and timeouts past 30 s. That needs his phone; the controller ruled it out for now (Q2.a1, §10).
 
 ## 6. What the ceiling costs (F1: cam1's dark time under 3 an hour)
 
@@ -250,10 +318,15 @@ attempt back, using the repo's own `policy.decide` at a ceiling of 3 and at 60.
 - **cam2.** Its dark after drops is mostly failed restarts. Four drops had failed starts in between and were dark
   146-482 s; one of those then hit the ceiling and was dark 3,728 s. Two more were held by the ceiling alone: 200 s
   and 2,839 s.
-- **A replay of the same evening.** I replayed cam1's 12 observed drops of 12-20 13:38-23:20Z against the repo's
-  `policy.decide`. It gives video up 74.5 % at today's ceiling of 3, and 96.8 % at a ceiling of 60 (13 attempts,
-  at most 4 in any hour). This is a scratch replay, not committed. Drops that would have come during the dark are not
-  in the data, so the gain is an upper bound. The spec's D7 uses the same replay for the new rule.
+- **A replay of the same evening.** `docs/w38/replay.py` replays cam1's 12 observed drops of 12-20, 13:38Z to
+  23:03:35Z (the copy's last record), against the repo's own `policy.decide` ([R1]).
+  - At today's ceiling of 3 it gives video up 73.7 %. The ledger itself measures 69.2 % over the same window ([R0]).
+    The model is about 4.5 points kind, because it has a fixed 7 s start and no failed starts.
+  - At a ceiling of 60 it gives 96.7 %, with 13 attempts and at most 4 in any hour.
+  - Drops that would have come during the dark are not in the data, so any gain is an upper bound.
+  - The spec's §5.4 and D7 use the same script for the flap ladder and each ceiling. The spec's reviewer modelled
+    this independently and got the same order but different absolute figures, which is why the script is now in the
+    repo.
 
 ## 7. Item 6: the porch camera made no login 12-18 12:32Z to 23:01Z
 
@@ -302,7 +375,7 @@ From [H], cam2's start outcomes ([published, failed]) by the time since its last
 - **Why it is only a lead.** The 900 s-and-more bucket is also poor (43 %), the x5 sample is 5, and two of those five
   followed a logout the camera answered `nak` (it had already dropped the session). cam1 shows no such effect.
 - **What the spec does with it.** Its `at` and `net` fields will show it or rule it out over a week. It designs no
-  change for it (spec D11).
+  change for it (spec D12).
 
 ## 10. What I could not check, and the methods that need him
 
@@ -310,7 +383,7 @@ From [H], cam2's start outcomes ([published, failed]) by the time since its last
   silently).
   - What it needs: a capture on his phone while the app holds a LAN view for 30+ minutes.
   - What it would show: whether the app does anything on a long session that we do not.
-  - Value: low, given E1-E3. Asked on the item, recommended not to do now.
+  - Value: low, given E1, E3, E7 and E8. Asked on the item; the controller ruled it out for now (Q2.a1).
 - **The router's event log for cam1** at 12-19 19:39Z and 12-20 13:38Z (F5), and its Wi-Fi disconnect times on 12-20
   16:55-21:00Z.
   - What it needs: his router's controller.
@@ -318,6 +391,8 @@ From [H], cam2's start outcomes ([published, failed]) by the time since its last
   - Asked on the item.
 - **Whether the out-of-order rate rises before each drop.** One snapshot cannot show it. The spec records `net` on
   every end; nothing more is needed from him.
+- **A cloud view held through an evening burst** (§5): a check he can make with the EZVIZ app alone, no capture. The
+  spec keeps it as the next step, offered only if its next read is undecided.
 - **The journal's missing night** (12-19 01:28Z-09:41Z). The ledger's records for those hours stand on their own.
   The journal stopped because the previous boot stopped writing, cause not checked: the journal is at 3.9 GB of a
   4 GB limit, and W-37's flood fix reduced the rate but did not shrink the old files.

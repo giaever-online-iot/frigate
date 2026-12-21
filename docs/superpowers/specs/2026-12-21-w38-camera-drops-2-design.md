@@ -1,11 +1,14 @@
 # W-38: who ends the camera sessions, two end-record fields to prove it, and a flap ladder instead of the flat ceiling (design)
 
-Status: rev 1, 2026-12-21. Class: **spike**, turning into a **bounded** build: two small helper fields, one policy
+Status: rev 2, 2026-12-21. Class: **spike**, turning into a **bounded** build: two small helper fields, one policy
 rule, one ledger-tool line, and four small leftovers. The change log is §12.
 
 Basis:
-- The findings, `docs/w38-findings.md`, on this branch. Every number here comes from there, and the script
-  `docs/w38/analyse.py` re-derives the ledger counts from copies of the two ledgers.
+- The findings, `docs/w38-findings.md`, on this branch. Every number here comes from there. `docs/w38/analyse.py`
+  re-derives the ledger and journal counts from copies of the two ledgers and a journal extract, and
+  `docs/w38/replay.py` the flap-ladder and ceiling figures (labels [A]-[K] and [R0]-[R5]).
+- The independent review of rev 1 (slot 2, `docs/superpowers/reviews/2026-12-21-w38-spec-review.md` at 2db50eb on
+  its own branch): approve with changes R1-R8, all taken in rev 2 (§12).
 - The card:
   - his words on 12-17, «You need to solve the issue with the camera that you keep loosing connection with.»;
   - decision 1 (Q1.a1), «Yes, start it now»;
@@ -36,7 +39,7 @@ The window is 12-18 23:10Z to 12-20 23:03Z. It leaves out each camera's long out
 
 - **cam1 loses sessions while streaming.**
   - 28 ended streaming sessions: 14 `tmo`, 12 `out_idle`, 1 `rst`, 1 `protocol_fail`.
-  - Their lengths run from 17 s to 3.9 h (median 14 min), with no fixed period.
+  - Their lengths run from 17 s to 3.9 h (median 14 min, mean 37 min), with no fixed period (E5).
   - No `ka`, `fin`, `eof` or `output_end` end appeared.
 - **cam2 fails while starting.**
   - 10 starts failed before publishing: 9 `rst` and 1 `tmo`. Of the 9 resets, 8 came after all eleven start
@@ -44,49 +47,78 @@ The window is 12-18 23:10Z to 12-20 23:03Z. It leaves out each camera's long out
   - Its streaming sessions last: median 50 min, longest 9.5 h.
 - **E1.** After 22 of cam1's 28 streaming ends, W-34's logout could not even connect a new TCP socket within 1.5 s
   (`tmo`, not sent); for cam2 it was 6 of 9. About 60 s later cam1's next login worked at once (18 of 18, median
-  0.94 s).
-- **E2.** The other camera kept streaming over the same hub link through every drop where that could be checked: 19
-  of 19 for cam1's drops, 9 of 9 for cam2's.
-- **E3.** cam1's live socket receives 1.53 % of its segments out of order, against cam2's 0.05 %: packet loss on the
-  path from cam1.
+  0.88 s). The camera was unreachable for about a minute; E1 does not say why.
+- **E2 (not the hub).** The other camera kept streaming over the same hub link through every drop where that could
+  be checked: 19 of 19 for cam1's drops, 9 of 9 for cam2's. This rules out the hub and the shared path, not our
+  protocol.
+- **E3.** Over each connection's life, cam1's live socket received 1.5-1.6 % of its segments out of order, against
+  cam2's 0.05-0.06 % (two reads, 21 minutes apart): packet loss on the path from cam1. In one 30 s window between
+  reads the order flipped, so only sums over whole sessions compare.
 - **E4.** cam2's failed starts were slow before our protocol said anything. The TCP handshake took 38-4,813 ms
   (published starts: median 8 ms), the login 1.3-19.3 s, and the plan's ten steps 3.5-52 s (published: 0.18 s).
+- **E7.** In 10 of cam1's 23 live sessions that the journal covers, Frigate's watchdog found no usable video for 20 s
+  or more, at least once a minute on average, while our session to the camera was up. That happened in none of
+  cam2's. Both cameras send HEVC over TCP through the same helper, go2rtc and Frigate, so the missing frames were
+  lost before TCP: at the camera.
+- **E8.** cam1's drop rate falls as a session ages: 4.55 per streaming hour in the first 5 minutes, 1.87 at 5-30
+  minutes, 0.75 at 30-120 minutes and 0.61 after that. By clock it is highest in the evening (1.93 per streaming hour
+  at 16-24Z, 0.95 at 06-16Z).
 - **The ceiling.** After cam1's 26 measurable drops, 18 were dark for 67-77 s each. The other 8 hit the 3-an-hour
   ceiling and were dark for 261-3,407 s each: 92 % of the dark after drops.
 
 ## 3. The verdict, and what would change it
 
-**Verdict (D1): not ours, on the evidence so far.**
-- cam1's streaming drops come from the camera's side of the link, most likely a lossy hop: the camera stops taking
-  connections when the stream dies (E1), the hub link stays up (E2), and its socket loses packets (E3).
-- cam2's failed starts come from the camera being slow or refusing while it starts (E4).
-- **Not proven:**
-  - E3 is one snapshot of one healthy session.
-  - The hub cannot tell a weak link from a camera that stalls.
-  - The app's own behaviour on a long session is not measured (Q2.a1: not now).
+**Verdict (D1): not our protocol; something on the camera's side ends the sessions. Not yet decided between the
+camera's Wi-Fi hop and the camera itself.**
+- **cam1's streaming drops.**
+  - The camera stops taking even a new connection when the stream dies (E1).
+  - Its socket loses packets (E3).
+  - It drops video frames before TCP while our session is still up (E7).
+  - Drops come in bursts by the clock and hit young sessions most (E8), which a fault that builds up in our long
+    session would not do.
+  - A fault in our protocol would show as a camera that closes or resets the session while it still answers, as
+    `ka` ends, or as a fixed session length. In 28 drops there was one such end (12-20 17:02:46Z: `rst`, logout `ok`
+    in 24 ms), no `ka` and no fixed length.
+- **cam2's failed starts.** The trigger is on the camera's side: the TCP handshake is slow before our first byte
+  (E4). Whether our start copes with a slow camera as well as the app's is **open**: on x5, all 5 cam2 starts that
+  came about 60 s after a drop failed (findings §9).
+- **The hub** is not the cause (E2).
+- **Not decided:**
+  - whether the hop or the camera stalls first (the hub cannot see the camera's Wi-Fi);
+  - whether a camera that stalls on its own would stall less under the app's short views. E8 points against our long
+    sessions wearing it down, but over 28 drops;
+  - the app's own behaviour at a drop (not measured; Q2.a1: no capture now).
 
-**The rule that settles it on the next read (D1, S9).** It applies to one camera's streaming drops over a read of
-at least one evening with **at least 10 streaming drops**, using the two new fields (§5.1, §5.2) and the existing
-logout record.
+**The rule that settles it on the next read (D1, D14, S9).** It is applied per camera to its streaming drops, over at
+least one evening and at most a week from the deploy, using the two new fields (§5.1, §5.2), the logout record and
+the [I] table of `docs/w38/analyse.py`. A **streaming drop** is a published session that ended with a camera-side end
+(T-END rung). It has three outcomes, and a fourth for a thin read:
 
-| | ours is **ruled out** when all of these hold | ours is **ruled in** when any of these holds |
+| outcome | it holds when | what follows |
 |---|---|---|
-| who closed the session | at least 60 % of the streaming drops are followed by a logout `tmo` that was never sent (the camera took no new connection) | at least half of the streaming drops end `fin`, `rst` or `dev` **and** their logout is answered (`ok` or `nak`, sent): the camera was up and closed us |
-| our keepalives | no `ka` end | any `ka` end |
-| session length | no length shared by half the drops | at least half the streaming sessions end within ±10 % of one length (a counter or index fault) |
-| where it broke | `at` is `media.read` on every streaming drop that carries a library error | — |
-| the link | the camera's out-of-order rate over its ended sessions (`net.ooo` / `net.si`) is at least 3 times the other camera's | the camera's out-of-order rate is no higher than the other camera's **while** the drops go on |
+| **ours: protocol** | any one of: (a) at least half the streaming drops end `fin`, `rst` or `dev` **and** their logout was answered (`ok` or `nak`, sent): the camera was up and closed us; (b) any `ka` end; (c) at least half the streaming sessions end within ±10 % of one length | a design wish for the step the record names: the keepalive (`ka`), the length (a counter), or the close (`net.ts` 7 or 8 with `at` = `media.read`) |
+| **ours: session age** | none of "ours: protocol" holds, and drops rise with session age: the rate over 120 minutes of age is at least twice the rate under 30 minutes, each with at least 2 streaming hours behind it | a design wish for a planned reconnect before the age where the rate rises |
+| **the link** | none of the above holds, **and** all of: (a) at least 60 % of the streaming drops are followed by a logout `tmo` that was never sent; (b) the camera's summed `net.ooo` / summed `net.si` over its ended sessions is at least 3 times the other camera's | no session change. The terrace camera's Wi-Fi is his, outside this work (W-37 scope); the flap ladder (§5.4) limits the cost |
+| **camera side, cause open** (undecided) | none of the above holds: the camera goes unreachable or stalls, but its loss rate is not clearly above the other camera's, or the signs disagree | **comes back to him as a question** (Q2.a1), with this read as the reason: first the cloud-view check (§11), which needs no capture, then the app capture |
+| **too few drops** | fewer than 10 streaming drops in the week | no outcome; the counts are reported, and the read repeats over the next week. It does not reopen the capture question |
 
-- **Neither set holds:** the read is **undecided**. The app capture (§11) comes back to him as a question, with that
-  read as the reason (Q2.a1).
-- **cam2's starts:**
-  - Camera side when at least 2/3 of its failed starts had a login TCP connect over 150 ms (the slowest published
-    start in this read took 154 ms).
-  - Ours to look at when at least 2/3 of them connected within 150 ms **and** they share one `at` value.
+- **`at` on streaming drops is a data-quality check, not evidence.** The library raises every P3 read failure at one
+  place (`session.py:1443`), so `at` is `media.read` on every streaming drop that carries a library error, whatever
+  the cause. S9 checks that it is there. `at` tells causes apart only for cam2's starts.
+- **cam2's starts** (at least 6 failed starts in the read; otherwise "too few"):
+  - **trigger camera side** when at least 2/3 of the failed starts had a login TCP handshake slower than the slowest
+    published start of the same camera in the same read;
+  - **ours to look at** when at least 2/3 of them handshook within that range **and** they share one `at` value;
+  - otherwise undecided, read again. In both cases, whether our start copes with a slow camera as well as the app's
+    stays open until a later wish tries a different start (§11).
 
-On today's data, cam1 meets the "ruled out" column: 79 % logout `tmo` unsent, no `ka`, lengths spread over three
-orders of magnitude, out-of-order 30 times cam2's from one snapshot. The only gaps are `at`, which does not exist
-yet, and a per-session out-of-order count. cam2's starts meet "camera side": 10 of 11 connects took over 150 ms.
+**On today's data:**
+- cam1 meets "the link" on everything we can count today: 79 % of the streaming drops had a logout `tmo` unsent; no
+  `ka`; 1 of 28 `rst` with an answered logout; lengths spread over three orders of magnitude; the rate falls with
+  age (4.55 to 0.61 per hour); out-of-order 26-30 times cam2's over each connection's life.
+- The gap: the out-of-order count comes from snapshots, not from sums over ended sessions. That is what `net` adds.
+- cam2's starts meet "trigger camera side": 10 of 11 failed handshakes were slower than its slowest published one
+  (154 ms).
 
 ## 4. Our session against the app's
 
@@ -99,14 +131,19 @@ yet, and a per-session out-of-order count. cam2's starts meet "camera side": 10 
 - **What differs:**
   - **Keepalives.** The app's capture had 6 keepalives; we send 4,320, every 5 s, with the same addend pattern.
     W-23's gate GA ran 63-minute sessions on both cameras with 0 keepalive failures, and no `ka` end has appeared.
-  - **Session length.** Ours runs for hours; the app's runs for minutes while someone watches. A stall that ends our
-    session shows in the app as a short freeze and a quiet reconnect.
+  - **Session length.** Ours runs for hours; the app's runs for minutes while someone watches. Short views meet
+    drops less often, not never: at cam1's evening rate of 1.93 drops per streaming hour, a 10-minute view meets one
+    about a quarter of the time. What the app shows at a drop (a freeze, a quiet reconnect, an error) is not
+    measured.
   - **The read timeout.** Ours is 10 s; the app's is not known.
   - **What a stall costs.** With us: a session end, a 60 s rung, a login and, under the ceiling, up to an hour dark.
+- **The cloud route shares the camera's hop.** The cloud stream leaves the camera over the same Wi-Fi as ours. If
+  the drops come from that hop or from the camera, a cloud view held through an evening burst freezes too. That is a
+  check he can make with the app alone (§11).
 - **Why no protocol change (D2).** None of the end causes points at the plan, the keepalives or the timeout:
-  - no `ka`, no `fin`;
+  - no `ka`, and one camera-side close in 28;
   - the camera unreachable right after the drop;
-  - no fixed length.
+  - no fixed length, and young sessions drop most.
 
   A longer read timeout (say 14 s) would ride out only silences between 10 and 14 s, because go2rtc drops the
   publish after 15 s with nothing to read (W-37 §2). The logout shows the camera unreachable at that moment anyway.
@@ -127,6 +164,7 @@ yet, and a per-session out-of-order count. cam2's starts meet "camera side": 10 
   | `… step N 'media' … first media read failed` | `media.first` |
   | `… step N 'media' … media drain failed` | `media.drain` |
   | `… media packet read failed` (the P3 read loop, `session.py:1443`) | `media.read` |
+  | a P1 `net_fail` (no library message: the login connect failed) | `login` |
   | anything else | `other` |
 
   - `<name>` must be one of the plan's ten step names: `control-0` … `control-5`, `control-111050`, `play-login`,
@@ -141,7 +179,8 @@ yet, and a per-session out-of-order count. cam2's starts meet "camera side": 10 
   - `end()` writes `r["at"]` only on the end it was set for, by the same event check `_why` uses (W-27 D5).
 - **What it adds over `st`.** `st` shows that a start ended after the eleventh connection with no packet. It cannot
   say whether the keyframe socket or the media socket was reset. `at` says so in one word (`keyframe.read` or
-  `media.first`), which decides whether cam2's resets are about the I-frame request (§11).
+  `media.first`), which decides whether cam2's resets are about the I-frame request (§11). On streaming drops it is
+  always `media.read` (one raise site), so there it only checks the record is whole (§3).
 
 ### 5.2 `net`: the media socket's TCP counters at the end
 
@@ -159,8 +198,11 @@ yet, and a per-session out-of-order count. cam2's starts meet "camera side": 10 
 
   - The offsets were checked on the laptop against `ss -tin` for a local socket: `bytes_received`, `segs_in`,
     `data_segs_in`, `rtt` and `snd_wnd` all matched (findings §4 E3 uses the same counters on the hub).
-  - It returns `None` when the option fails, the buffer is shorter than 228 bytes, or the socket is closed. Each
-    value is clamped to 0..2^32-1. It never raises.
+  - It returns `None` when the option fails, the buffer is shorter than 228 bytes, or the socket object is closed
+    (`fileno()` is -1). A socket in TCP state 7 after an RST still answers TCP_INFO, and the record wants that value.
+    Each value is clamped to 0..2^32-1. It never raises.
+  - Compare cameras only over sums: `ooo` and `si` summed over a camera's ended sessions. A 30 s window can flip the
+    order (findings E3).
 - **Which socket.**
   - `CameraSession._factory` keeps each socket it returns, in call order (W-34 D2 numbering). The media socket is
     call 10, the plan's ninth step `media`. If a call 12 exists (the library's one lazy reconnect, which only the
@@ -200,23 +242,29 @@ of the `aud` part of the first line does not collide:
 - Today, any published session resets the ladder (W-33 D3b), so a drop after video always waits 60 s.
 - That is right for a camera that streams for a while and drops now and then. On 12-12, though, cam1 ran 1-4 minute
   sessions at up to 20 logins an hour, and his rollback set the ceiling to 3 an hour.
-- That ceiling then held cam1 dark for up to 57 minutes (12-20, 17:02-17:57Z), and it caused 92 % of cam1's dark
-  after drops in this window.
+- That ceiling then held cam1 dark for up to 54 minutes in one stretch (12-20, 17:02:46-17:57:10Z), and for 57
+  minutes after a drop with a failed start in between (19:19:54Z). It caused 92 % of cam1's dark after drops in this
+  window.
 
-**The rule (D6).**
-- A **short live session** is a session that published and whose end is a camera-side end (T-END *rung*: the
-  `_effect` is `rung`), less than `FLAP_SHORT_S` = **300 s** after its `published` record.
-- After a short live session, the next attempt waits `FLAP_S[f - 1]`, where `FLAP_S` = **(60, 120, 300, 600)** and
-  repeats its last value. The wait is measured from that session's end.
-- `f` counts the short live sessions in a row, newest first, within the ledger tail after the last `unlatch`:
-  - A session that did not publish is **skipped**: it neither adds to `f` nor ends the run. Its own ladder rung still
-    applies.
-  - So is a session that ended `stop` or `unknown_end`: a SIGTERM or a dead helper is not the camera flapping.
-  - A published session that lasted 300 s or more **ends the run**. The session after it starts again at `f` = 1.
-  - So does a gap of `LADDER_RESET_IDLE_S` (3,600 s) or more between two attempts, the same idle reset as the
-    ladder.
+**Rev 1's rule, and why it changed (R1).** Rev 1 counted short live sessions in a row and let one session of 300 s or
+more end the run. A camera that alternated a 5-minute session with a quick drop never climbed the ladder: the
+replay gives 17-20 logins an hour for such patterns at the code's default ceiling ([R4], [R5]: `300-1`, `305-1-1`,
+`1-1-300`), against the 9 an hour rev 1 claimed.
+
+**The rule (D6, rev 2).**
+- A **short live session** is a session that published and whose end is a camera-side end (T-END rung: `_effect` is
+  `rung`), less than `FLAP_SHORT_S` = **300 s** after its `published` record.
+- A **wasted login** is a short live session or a failed start (P1 or P2 with a rung end).
+- **Only after a short live session**, the next attempt waits `FLAP_S[u - 1]` from that session's end, where
+  `FLAP_S` = **(60, 120, 300, 600)**, repeating its last value, and `u` is the number of wasted logins whose
+  `attempt` lies in the hour (`WINDOW_S`) up to that end, the session itself included.
+  - Counted in the ledger tail after the last `unlatch`, as the ladder counts.
+  - A long session does **not** reset `u`; only time does. That is the R1 fix.
+  - After a failed start, `stop` or `unknown_end` nothing changes: the main ladder, E13's spacing and E17's fixed 60 s
+    apply as today. A `stop` and an `unknown_end` are never wasted logins (a SIGTERM or a dead helper is not the
+    camera flapping), nor is an `auth_fail`.
 - `policy.decide` takes `next_allowed = max(now, spacing, cap, wait_end, flap_end)`. Everything else is unchanged:
-  - the ladder and D3b;
+  - the ladder and D3b on it;
   - the 60 s spacing between video logins (W-33 D4);
   - the ceiling (W-33 D6, D7);
   - the latch: **an `auth_fail` still latches at once** (W-33 D1);
@@ -224,36 +272,64 @@ of the `aud` part of the first line does not collide:
   - E17's fixed 60 s.
 - New constants in `constants.py`, after `LADDER_RESET_IDLE_S`: `FLAP_SHORT_S = 300` and `FLAP_S = (60, 120, 300,
   600)`, each commented "W-38 D6".
+- **One existing test moves.** `test_D3b_a_published_session_resets_the_ladder_to_60` has three `net_fail` logins,
+  then a session with 10 s of video that drops. Today it waits 60 s; under D6 it is the fourth wasted login in the
+  hour and waits 600 s (from `T0 + 1340` to `T0 + 1880`). D3b still resets the main ladder; the flap ladder is what a
+  10-second session no longer clears. All 46 other tests in `test_policy.py` and `test_policy_w34.py` keep their
+  values: I ran them with the rule patched in as the replay's wrapper.
 
-**What it does, in numbers.** I replayed four drop patterns against the repo's own `policy.decide`, in a scratch
-script with the rule added as a wrapper. Every attempt goes at the first allowed moment plus 5 s, a start takes 7 s,
-and the camera is unreachable for 30 s after a drop:
+**What it does, in numbers.** `docs/w38/replay.py` replays drop patterns against the repo's own `policy.decide`, with
+D6 as a wrapper (the build moves it inside `decide`). Every attempt goes 5 s after the first allowed moment, a start
+takes 7 s, and in the drop-time model the camera is unreachable for 30 s after a drop:
 
-| drops | today: ceiling 3 | ceiling 60, no flap ladder | flap ladder, ceiling 12 |
+| pattern | ceiling 3, no flap ladder (the hub today) | ceiling 60, no flap ladder (the code default) | rev 2 flap ladder, ceiling 12 |
 |---|---|---|---|
-| cam1's 12 observed drops, 12-20 13:38-23:20Z | up 74.5 %, 13 attempts, at most 3 an hour | up 96.8 %, 13, at most 4 | up 96.7 %, 12, at most 3 |
-| a drop every 1-4 min for 3.5 h (like 12-12) | up 6.4 %, 12, at most 3 | up 40.0 %, 74, **at most 24** | up 8.5 %, 22, at most 9 |
-| a drop every 10 min for 24 h | up 33.6 %, 72, at most 3 | up 88.0 %, 145, at most 7 | up 88.0 %, 145, at most 7 |
-| a drop every 30 min for 24 h | up 96.0 %, 49, at most 3 | the same | the same |
+| cam1's 12 drops, 12-20 13:38-23:03Z ([R1]) | up 73.7 %, at most 3 an hour, longest dark 3,223 s (measured: 69.2 %) | up 96.7 %, at most 4, 380 s | up 96.6 %, at most 3, 380 s |
+| a drop every 1-4 min for 3.5 h, like 12-12, seeds 1-5 ([R2]) | up 5.0-7.4 %, at most 3 | up 31-50 %, **at most 21-25** | up 7.4-13.3 %, at most 8 |
+| a drop every 10 min for 24 h ([R3]) | up 33.6 %, at most 3, longest dark 2,742 s | up 88.0 %, at most 7, 72 s | up 88.0 %, at most 7, 72 s |
+| a drop every 30 min for 24 h ([R3]) | up 96.0 %, at most 3 | the same | the same |
+| 5-min sessions alternating with a 1 s drop (`300-1`, [R4]) | at most 3 | at most 17 | at most 10 |
+| the worst of 16,104 repeating patterns of 1-4 sessions ([R5]) | 3 | 50 (1 s sessions) | **12** (`N-300`: a failed login, then 5 min of video) |
 
-- **What the table shows.** The flap ladder keeps a 12-12-like spell to at most 9 logins an hour, where the ceiling
-  alone at 60 allowed 24. It never holds a camera dark for an hour as today's 3 did: its longest wait is 600 s, plus
-  the ceiling if 12 attempts fall in one hour. A camera that drops every 10 minutes or less often loses nothing
-  against a ceiling of 60.
-- **Rejected alternative: the plain short-session ladder.** A short live session climbing the existing ladder (60,
-  300, 900) with a 600 s threshold was up only **24.6 %** on the 10-minute pattern, worse than today's 33.6 %. A
-  9.9-minute session counted as short, so the camera climbed to the 900 s rung. Hence the shorter threshold and the
-  gentler steps.
-- **Flat ceilings.** A flat 6 gave 74.9 % on the 10-minute pattern; a flat 12 allowed 12 logins an hour in the
-  spell. Both still hold dark when a burst fills the hour (D6).
+- **The bound.** Over every repeating pattern of one to four sessions drawn from a failed login (N), a failed start
+  (F) and 1, 44, 150, 299, 300, 305, 400, 600 and 900 s of video, the rev 2 rule allows at most **12 logins in any
+  hour** at the code's default ceiling of 60 ([R5]). Rev 1 allowed 20, and no flap ladder allows 50. Why 12: a login
+  that gives 300 s of video costs at least 367 s (video, start and the 60 s rung), so those alone stay under 10 an
+  hour, and wasted logins pay a wait that grows with their count in the hour.
+- **The worst pattern has no short session in it.** `N-300` (a failed login, then 5 minutes of video, repeating) is
+  the main ladder at work; today's code allows it too. The flap ladder adds nothing above it.
+- **It never holds a camera dark for an hour as today's 3 does.** Its longest wait is 600 s, or the main ladder's
+  900 s after failed starts, plus the ceiling if a burst fills the hour.
+- **Rejected alternatives:**
+  - the plain short-session ladder (a short live session climbing 60/300/900, threshold 600 s): up only 24.6 % on
+    the 10-minute pattern, worse than today's 33.6 %;
+  - rev 1's run that a long session resets (R1);
+  - counting wasted logins and triggering after failed starts too: the same bound of 12, but it also moves
+    `test_E6_published_resets_the_ladder`, and it changes the failed-start path, which works today;
+  - counting only short live sessions: no test moves, but the worst pattern reaches 14 an hour (`N-1-N-300`), because
+    failed logins in between escape the count.
 
-**The ceiling on the hub (D7, his call).**
-- The code's default stays 60 (W-33 D6). The hub runs 3 by his rollback (`snap set frigate ezviz.logins-per-hour=3`,
-  `limits.json`).
-- This design **recommends 12** with the flap ladder. The flap and main ladders alone stay under it, except a pattern
-  that alternates a short live session with a failed start (about 11 an hour). So 12 is a seatbelt that seldom binds.
-- Setting it is a hub change: it needs his own go, named in the deploy ask, exactly as the W-37 plug did (W-37 D7).
-  Until he says so, the hub keeps 3, and the flap ladder still shortens what the ceiling allows.
+### 5.4a The ceiling on the hub (D7, his choice)
+
+The code's default stays 60 (W-33 D6). The hub runs 3 by his rollback (`snap set frigate ezviz.logins-per-hour=3`,
+`limits.json`). The flap ladder ships with the build whatever he picks. The ceiling is his setting and a hub change,
+so the deploy ask puts this choice to him, numbered, with the risk:
+
+| ceiling, with the flap ladder | cam1 12-20 up ([R1]) | 10-min drops: up, longest dark ([R3]) | 12-12-like spell: most an hour ([R2]) | worst pattern: most an hour ([R5]) |
+|---|---|---|---|---|
+| 1. **12 (recommended)** | 96.6 % | 88.0 %, 72 s | 8 | 12 |
+| 2. 6 | 96.6 % | 74.6 %, 942 s | 6 | 6 |
+| 3. 3: what the hub runs today, and what stays if he says nothing | 96.6 % | 33.3 %, 2,742 s | 3 | 3 |
+| 4. 60: the code's default | 96.6 % | 88.0 %, 72 s | 8 | 12 |
+
+- **The risk the ceiling guards against.** On 12-12 the camera went `net_fail` after runs at 20 logins an hour (F1).
+  Nobody knows whether the login rate caused that or the link did. 12 an hour is a step back toward that rate; with
+  the flap ladder, the 12-12 pattern itself stays at 8.
+- **Why 12 is recommended.** It never binds in the replays except at the worst patterns, where it equals the rule's
+  own bound. So it costs nothing on the patterns seen, and it caps anything the replays did not try.
+- **Why not 6.** It costs a camera that drops every 10 minutes 13 points of video and up to 16 minutes dark.
+- **Why keeping 3 is still a gain.** With the flap ladder, the 12-20 evening goes from 73.7 % to 96.6 % even at 3,
+  because the waits during the 16:55-17:02Z burst save the hour's logins for later. Only the steady patterns lose.
 
 ### 5.5 F2: the VM and smoke harnesses connect system-observe
 
@@ -267,7 +343,9 @@ connect only the older list, so no laptop or VM run boots Frigate with the plug 
   next to its `mount-observe` line, with the same one-line comment style.
 - **`tests/m9-rehearsal.sh:89`.** It gains `snap connect "$S:system-observe" 2>/dev/null || true`.
 - **A new structural test, `tests/harness-plugs.test.sh`.** In each of the three harness files (and the stub), every
-  line or list that connects `mount-observe` must also connect `system-observe`. It also checks that `system-observe`
+  line or list that connects `mount-observe` must also connect `system-observe`. It ignores comment lines and text
+  that only prints (`spike-smoke.sh:511, 643, 2529` mention the plug in comments; `battery.sh:177, 179` in info
+  text). It also checks that `system-observe`
   is still in `apps.frigate.plugs` in `snap/snapcraft.yaml`, so the test dies with the plug.
 
 ### 5.6 F3: wording fixes
@@ -364,27 +442,28 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   socket chosen as call 11 (keyframe) instead of 10.
 
 **The flap ladder (§5.4), in `test_policy_w38.py`:**
-- One short live session (44 s after `published`) after a long one waits 60 s from its end. Then 2 in a row wait
-  120, 3 wait 300, 4 wait 600, and 5 also wait 600.
-- A published session of 300 s or more between them restarts the count: the short one after it waits 60.
+- One short live session (44 s after `published`) after a long one waits 60 s from its end. The 2nd, 3rd and 4th
+  wasted logins in the hour wait 120, 300 and 600 s after a short live session, and the 5th also 600 s.
+- **The R1 case.** Sessions of 300 s alternating with 1 s sessions: the waits after the 1 s sessions climb 60, 120,
+  300, 600 though a 300 s session lies between each pair, and the pattern stays at most 10 attempts in any hour at
+  ceiling 60. Likewise `305-1-1` (at most 10) and `N-300` (at most 12), as in `replay.py`'s [R4] and [R5].
 - Boundary: 299.9 s is short and 300.0 s is not.
-- Failed starts between short live sessions neither add nor reset. When their own rung is longer, it wins: the
-  maximum of both.
+- Failed starts count toward `u` but never trigger a flap wait: after a failed start the main ladder alone decides,
+  so `test_E6_published_resets_the_ladder` keeps 3069.
+- An attempt 3,600.0 s before the short session's end is out of the count; 3,599.9 s is in.
 - A `stop` 11 s after `published` neither counts nor waits: E13's 60 s spacing only. A `stop` loop at ceiling 60
-  stays at one a minute, as W-33 §4 has it.
-- A 3,600 s gap between attempts restarts the count.
+  stays at one a minute, as W-33 §4 has it. An `unknown_end` keeps E17's fixed 60 s.
 - An `unlatch` cuts the count (the tail rule).
 - An `auth_fail` after four short live sessions latches at once.
-- The 12-12-like pattern (drops every 1-4 min for 3.5 h, seed fixed in the test) gives at most 9 attempts in any
-  hour at ceiling 60.
-- **Mutants:** `FLAP_SHORT_S` = 600; a failed start ending the run; no idle reset; `FLAP_S[f]` instead of
-  `FLAP_S[f-1]`; `stop` counted as short; the count over `every` instead of the tail after `unlatch`.
-- **Existing tests whose expected value moves.** The plan lists every test whose ledger holds two or more short live
-  sessions in a row, ending in a camera-side end. Each such wait moves from 60 s to D6's value. Each move is named in
-  the plan, with its reason.
-  - The known unaffected ones are `test_E13_stop_after_published_has_no_wait_but_spacing`,
-    `test_E14_session_end_after_published_is_rung` and `test_D3b_a_published_session_resets_the_ladder_to_60`
-    (one short live session: 60 s either way), plus `test_fourth_attempt_in_60_min_refused` (stops).
+- The 12-12-like spell (`replay.spell(seed)` for seeds 1-5, a drop every 60-240 s for 3.5 h) gives at most 8
+  attempts in any hour at ceiling 60.
+- **Mutants:** `FLAP_SHORT_S` = 600; a long session resetting `u` (rev 1's rule: the R1 case must fail); a failed
+  start not counted (the `N-300`/`N-1-N-300` case must fail); a failed start triggering a flap wait (E6 must fail);
+  `FLAP_S[u]` instead of `FLAP_S[u-1]`; `stop` counted as wasted; the window measured from `now` instead of the
+  session's end; the count over `every` instead of the tail after `unlatch`.
+- **The one existing test that moves.** `test_D3b_a_published_session_resets_the_ladder_to_60` moves from
+  `T0 + 1340` to `T0 + 1880` (§5.4), renamed to say what it now pins: D3b resets the main ladder, and the flap count
+  still sees the three failed logins. All other existing policy tests keep their values (§5.4).
 
 **The ledger tool (§5.3):**
 - Fixture lines:
@@ -416,8 +495,8 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 - **S3** Agent: the S1 privacy matrix in `test_helper_s1.py`, with the new `at` and `net` ends, finds neither the
   fake camera's host nor its port in stderr or the ledger.
 - **S4** Agent: the flap-ladder tests in `tests/ezviz/test_policy_w38.py` pass, and each flap mutant in §7 is killed.
-  Every moved existing test is listed in the plan with its old and new value; the 12-12-like case gives at most 9
-  attempts in any hour.
+  The R1 case (`300-1`) gives at most 10 attempts in any hour at ceiling 60, `N-300` at most 12, and the 12-12-like
+  spell at most 8; `test_D3b…` moves from `T0 + 1340` to `T0 + 1880` and is the only existing policy test that moves.
 - **S5** Agent: `tests/hub/ezviz-ledger.test.sh` passes with the new fixture lines; the first line of each camera is
   byte-identical to main's for the old fixtures; the mutant is killed.
 - **S6** Agent: `tests/harness-plugs.test.sh` and `tests/arm64-vm/battery.test.sh` pass, and the harness mutant is
@@ -427,29 +506,43 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 - **S8** Agent: the whole suites are green on the branch through the runner (`tests/ezviz`, `serve-ezviz.test.sh`,
   `serve-ezviz-audio.test.sh`, `tests/hub/*.test.sh`, `tests/m9-packaging.test.sh`, `tests/arm64-vm/*.test.sh`), and
   shellcheck 0.11 is clean on the changed shell files.
-- **S9** Agent (the controller, on the hub, after the deploy and his go; then after the first evening with at least
-  10 streaming drops on cam1, or a week, whichever comes first):
-  - With `tests/hub/ezviz-ledger.sh --since <deploy>` and `docs/w38/analyse.py`, every streaming end that carries a
-    library error has an `at`, and every end past the media socket has a valid `net`.
-  - Apply §3's rule to cam1's streaming drops and to cam2's starts, and report each verdict as **ruled out**, **ruled
-    in** or **undecided**, with the counts behind each cell. Undecided brings back the app-capture question (Q2.a1).
+- **S9** Agent (the controller, on the hub, after the deploy and his go; the read covers the first evening with at
+  least 10 streaming drops on cam1, or one week, whichever comes first):
+  - **Record quality.** With `tests/hub/ezviz-ledger.sh --since <deploy>` and `docs/w38/analyse.py`: every streaming
+    drop that carries a library error has `at` (expected `media.read`), and every end past the media socket has a
+    valid `net`.
+  - **The verdict.** Apply §3's rule to cam1's streaming drops and to cam2's starts. Report each camera's outcome as
+    **ours: protocol**, **ours: session age**, **the link**, **camera side, cause open** or **too few drops**, with
+    the count behind each condition. Only "camera side, cause open" brings the question back to him (the cloud-view
+    check, then the app capture; Q2.a1).
   - cam2's pre-publish `rst` ends, split by `at` (`keyframe.read` against `media.first`).
-  - The dark after each streaming drop: with the ceiling in effect at 12 or more (D7), no drop is dark longer than 15
-    minutes while the camera answers (no `net_fail` in between); at a lower ceiling, the drops the ceiling held are
-    counted apart. The most attempts in any hour stays within the ceiling in effect.
+  - **The dark.** For each streaming drop, the time to the next `published`, counted in three groups:
+    - **no failed start in between and not held by the ceiling:** none is longer than 15 minutes (the flap ladder's
+      600 s plus a start);
+    - **failed starts in between** (the main ladder's 60/300/900 s): counted apart, with their number;
+    - **held by the ceiling:** counted apart, with the ceiling in effect.
+  - The most attempts in any hour stays within the ceiling in effect.
 
 No step needs his eyes, ears, voice or fingerprint. His go is needed for the deploy and for the ceiling (D7), which
 are not acceptance steps.
 
 ## 9. Decisions record
 
-- **D1. The verdict: not ours on the evidence so far. A fixed rule (§3) decides it on the next read.**
+- **D1. The verdict: not our protocol; something on the camera's side ends the sessions, hop or camera undecided.
+  A fixed rule with three outcomes (§3) decides it on the next read.**
   *Why:*
-  - For cam1's streaming drops, a new connection also fails right after them (E1, 22 of 28), the hub link carries
-    the other camera through them (E2, 19 of 19), and cam1's socket loses packets (E3, 30 times cam2's).
-  - For cam2's starts, the TCP handshake is slow before our first byte (E4, 10 of 11 over 150 ms).
-  - A fault in our session would show as the camera closing a session while it still accepts connections, as `ka`
-    ends, or as a fixed session length. None appears.
+  - For cam1's streaming drops: a new connection also fails right after them (E1, 22 of 28); its socket loses
+    packets (E3, 26-30 times cam2's over each connection's life); Frigate gets no usable video during many of its
+    live sessions, which over TCP means frames lost at the camera (E7, 10 of 23 against 0 of 5); and young sessions
+    drop most, in evening bursts (E8).
+  - A fault in our protocol would show as the camera closing a session while it still answers (once in 28), as `ka`
+    ends (none), or as a fixed session length (none).
+  - E2 rules out the hub and the shared path, not our protocol, and is cited only for that.
+  - For cam2's starts, the trigger is camera-side (E4, 10 of 11 handshakes slower than any published one). Whether
+    our start copes with a slow camera as well as the app's is left open (findings §9, R4).
+  - "Not the link" is not "ours": a camera that stalls on its own and one that stalls under our long session look
+    the same in `net`. So the rule has an undecided outcome, and only that outcome brings the question back to him.
+    The session-age row is the one test of "our long session wears the camera down" that the data offers (R2).
   - A written rule turns "not proven" into a check the controller can run, as Q2.a1 asks.
 - **D2. No change to the session protocol, the plan, the keepalives or the read timeout.**
   *Why:*
@@ -474,24 +567,31 @@ are not acceptance steps.
 - **D5. The ledger tool prints `at` and `net` on a second line per camera.**
   *Why:* the controller's S9 read needs them in counts. A separate line keeps W-25 rev 13's rewrite of the first
   line conflict-free (§6).
-- **D6. The flap ladder: after a short live session (a camera-side end within 300 s of `published`), wait 60, 120,
-  300, then 600 s for each one in a row. Everything else in the policy is unchanged, the auth latch included.**
+- **D6. The flap ladder, rev 2: only after a short live session (a camera-side end within 300 s of `published`), wait
+  60, 120, 300 or 600 s by the number of wasted logins (short live sessions and failed starts) in the hour up to it.
+  A long session does not reset the count. Everything else in the policy is unchanged, the auth latch included.**
   *Why:*
-  - The flat ceiling caused 92 % of cam1's dark after drops (up to 57 minutes at once).
-  - Without it, a 12-12-like spell ran 20-24 logins an hour.
-  - The flap ladder bounds that spell to about 9 an hour by pacing the short sessions themselves.
-  - It leaves a camera that streams 10 minutes or more between drops as it is today (88 % up on the 10-minute
-    pattern, 96.7 % on the real evening, §5.4).
-  - The plain short-session ladder (60/300/900 after < 600 s) was rejected: it did worse than today on 10-minute
-    drops.
+  - The flat ceiling caused 92 % of cam1's dark after drops (up to 54 minutes in one stretch, 57 with a failed start).
+  - Without it, a 12-12-like spell runs 21-25 logins an hour ([R2]).
+  - Rev 1 let one long session reset its run, so mixed patterns still ran 17-20 an hour (R1). Counting by the hour
+    instead holds every pattern of 1-4 sessions searched to 12 an hour at the code's default ceiling, and the
+    12-12-like spell to 8 ([R2], [R5]).
+  - It leaves a camera that streams 10 minutes or more between drops as it is today (88.0 % up on the 10-minute
+    pattern), and recovers the real 12-20 evening from 73.7 % to 96.6 % (§5.4).
+  - Counting failed starts but not triggering after them is the variant that bounds the rate (12, not 14) and moves
+    only one existing test, whose old value is the case the ladder exists for: three failed logins, then 10 s of
+    video (§5.4).
   - `stop` and `unknown_end` are left out, so a go2rtc restart keeps W-23 S2's no-gap rule (E13), and a dead helper
     keeps E17's fixed 60 s.
   - The auth latch stays because it is the one danger everyone agrees on (W-33 D1).
-- **D7. Recommend a hub ceiling of 12 with the flap ladder. Setting it is his call, named in the deploy ask.**
+- **D7. The hub's ceiling is his choice, put to him in the deploy ask as a numbered list: 12 (recommended), 6, 3
+  (today's, kept if he says nothing), 60 (the code default), each with its figures (§5.4a).**
   *Why:*
-  - The flap and main ladders alone stay under 12 an hour, except a rare alternating pattern (about 11), so 12 is a
-    seatbelt that seldom binds.
-  - 3 holds dark for an hour.
+  - With the flap ladder, 12 never binds in the replays except where it equals the rule's own bound, so it costs
+    nothing on the patterns seen and caps what they did not try.
+  - 6 costs a camera that drops every 10 minutes 13 points of video; 3 holds it dark for up to 46 minutes.
+  - The risk is named: on 12-12 the camera went `net_fail` after runs at 20 an hour, cause unknown, and 12 is a step
+    back toward that rate.
   - The ceiling is his setting (W-33 D7) and a hub change, which needs his own go (as W-37 D7).
 - **D8. Connect system-observe in the VM, smoke and rehearsal harnesses; add a structural test.**
   *Why:*
@@ -521,6 +621,51 @@ are not acceptance steps.
   - A per-camera first rung would cost cam1, whose 60 s restarts publish 77 times out of 79.
 - **D13. Build on main now (72019c7, or main when the build starts).**
   *Why:* rev 13 is paused. The overlap is four files with no shared hunk (§6), and he asked for the camera first.
+- **D14. The thresholds in §3 and §5.4, and where each comes from.**
+  *Why, one by one:*
+  - **At least 10 streaming drops.** Below 10, one drop moves a share by more than 10 points, so the 50 % and 60 %
+    lines would flip on a single drop. cam1 gave 15 drops in one evening (16-24Z, E8), so 10 is about one evening.
+  - **At least 60 % of drops with the logout unsent.** A protocol fault leaves the camera up: then the logout is
+    answered within milliseconds (cam1's one `rst`: `ok` in 24 ms; cam2's start resets: 6 of 9 answered within
+    11-82 ms and one in 1.05 s). So a protocol fault gives an unsent share near zero. Today's 79 % is the opposite
+    case. 60 % asks for a clear majority and leaves room for a mix.
+  - **At least half the drops closed with an answered logout.** The same line from the other side: most drops would
+    then be the camera, still up, ending our session. Today: 1 of 28.
+  - **±10 % of one length, in half the sessions.** A keepalive index or counter fault ends sessions at one length,
+    give or take the start's seconds (the keepalive list would run out at 6 h). 10 % of cam1's median session is
+    84 s, far above start jitter. Half, so that a few coincidences do not count.
+  - **3 times the other camera's out-of-order rate, over sums.** Today's ratio is 26-30 times over each
+    connection's life, but a 30 s window can flip it (E3). Both cameras share the hub and the access point, so
+    their summed rates differ only by their own hops. 3 times is well clear of noise and well under today's ratio.
+  - **Session age: twice the rate past 120 minutes than under 30, with 2 streaming hours in each.** Today the rate
+    falls the other way, about fourfold from under 30 minutes (2.53 an hour) to past 120 (0.61), so a doubling upward
+    is a real change, not noise. 2 streaming hours in each, so that neither rate rests on minutes of exposure: today
+    the two have 7.9 h and 3.3 h.
+  - **cam2: 2/3 of at least 6 failed starts, slower than its own slowest published start in the same read.** cam1's
+    published starts handshook in up to 3,763 ms, so a fixed 150 ms would mix cameras and days (R4). Its own
+    published maximum in the same read is the fair line. 2/3 asks for a clear majority; 6 starts so that one start
+    moves the share by 17 points at most.
+  - **`FLAP_SHORT_S` = 300.** 600 was rejected (24.6 % up on the 10-minute pattern, against 33.6 % today), because a
+    camera that drops every 10 minutes then counts as flapping. 300 s is under such a camera's sessions (about
+    520 s) and over the 1-4 minute sessions of 12-12.
+  - **`FLAP_S` = 60, 120, 300, 600.** 60 s is the main ladder's first rung and W-33's spacing, so the first short
+    session costs nothing new. The steps then roughly double. The last is 600 s, under the main ladder's 900 s: a
+    camera that streams between flaps is tried again within 10 minutes. With these steps the 12-12-like spell runs at
+    8 an hour ([R2]).
+- **D15. The next step if the read is undecided is the cloud-view check, then the app capture; a thin read is "too
+  few drops", not undecided.**
+  *Why:*
+  - The cloud stream leaves the camera over the same Wi-Fi hop as ours. A cloud view held through an evening burst
+    tests "camera side" with nothing but the EZVIZ app, while the app capture needs a capture app or his router's
+    packet capture (R3).
+  - Q2.a1 ruled out the capture now; it did not rule out asking for the cloud check when the read is undecided.
+  - A week with fewer than 10 drops does not show anything either way. Calling it undecided would ask him for work
+    that a second week can do for free (R5).
+- **D16. The flap and ceiling figures come from a committed replay, `docs/w38/replay.py`, and the findings' counts
+  from `docs/w38/analyse.py`.**
+  *Why:* D6 and D7 rest on these figures, and an independent model got the same order but other absolute numbers
+  (R7). Committed scripts, run the same way, let anyone re-derive every table. They read ledger copies only and print
+  counts.
 
 ## 10. What the build does not change
 
@@ -531,21 +676,55 @@ are not acceptance steps.
 
 ## 11. Out of scope, and the next steps
 
-- **The app capture** (Q2.a1: not now).
-  - Method: he holds the app's LAN view of the terrace camera for 30+ minutes while his phone, or his router's packet
-    capture, records the app's traffic.
-  - It shows the app's keepalive cadence and addends past 30 s, its read timeout, and whether it reconnects silently
-    through a drop.
-  - It comes back to him as a question only if S9's read is **undecided**, with that read as the reason.
-- **If S9 rules cam2's resets to `keyframe.read`:** a later wish can try a non-fatal keyframe step. The plan is ours
+**If S9's read is "camera side, cause open"**, the question comes back to him in this order (D15), with that read as
+the reason:
+1. **The cloud-view check.** On an evening when the terrace camera is dropping, he holds the EZVIZ app's cloud view
+   (not the LAN view) of it open for 20-30 minutes and notes when the picture freezes. We give him our drop times
+   for the same span from the ledger.
+   - It needs only the app, no capture.
+   - It shows whether the drops are in the camera or its hop (the cloud view freezes at our drop times) or in what
+     only we do (the cloud view stays smooth while we drop).
+2. **The app capture** (Q2.a1: not now).
+   - Method: he holds the app's LAN view of the terrace camera for 30+ minutes while his phone, or his router's
+     packet capture, records the app's traffic.
+   - It shows the app's keepalive cadence and addends past 30 s, its read timeout, and whether it reconnects
+     silently through a drop.
+
+**Other outcomes:**
+- **"Ours: protocol" or "ours: session age":** a design wish for the named cause: the keepalive, the length, the
+  close, or a planned reconnect before the age where drops rise.
+- **"The link":** improving the terrace camera's Wi-Fi is his, not ours (no camera or Wi-Fi changes, W-37 scope).
+- **If S9 puts cam2's resets at `keyframe.read`:** a later wish can try a non-fatal keyframe step. The plan is ours
   to build (`camera.build_plan`), so it could drop the I-frame request and wait for the camera's own next IDR. That
-  costs up to one GOP at each start. Not now: `at` must show it first.
-- **If S9 rules cam1's drops to the link:** improving the terrace camera's Wi-Fi is his, not ours (no camera or Wi-Fi
-  changes, W-37 scope).
+  costs up to one GOP at each start, and it is also the test of whether our start copes with a slow camera as well
+  as the app's (§3). Not now: `at` must show it first.
+
+**Out of scope:**
 - **An alert when a camera latches or stays unreachable** (the separate wish W-37 §11 named).
 - **The four other docs that name him** (§5.6): a follow-up for the controller.
 - **RST on the porch camera "soon after a drop"** (D12): read again after S9.
 
 ## 12. Change log
+
+**rev 2 (2026-12-21):** the review's R1-R8 (slot 2, `docs/superpowers/reviews/2026-12-21-w38-spec-review.md` at
+2db50eb).
+- R1: the flap ladder counts wasted logins in the hour and a long session no longer resets it (§5.4, D6); the bound
+  is 12 an hour over 16,104 patterns, 8 in the 12-12-like spell; one existing test moves (`test_D3b…`); §7 and S4
+  pin the mixed patterns.
+- R2: §3's rule has three outcomes plus "too few drops" (ours: protocol or session age; the link; camera side, cause
+  open); `at` on streaming drops is a record check only; the session-age row (findings E8); E2 is "not the hub" (D1).
+- R3: §4 and findings §5 say what a short view meets (median against mean, about a quarter in the evening) and that
+  the app's behaviour at a drop is unmeasured; the cloud-view check is the step before the capture (§11, D15).
+- R4: cam2's verdict says the trigger is camera-side and our tolerance is open; its threshold is the same camera's
+  slowest published start in the same read (§3, D14).
+- R5: S9's dark bound covers drops with no failed start and no ceiling hold; the others are counted apart; a thin
+  week is "too few drops" (§3, S9, D15).
+- R6: D14 gives every threshold its reason.
+- R7: the replay is committed as `docs/w38/replay.py` (D16); D7 is a numbered choice with each ceiling's figures and
+  the risk (§5.4a).
+- R8: n1 (54 against 57 minutes), n2 (0.88 s), n3 (the `login` row), n4 (a closed socket object), n5 (600 s or the
+  main ladder's 900 s), n6 (comment lines), n7 (sums, not windows), n8 (the 18:08Z drop, findings E7).
+- New evidence: Frigate's watchdog during live sessions (findings E7, `analyse.py` [J]) and the drop rate by session
+  age and clock (E8, [I]).
 
 **rev 1 (2026-12-21):** first version, from the findings at a00bbc8.

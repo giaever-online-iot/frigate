@@ -1,14 +1,19 @@
 """W-38 findings: every count in docs/w38-findings.md, from copies of the two hub ledgers. Stdlib + the repo's policy.
 
 Usage (from the repo root, ledgers copied off the hub read-only into a scratch dir, never into the repo):
-    python3 -I -B docs/w38/analyse.py <cam1.ledger> <cam2.ledger>
+    python3 -I -B docs/w38/analyse.py <cam1.ledger> <cam2.ledger> [<journal extract>]
+With the journal extract (`journalctl -o short-iso-precise`, read-only, kept in the scratch dir), it also prints [J]:
+Frigate's "No frames received" watchdog lines inside each published session, and [K]: go2rtc's producer warnings
+near each streaming end.
 Prints counts and times only: event names, whys, start-step names, seconds. No host, serial or login is in a ledger
 (W-23 spec §4.3), and none is printed. The W-34 `st` timeline is used only to name the start step a session ended in.
 """
 import collections
 import datetime as dt
 import json
+import bisect
 import os
+import re
 import statistics as stt
 import sys
 
@@ -207,8 +212,127 @@ def main(p1, p2):
             print("[H] %s: attempts (net_fail aside) by time since the last live session ended, [published, failed]: %s"
                   % (label, {k: tab[k] for k in sorted(tab, key=lambda k: int(k.split("-")[0]))}))
 
+    hazard(ses, now)
+
+
+AGE = [(0, 300), (300, 1800), (1800, 7200), (7200, 1e12)]
+CLOCK = [(0, 6), (6, 16), (16, 24)]
+
+
+def _spread(t0, t1, cuts):
+    """Seconds of [t0, t1) in each bucket [a, b) of `cuts`, measured from 0 (age) or as UTC hours (clock)."""
+    return [max(0.0, min(t1, b) - max(t0, a)) for a, b in cuts]
+
+
+def hazard(ses, now):
+    """[I] Streaming drops per streaming hour, by session age and by UTC clock hour (W-38 spec R2, D1).
+    A drop: a published session ended by a camera-side end (T-END rung); `stop` ends and still-open sessions count as
+    exposure only; sessions with a synthetic end are left out (their real end time is unknown)."""
+    for cam in ("cam1", "cam2"):
+        age_x, age_d = [0.0] * len(AGE), [0] * len(AGE)
+        clk_x, clk_d = [0.0] * len(CLOCK), [0] * len(CLOCK)
+        lens = []
+        for s in ses[cam]:
+            if not s["published"] or not inwin(cam, s["a"], now):
+                continue
+            e = s["end"]
+            if e is not None and e.get("syn"):
+                continue
+            t1 = e["t"] if e is not None else now
+            drop = e is not None and policy._effect({**s, "end": e}) == "rung"
+            age = t1 - s["published"]
+            for i, x in enumerate(_spread(0.0, age, AGE)):
+                age_x[i] += x
+            if drop:
+                age_d[next(i for i, (a, b) in enumerate(AGE) if a <= age < b)] += 1
+                lens.append(age)
+            t = s["published"]
+            while t < t1:                                   # walk the session day by day for the clock split
+                day = t - (t % 86400)
+                seg_end = min(t1, day + 86400)
+                for i, (a, b) in enumerate(CLOCK):
+                    clk_x[i] += max(0.0, min(seg_end, day + b * 3600) - max(t, day + a * 3600))
+                t = seg_end
+            if drop:
+                h = dt.datetime.fromtimestamp(t1, UTC).hour
+                clk_d[next(i for i, (a, b) in enumerate(CLOCK) if a <= h < b)] += 1
+        fa = ["%s %d drops / %.1f h = %.2f/h" % ("%d-%s min" % (a // 60, "" if b > 1e11 else b // 60), d, x / 3600,
+                                                  d / (x / 3600) if x else 0) for (a, b), d, x in zip(AGE, age_d, age_x)]
+        fc = ["%02d-%02dZ %d drops / %.1f h = %.2f/h" % (a, b, d, x / 3600, d / (x / 3600) if x else 0)
+              for (a, b), d, x in zip(CLOCK, clk_d, clk_x)]
+        cv = stt.pstdev(lens) / stt.mean(lens) if len(lens) > 1 else 0
+        print("\n[I] %s drop rate by session age: %s" % (cam, "; ".join(fa)))
+        print("[I] %s drop rate by UTC clock: %s" % (cam, "; ".join(fc)))
+        print("[I] %s drop lengths: n %d, mean %d s, median %d s, coefficient of variation %.2f (memoryless: 1.0)"
+              % (cam, len(lens), stt.mean(lens) if lens else 0, stt.median(lens) if lens else 0, cv))
+
+
+JGAP = (T("2026-12-19T01:28:00Z"), T("2026-12-19T09:41:00Z"))    # no journal lines (findings §1)
+
+
+def frigate_no_frames(p1, p2, pj):
+    """[J] Frigate's watchdog ("No frames received from <cam> in 20 seconds") per minute inside each published
+    session, from 30 s after `published` to its end. Sessions before the extract or across its gap are left out."""
+    jt = {"cam1": [], "cam2": []}
+    pat = re.compile(r"(\S+) \S+ frigate\.frigate\[\d+\]: .*No frames received from (cam[12]) in")
+    with open(pj, errors="replace") as f:
+        for line in f:
+            m = pat.match(line)
+            if m:
+                jt[m.group(2)].append(dt.datetime.fromisoformat(m.group(1)).timestamp())
+    first = min(min(v) for v in jt.values() if v)
+    led = {"cam1": load(p1), "cam2": load(p2)}
+    now = max(r["t"] for r in led["cam1"] + led["cam2"]) + 1
+    for cam in ("cam1", "cam2"):
+        jt[cam].sort()
+        rows = []
+        for s in sessions(led[cam]):
+            if not s["published"] or not inwin(cam, s["a"], now):
+                continue
+            e = s["end"]["t"] if s["end"] else now
+            if s["published"] < first or (JGAP[0] < e and s["published"] < JGAP[1]):
+                continue
+            lo, hi = s["published"] + 30, e
+            rate = None
+            if hi > lo:
+                rate = (bisect.bisect_left(jt[cam], hi) - bisect.bisect_left(jt[cam], lo)) / ((hi - lo) / 60)
+            rows.append((s, rate, e - s["published"]))
+        print("\n[J] %s: published sessions the journal covers %d; with the watchdog >= 1 a minute: %d" % (
+            cam, len(rows), sum(1 for r in rows if r[1] is not None and r[1] >= 1.0)))
+        for s, rate, ln in rows:
+            print("    %s  %6d s  per min %s  %s" % (fmt(s["published"]), ln, "-" if rate is None else "%.2f" % rate,
+                                                   key(s)))
+
+
+def go2rtc_against_ends(p1, p2, pj):
+    """[K] go2rtc's producer warnings (`i/o timeout`, `EOF`) within 30 s of each streaming end (findings §2).
+    Prints only the kind of warning and its offset in seconds; the lines' URLs and addresses are not printed."""
+    ev = []
+    with open(pj, errors="replace") as f:
+        for line in f:
+            if "frigate.go2rtc" not in line or "producer.go" not in line:
+                continue
+            m = re.search(r"ezviz-source (cam[12])", line)
+            kind = "i/o timeout" if "i/o timeout" in line else ("EOF" if "error=EOF" in line else "other")
+            ev.append((dt.datetime.fromisoformat(line.split()[0]).timestamp(), m.group(1) if m else "?", kind))
+    led = {"cam1": load(p1), "cam2": load(p2)}
+    now = max(r["t"] for r in led["cam1"] + led["cam2"]) + 1
+    first = min(t for t, _, _ in ev)
+    for cam in ("cam1", "cam2"):
+        print("\n[K] %s streaming ends against go2rtc producer warnings within 30 s (offset s, + is after our end):" % cam)
+        for s in sessions(led[cam]):
+            e = s["end"]
+            if (e is None or e.get("syn") or phase(s) != "P3" or not inwin(cam, s["a"], now) or e["t"] < first
+                    or JGAP[0] <= e["t"] < JGAP[1]):
+                continue
+            near = [(round(t - e["t"], 1), k) for t, c, k in ev if c == cam and -30 <= t - e["t"] <= 30]
+            print("    %s %-22s %s" % (fmt(e["t"]), key(s), near))
+
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: analyse.py <cam1.ledger> <cam2.ledger>")
+    if len(sys.argv) not in (3, 4):
+        sys.exit("usage: analyse.py <cam1.ledger> <cam2.ledger> [<journal extract>]")
     main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) == 4:
+        frigate_no_frames(sys.argv[1], sys.argv[2], sys.argv[3])
+        go2rtc_against_ends(sys.argv[1], sys.argv[2], sys.argv[3])
