@@ -1,6 +1,6 @@
 # W-38: who ends the camera sessions, end-record fields to prove it, and a flap ladder instead of the flat ceiling (design)
 
-Status: rev 4, 2026-12-21. Class: **spike**, turning into a **bounded** build: three small end-record fields, one policy
+Status: rev 5, 2026-12-21. Class: **spike**, turning into a **bounded** build: three small end-record fields, one policy
 rule, one ledger-tool line, and four small leftovers. The change log is §12.
 
 Basis:
@@ -125,6 +125,13 @@ others are **fed**. Rates are per minute from `published` to the end. The AU rat
 - **The control for keyframes.** The fed sessions' `vid.kg` must be 20,000 ms or less in at least 2/3 of them. If it is
   not, long keyframe gaps do not starve this camera's readers (Frigate starts from something `kg` does not see), and
   the "long keyframe gaps" row cannot be read: a starved session that reaches it is **undecided**.
+  - `kg` is a maximum over the whole session, so one rare gap in a long, healthy session counts as much as a steady
+    pattern, and this control may fail on long fed sessions (n14). If the first read shows that, the controller
+    reports it and a later revision replaces `kg` here with a count of IRAP gaps over 20 s an hour; nothing is
+    built for it now.
+- **A session's clock band** is the band (00-06Z, 06-16Z, 16-24Z, as E8) that holds most of its time from
+  `published` to the end (n13). The 3.3 h fed cam1 session of 12-20 from 13:38Z, for one, falls in 06-16Z (about
+  2 h 20 min of it before 16:00Z).
 
 Each starved session gets the first row that holds, in this order:
 
@@ -132,7 +139,7 @@ Each starved session gets the first row that holds, in this order:
 |---|---|---|---|
 | 1 | **packet gaps** | `vid.sk` is 1 a minute or more | the camera's side or the link, like the drops: packets never reached us. No fix is designed now; a later wish may keep what a gapped keyframe still holds |
 | 2 | **long keyframe gaps: a keyframe request is the fix to try** | not 1; `vid.kg` is over 20,000 ms | a design wish: ask the camera for a keyframe again when none has come for a while (the library's I-frame request, today sent once at start), or hold the last keyframe for a restarting reader. It helps whatever withheld the keyframe |
-| 3 | **fewer frames from the camera** | not 1 or 2; the AU rate is under 80 % of the median of the fed sessions in the same clock band (00-06Z, 06-16Z, 16-24Z, as E8) | the camera's side: it sends fewer pictures than it does when Frigate is fed at that time of day. With fewer than 3 fed sessions in the band the session is **undecided** |
+| 3 | **fewer frames from the camera** | not 1 or 2; the AU rate is under 80 % of the median of the fed sessions in the same clock band (as defined above) | the camera's side: it sends fewer pictures than it does when Frigate is fed at that time of day. With fewer than 3 fed sessions in the band the session is **undecided** |
 | 4 | **downstream** | none of the above | a design wish to look at go2rtc and Frigate's reader, not the camera |
 
 - The camera's outcome is the row that holds for at least 2/3 of its starved sessions. **Undecided** when no row
@@ -268,15 +275,19 @@ Each starved session gets the first row that holds, in this order:
   | `au` | access units handed to the output | +1 per `write_au` call (before the first IDR the output drops them, as today) |
   | `idr` | IDR access units handed to the output | +1 per `write_au` with `idr` true (types 19 and 20, the publish point, C16) |
   | `kg` | the longest gap between random-access points, ms | the monotonic time between successive `write_au` calls of an IRAP access unit (any VCL NAL of types 16-21: BLA, IDR or CRA, which a decoder can start from), and at the end the open gap from the last one to the end; 0 before the first |
-  | `sk` | RTP packets missing on the video route | in `push_ts`, after the route check, per video payload type: the step from the last sequence number seen, mod 2^16. A step of 1 adds 0; a step of 2 to 1,001 adds step − 1; a step of 0 or of 32,768 or more (a repeat or a step back) adds 0 and keeps the last; a step of 1,002 to 32,767 (a renumbering) adds 0 and moves the last |
+  | `sk` | RTP packets missing on the video route | in `push_ts`, for every packet `_rtp_of` parsed, right after `_track` and before the parameter-carrier check (R13), the last sequence number is recorded per payload type; the step from the previous one, mod 2^16, is added only for a packet on the video route or on PT 96 while it is held. A step of 1 adds 0; a step of 2 to 1,001 adds step − 1; a step of 0 or of 32,768 or more (a repeat or a step back) adds 0 and keeps the last; a step of 1,002 to 32,767 (a renumbering) adds 0 and moves the last |
   | `dr` | NALs the reassembler threw away whole although no packet was missing | +1 in `Reassembler._no` for `fu_cap`, `plausible` and `short` only; never for `fu_gap` (a missing packet, which `sk` counts), `fu_part`, `held`, `param`, `route`, `frame`, `rtp`, `direct` or `evidence` (states of a healthy stream, `annexb.py:166-171`) |
 
   - `AccessUnits` marks IRAP beside `idr`, so `kg` sees the keyframes Frigate can start from even if the camera
     sends its periodic ones as CRA (R12); `idr` and the publish point are unchanged.
   - `sk` counts every lost packet wherever it sat in a NAL: a lost first, middle or last fragment, or a lost
     single-packet NAL. The `fu_gap` state cannot: it fires once per fragment after a gap and never for a lost last
-    fragment or a single-packet NAL (R11). Packets held on PT 96 before the promotion decision are not counted, and
-    the count assumes the camera numbers each payload type on its own; S18's record-quality control checks that.
+    fragment or a single-packet NAL (R11). The number is taken before the parameter-carrier check because a carrier
+    on the video payload type returns there (`annexb.py:258-262`): taken after it, every healthy carrier numbered in
+    the video sequence would leave a step of 2 and count as lost (R13). The count assumes the camera numbers each
+    payload type on its own; S18's record-quality control checks that. A body lost at the `frame` or `rtp` stage has
+    no sequence number yet, so if it carried video it shows in `sk` as a missing packet; on the hub that should be
+    rare, and the same control catches a steady rate.
   - `dr` is counted in `_no` itself, so a drop inside a batch of held bodies flushed at once counts too. Each of its
     reasons ends one NAL once (`fu_cap` clears the active NAL; `plausible` and `short` are per NAL), so it counts
     NALs, not packets.
@@ -530,7 +541,8 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
 
 **`vid` (§5.2a):**
 - In `test_annexb.py`, on `Reassembler` and `AccessUnits` directly, with hand-built RTP packets:
-  - a healthy stream with fragmented keyframes, parameter carriers and PT-104 audio between them: `sk` 0, `dr` 0;
+  - a healthy stream with fragmented keyframes, parameter carriers numbered inside the video sequence on PT 96, and
+    PT-104 audio between them: `sk` 0, `dr` 0;
   - one fragmented NAL of five packets with its 2nd fragment left out: `sk` 1 (not 3, the fragments after the gap),
     `dr` 0;
   - the same NAL with its last fragment left out, then the next NAL: `sk` 1;
@@ -562,7 +574,8 @@ in `tests/hub/ezviz-ledger.test.sh`. Existing tests are edited only where §5 mo
   `vid` written on a P1 end; `dr` counting `fu_part` (the healthy case); `dr` counting `fu_gap` (the `--skip-pkt mid`
   case); `sk` counted per `fu_gap` drop instead of per missing sequence number (the five-packet case and
   `--skip-pkt last`); the E7 rule testing the frame rate before `kg` (the night case); the frame-rate median taken
-  over all fed sessions instead of the same band.
+  over all fed sessions instead of the same band; `sk`'s sequence number recorded after the parameter-carrier check
+  (the healthy case, R13).
 
 **The flap ladder (§5.4), in `test_policy_w38.py`:**
 - One short live session (44 s after `published`) after a long one waits 60 s from its end. The 2nd, 3rd and 4th
@@ -877,6 +890,14 @@ the reason:
 - **RST on the porch camera "soon after a drop"** (D12): read again after S18.
 
 ## 12. Change log
+
+**rev 5 (2026-12-21):** the diff check of rev 4's R13, n13 and n14 (slot 2, report at 2ecb230).
+- R13: `sk` records each packet's sequence number right after `_track`, before the parameter-carrier check, so a
+  carrier on the video payload type no longer leaves a step of 2; the step counts only on the video route or PT 96
+  while held. A body lost at the `frame` or `rtp` stage shows in `sk`, caught by S18's control (§5.2a). §7's healthy
+  case numbers its carriers inside the video sequence, with a mutant that moves the recording back after the check.
+- n13: a session's clock band is the one holding most of its time (§3). n14: `kg` is a session maximum; if the fed
+  control fails on long healthy sessions at the first read, a later revision uses IRAP gaps over 20 s an hour (§3).
 
 **rev 4 (2026-12-21):** the re-review of rev 3's R11, R12 and n12 (slot 2, report at 69177db).
 - R11: `vid.fg` is replaced by `sk`, RTP sequence numbers missing on the video route, per payload type, which sees a
