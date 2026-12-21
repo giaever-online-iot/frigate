@@ -185,3 +185,70 @@ serial-like 0   words: 2 lines, both the literal canary pattern "/home/" (see P-
 ```
 
 **No blocker.**
+
+---
+
+# Diff check of plan rev 2 (1436adf), 2026-12-21
+
+Scope: `fdefa49..1436adf`, which touches the plan only (+68 / −24). Re-run in a scratch tree
+`.worktrees/w38-plan-dry2`, detached at 1436adf and removed afterwards.
+
+## Verdict: approve
+
+## What I ran
+
+### P-R3: Task 12 Step 3, literal
+
+`NAMES_RE` was a dummy word, and `TMPDIR` the session scratchpad.
+
+```
+grep -c ... canary-plant.txt                                   -> 2
+git diff --name-only --diff-filter=d -z origin/main | xargs -0 grep ... | wc -l   -> 0   (the 5 files on the branch)
+NAMES_RE unset: bash: line 1: NAMES_RE: set it from the build brief   (the guard stops the step)
+```
+
+`/home/[[:alnum:]_]` no longer matches the plan's own mentions of the pattern. Task 11 Step 1 has the same guard.
+
+### P-R1 and P-R2: helper tests, literal
+
+I applied the plan's code for Tasks 2 and 5 and the `vid` pieces of Task 6. The fake camera's `--gop-s`, `--cra`
+and `--skip-pkt` were written from Task 6's rev-2 text: a 7000-byte keyframe, NALs counted from 1, a skip on every
+Nth, and `single` counting one-packet VCL NALs only. The test classes are the rev-2 blocks, run under the suites
+lock.
+
+```
+units: test_annexb test_fakecam test_helper_w38.OpenGap   Ran 69 tests  OK
+NetEnds.test_stall_has_a_silent_established_socket ... ok         (P-R2: --stall-after-s 8)
+VidEnds.test_skipped_packets ... ok                               (P-R1: first-cont/mid/last :2 over 14 s, single :3)
+VidEnds.test_healthy_2_s_gop ... ok
+VidEnds.test_a_25_s_gop ... ok
+VidEnds.test_cra_keyframes_count_for_kg_not_idr ... ok
+VidEnds.test_p3_stop_has_net_and_vid ... ok
+Ran 6 tests in 156.288s  OK
+N-after (sample after self._stream.close()) vs the 8 s stall test:  KeyError: 'net'  FAILED (errors=1)
+```
+
+The author left N-after un-run; it now dies against the fixed test.
+
+## The nits
+
+- **n1 closed.** Task 3 Step 2 now expects `Ran 15 tests`, `FAILED (failures=11, errors=1)`, with the stop,
+  unknown-end and unlatch cases passing. That matches my first dry run.
+- **n2 closed.** `EndsCase` holds `end_of` and has no tests. `AtEnds`, `NetEnds` and `VidEnds` subclass it, so no
+  helper run repeats. Subtests get their own tree (`sub=`).
+- **n3 closed.** The comment on `test_a_25_s_gop` says why 27 s suffices.
+
+## Nothing else in the diff
+
+The rev-2 summary at the top states what the author re-ran and what they did not.
+
+## Privacy (plan rev 2)
+
+```
+ipv4: 127.0.0.1 192.0.2.11   MAC 0   names 0   /home/<path> 0   serial-like 0
+```
+
+## Not run
+
+`--reset-step` (Tasks 4, 5, 6 and 7) is unchanged since rev 1 and was not built here. The build's own runs and
+S17 cover it.
