@@ -65,8 +65,8 @@ points, and what comes after W-37.
 - **How this gets proven.** (B)'s why on every end is the first proof. S8 splits both cameras' ends by it after the
   deploy: `fin` or `rst` (the camera closed or reset our session), `tmo` (it went silent on our session),
   `EHOSTUNREACH` and the other `net_fail` errnos (it was not reachable), `ka` and `eof`. A follow-up spike then
-  compares our session handling with the app's, once (B) has a day of data (§11). (D15's wording predates these
-  facts; this section's reading is the current one, and D15 is unchanged as the brief requires.)
+  compares our session handling with the app's, once (B) has a day of data (§11). (D15 was reworded in rev 2b to match this reading; W-38
+  reads the causes.)
 - **Under the ceiling of 3 logins an hour, most of a spell's dark is the ceiling's wait, not the stall.** Two drops
   cost the 60 s rungs. After the third attempt in an hour, the next one waits for the window. In a spell with a drop
   every few minutes, three logins share the hour: about 20 minutes dark per drop on average. (A) saves about 2
@@ -565,6 +565,7 @@ acceptance step.
   - `errno.errorcode[n]` raises `KeyError` for an unnamed errno. `other` keeps the set closed (a raw `E<n>` would
     open it for no gain; the class word `other` is enough to ask for more).
   - Two guards (inside and at the call site) because the call site also covers a future edit of `cause()`.
+- W-38 D10 (2026-12-21): an errno with no name no longer stops the walk; the link is skipped, and `other` comes only when no link is recognized.
 - **D12. (new) `cause()` walks the chain as Python displays it, not with `_chain`.**
   *Why:* `_chain` follows `__context__` even when the library suppressed it (`from None`), so "deepest wins" could
   pick an exception the library had handled. The library's media read path chains with explicit `from err`
