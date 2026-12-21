@@ -119,6 +119,9 @@ class HelperS1(HelperCase):
         env = [Path(f"/proc/{h.ffmpeg_pid()}/environ").read_bytes()]
         h.wait_exit(45)
         runs[("session_end", "no_video")] = (h, env)
+        h = Helper(self.tmp / "kreset", "cam1", ["--reset-step", "keyframe"])
+        h.wait_exit(45)
+        runs[("session_end", "rst")] = (h, [])
 
         for want, (h, environs) in runs.items():
             ends = [r for r in h.ledger() if r["ev"] not in ("latch", "logout")]   # E2's latch; W-34's logout
@@ -136,6 +139,23 @@ class HelperS1(HelperCase):
             for marker in (*CANARIES, SERIAL, CODE):
                 self.assertNotIn(marker.encode(), h.cmdline, f"{want}: {marker} in cmdline")
             self.assertNotIn(hostport, h.cmdline, f"{want}: host:port in cmdline")
+            port = str(h.cam_port)
+
+            def strings(x):
+                if isinstance(x, dict):
+                    return [s for v in x.values() for s in strings(v)]
+                return [x] if isinstance(x, str) else []
+            for rec in h.ledger():                                       # W-38 S12: at, net, vid carry no address
+                self.assertFalse([s for s in strings(rec) if LOOPBACK in s or port in s], f"{want}: host/port in {rec}")
+                for key, keys in (("net", ["lr", "ooo", "rtt", "rtx", "si", "ts"]), ("vid", ["au", "dr", "idr", "kg", "sk"])):
+                    if key in rec:
+                        self.assertEqual(sorted(rec[key]), keys, f"{want}: {key}")
+                        self.assertTrue(all(type(v) is int for v in rec[key].values()), f"{want}: {key}")
+            if want in (("session_end", "fin"), ("session_end", "tmo"), ("session_end", "rst")):
+                self.assertIn("at", ends[-1], f"{want}: no at")          # the matrix really drives the new fields
+            if want in (("session_end", "fin"), ("session_end", "tmo"), ("stop", None)):
+                self.assertIn("net", ends[-1], f"{want}: no net")
+                self.assertIn("vid", ends[-1], f"{want}: no vid")
 
     def test_missing_ffmpeg_is_config_78_no_contact(self):              # R2-N4 (+ review fix 3)
         cases = {}
