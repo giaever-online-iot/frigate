@@ -113,10 +113,10 @@ check "aud: a switch-off ledger (no aud) reads -" 1 "$(O ad | grep -c '^ledger c
 LC() { printf '{"t":%s,"ev":"%s","dur":1.0,"why":"%s"%s}\n' "$(( E + $1 ))" "$2" "$3" "$4"; }   # LC <off> <ev> <why> <,extra json>
 NET1=',"at":"media.read","net":{"ts":1,"lr":10000,"rtt":3,"rtx":0,"si":2000,"ooo":30},"vid":{"au":100,"idr":5,"kg":25000,"sk":3,"dr":0}'
 NET0=',"net":{"ts":1,"lr":5,"rtt":3,"rtx":0,"si":1000,"ooo":900}'
-PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LC 500 session_end fin '$NET0'; L 1000 attempt; L 1002 login_ok; LC 1010 session_end rst ',\"at\":\"keyframe.read\"'; L 2000 attempt; L 2002 login_ok; L 2009 published; LC 2900 session_end tmo '$NET1'; L 3000 attempt; L 3002 login_ok; L 3009 published; printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"net\":\"x\",\"vid\":{\"au\":1}}\n' \$(( E + 3100 )); } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run cz -- --since $((E + 1000))
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LC 500 session_end fin '$NET0'; L 1000 attempt; L 1002 login_ok; LC 1010 session_end rst ',\"at\":\"keyframe.read\"'; L 2000 attempt; L 2002 login_ok; L 2009 published; LC 2900 session_end tmo '$NET1'; L 3000 attempt; L 3002 login_ok; L 3009 published; printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"at\":\"tcp.connect\",\"net\":{\"ts\":2,\"lr\":9000,\"rtt\":3,\"rtx\":0,\"si\":3000,\"ooo\":60},\"vid\":{\"au\":50,\"idr\":2,\"kg\":100,\"sk\":4,\"dr\":2}}\n' \$(( E + 3050 )); printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"net\":\"x\",\"vid\":{\"au\":1}}\n' \$(( E + 3100 )); } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run cz -- --since $((E + 1000))
 check "causes: exit 0" 0 "$(rc cz)"
 check "causes: cam1's line, the older net left out, a bad net and a bad vid counted" \
-  "ledger cam1 causes: at_since=session_end+rst@keyframe.read:1,session_end+tmo@media.read:1 net_since=n:1,ooo_pm:15,lr_ge9s:1,ts:1:1,bad:1 vid_since=n:1,kg_ge20s:1,sk:3,dr:0,bad:1" \
+  "ledger cam1 causes: at_since=session_end+rst@keyframe.read:1,session_end+tmo@media.read:1,stop@tcp.connect:1 net_since=n:2,ooo_pm:18,lr_ge9s:2,ts:1:1,ts:2:1,bad:1 vid_since=n:2,kg_ge20s:1,sk:7,dr:2,bad:1" \
   "$(O cz | grep '^ledger cam1 causes:')"
 check "causes: right after the camera's first line" "ledger cam1 causes:" "$(O cz | sed -n 2p | cut -d' ' -f1-3)"
 check "causes: a ledger without the fields reads -" "ledger cam2 causes: at_since=- net_since=- vid_since=-" "$(O cz | grep '^ledger cam2 causes:')"
