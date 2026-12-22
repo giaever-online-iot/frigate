@@ -19,6 +19,11 @@
 # W-25 D28: aud_since= sums the end records' `aud` since --since: n (records with a valid aud: a dict of exactly
 # skew_ms, anchor_ms, rebases, one, zero, windows, each an int), anchor_ms_max, skew_ms <min>..<max>, and the summed
 # rebases, one, zero and windows; `,bad:<n>` for an aud that is not valid; - when there is none.
+# W-38 D5: a second line per camera, `ledger <cam> causes: at_since=… net_since=… vid_since=…`, over the end records
+# since --since; integers and closed-set words only. at_since counts the string `at` as ev+why@at:n (ev@at:n without a
+# string why); an end record with no `at` is simply not counted. net_since: n, ooo_pm (sum ooo x 1000 // sum si, 0
+# when sum si is 0), lr_ge9s, ts:<state>:<n>; vid_since: n, kg_ge20s, sk and dr summed; each only over a net or vid of
+# exactly its keys, every value an int, and `,bad:<n>` for a present one that is not; - when there is nothing.
 # Usage: M7C_HUB_SOCK=<socket> M7C_HUB_TARGET=<target> tests/hub/ezviz-ledger.sh [--since <epoch>]
 # Exit: 0 ok; 1 a camera is latched, its ledger is damaged, a rolling 60 min holds more attempts than the hub's
 #       ceiling in effect (the `limits` line: limits.json, else the default 60), or the hub's answer is incomplete;
@@ -109,6 +114,34 @@ for name in order:
                 + ",".join(f"{k}:{sum(a[k] for a in good)}" for k in ("rebases", "one", "zero", "windows")))
     if len(auds) > len(good):
         asum = ("" if asum == "-" else asum + ",") + f"bad:{len(auds) - len(good)}"
+    NET = ("ts", "lr", "rtt", "rtx", "si", "ooo")
+    VID = ("au", "idr", "kg", "sk", "dr")
+    valid = lambda d, keys: (isinstance(d, dict) and sorted(d) == sorted(keys)
+                             and all(type(d[k]) is int for k in keys))
+    ends_since = [r for r in recs if r["ev"] in C.END_EVENTS and r["t"] >= since]
+    atc = collections.Counter(
+        r["ev"] + ("+" + r["why"] if isinstance(r.get("why"), str) else "") + "@" + r["at"]
+        for r in ends_since if isinstance(r.get("at"), str))
+    atsum = ",".join(f"{k}:{atc[k]}" for k in sorted(atc)) or "-"
+    nets = [r["net"] for r in ends_since if "net" in r]
+    gnet = [x for x in nets if valid(x, NET)]
+    nsum = "-"
+    if gnet:
+        tsc = collections.Counter(x["ts"] for x in gnet)
+        si = sum(x["si"] for x in gnet)
+        nsum = (f"n:{len(gnet)},ooo_pm:{sum(x['ooo'] for x in gnet) * 1000 // si if si else 0},"
+                f"lr_ge9s:{sum(1 for x in gnet if x['lr'] >= 9000)},"
+                + ",".join(f"ts:{k}:{tsc[k]}" for k in sorted(tsc)))
+    if len(nets) > len(gnet):
+        nsum = ("" if nsum == "-" else nsum + ",") + f"bad:{len(nets) - len(gnet)}"
+    vids = [r["vid"] for r in ends_since if "vid" in r]
+    gvid = [x for x in vids if valid(x, VID)]
+    vsum = "-"
+    if gvid:
+        vsum = (f"n:{len(gvid)},kg_ge20s:{sum(1 for x in gvid if x['kg'] >= 20000)},"
+                f"sk:{sum(x['sk'] for x in gvid)},dr:{sum(x['dr'] for x in gvid)}")
+    if len(vids) > len(gvid):
+        vsum = ("" if vsum == "-" else vsum + ",") + f"bad:{len(vids) - len(gvid)}"
     last, own = "none", [r for r in recs if r["ev"] != "logout"]
     if own:
         ts = datetime.datetime.fromtimestamp(own[-1]["t"], datetime.timezone.utc)
@@ -118,6 +151,7 @@ for name in order:
           f"max_attempts_any_60min={mx} attempts_since={n('attempt', since)} login_ok_since={n('login_ok', since)} last={last} "
           f"audio_last={alast} audio_since={','.join(f'{k}:{v}' for k, v in sorted(asince.items())) or '-'} "
           f"logouts_since={lsince} aud_since={asum}")
+    print(f"ledger {name} causes: at_since={atsum} net_since={nsum} vid_since={vsum}")
     bad = bad or latched or mx > lim.logins_per_hour
 print(f"limits logins_per_hour={lim.logins_per_hour} source={lim.source}")
 sys.exit(1 if bad else 0)

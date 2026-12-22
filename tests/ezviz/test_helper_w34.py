@@ -24,7 +24,7 @@ class StOnEndRecord(HelperCase):
         h.term()
         h.wait_exit(10)
         end = self.end_of(h)
-        self.assertEqual((end["ev"], set(end)), ("stop", {"t", "ev", "dur", "st"}), end)   # st, never a why
+        self.assertEqual((end["ev"], set(end)), ("stop", {"t", "ev", "dur", "st", "net", "vid"}), end)   # st, never a why
         st = end["st"]
         self.assertEqual(len(st["c"]), 11, st)                           # the login + the plan's 10 steps
         for k in ("imp", "rsa", "hk", "pk", "idr", "out"):
@@ -66,7 +66,7 @@ class StOnEndRecord(HelperCase):
         h.wait_exit(10)
         self.assertEqual(h.rc, 0)
         end = self.end_of(h)
-        self.assertEqual((end["ev"], set(end)), ("stop", {"t", "ev", "dur"}), end)
+        self.assertEqual((end["ev"], set(end)), ("stop", {"t", "ev", "dur", "net", "vid"}), end)
 
     def test_rejected_login_st_has_one_call(self):                       # D1: every end the helper writes
         h = Helper(self.tmp, "cam1", ["--reject"])

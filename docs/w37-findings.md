@@ -12,7 +12,7 @@ before W-25 and W-34. So the hub's ledger has no `st` timeline and no `logout` r
 **Which camera cam1 is.** The controller's 12-10 camera map (hub sockets checked against Home Assistant) says
 cam1 is the **terrace** camera, with a Wi-Fi signal of -74 dBm, and cam2 the porch camera at -49 dBm. The wish title
 says "porch camera (cam1)". Everything below is about the ledger name cam1. The controller should confirm which
-camera Joachim means.
+camera the operator means.
 
 ## Summary
 
@@ -60,7 +60,7 @@ camera Joachim means.
 
 **Most likely cause** (not proven): cam1's Wi-Fi link breaks down in the evenings. It starts with a stream that
 trickles or closes, and ends with the camera unreachable for minutes. The checks in "Hub reads needed" would prove or
-refute this. If they prove it, the real fix is cam1's Wi-Fi (Joachim's network). Our part is to waste less dark time
+refute this. Which side ends the sessions is W-38's question (`docs/w38-findings.md`). Our part is to waste less dark time
 around each drop (7, and the 3 logins an hour cap), and to record the cause (6).
 
 ## The evidence, in counts

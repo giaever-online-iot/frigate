@@ -24,7 +24,7 @@ case "$1 ${2:-}" in
   "remove frigate"|"remove --purge") /usr/bin/rm -f "$S/cur" "$S/revs" "$S/connected"; echo "frigate removed" ;;
   "connections frigate")
     echo "Interface  Plug  Slot  Notes"
-    for p in raw-usb hardware-observe mount-observe shm-private; do
+    for p in raw-usb hardware-observe mount-observe shm-private system-observe; do
       if [ -e "$S/connected" ]; then echo "$p  frigate:$p  :$p  manual"; else echo "$p  frigate:$p  -  -"; fi
     done ;;
   "connect frigate:"*) /usr/bin/touch "$S/connected" ;;

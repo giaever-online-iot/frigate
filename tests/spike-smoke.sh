@@ -510,7 +510,9 @@ if [ "${1:-}" != "--skip-install" ] && [ "$NVR_SAFE" -eq 0 ]; then
   snap connect $SNAP_NAME:gpu-2604 mesa-2604:gpu-2604 2>/dev/null || true
   # mount-observe: not auto-connected for --dangerous installs; required by frigate daemon so
   # psutil.disk_partitions() can read /proc/<pid>/mounts for /dev/shm fs-type detection.
+  # system-observe: W-37 D6 (psutil's ptrace(read)); not auto-connected for --dangerous installs either.
   snap connect $SNAP_NAME:mount-observe 2>/dev/null || true
+  snap connect $SNAP_NAME:system-observe 2>/dev/null || true
   # Restore the livecam secret (0600), then delete the rendered config and restart frigate so
   # frigate-run regenerates it with the LIVECAM block armed (daemons started at install without
   # the file). M6: frigate-run renders at FIRST start only — operator owns config.yml once it
@@ -640,8 +642,9 @@ if [ "$NVR_SAFE" -eq 0 ]; then
 # Ensure mesa-2604 is installed and connected (idempotent; also handles --skip-install path)
 snap install mesa-2604 2>/dev/null || true
 snap connect $SNAP_NAME:gpu-2604 mesa-2604:gpu-2604 2>/dev/null || true
-# mount-observe: connect idempotently (not auto-connected for --dangerous installs)
+# mount-observe, system-observe (W-37 D6): connect idempotently (not auto-connected for --dangerous installs)
 snap connect $SNAP_NAME:mount-observe 2>/dev/null || true
+snap connect $SNAP_NAME:system-observe 2>/dev/null || true
 snap connections $SNAP_NAME > "$EVIDENCE/connections.txt"
 snap run $SNAP_NAME.gpu-probe || true
 check "gpu probe complete" test "$(jqr gpu '.status')" = "complete"

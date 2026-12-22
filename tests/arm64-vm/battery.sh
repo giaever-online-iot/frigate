@@ -170,24 +170,24 @@ v5_install() {
     fail "V5 install: $(install_cmd) failed ($(one_line < "$OUT/v5-install.txt"))"; return 1
   fi
   g 'snap connections frigate' > "$OUT/connections-at-install.txt" 2>&1
-  for p in raw-usb hardware-observe mount-observe shm-private; do
+  for p in raw-usb hardware-observe mount-observe shm-private system-observe; do
     s=$(plug_slot "$p" "$OUT/connections-at-install.txt"); [ -n "$s" ] && [ "$s" != - ] && auto="$auto $p"
   done
   if [ "$MODE" = file ]; then
-    info "V5 F11 Store auto-connect: $NOSTORE (--dangerous install; auto-connected:${auto:- none} of raw-usb hardware-observe mount-observe shm-private)"
+    info "V5 F11 Store auto-connect: $NOSTORE (--dangerous install; auto-connected:${auto:- none} of raw-usb hardware-observe mount-observe shm-private system-observe)"
   else
-    info "V5 auto-connected at install (F11):${auto:- none} (of raw-usb hardware-observe mount-observe shm-private)"
+    info "V5 auto-connected at install (F11):${auto:- none} (of raw-usb hardware-observe mount-observe shm-private system-observe)"
   fi
-  g 'for p in raw-usb hardware-observe mount-observe shm-private; do snap connect frigate:$p; done; snap restart frigate' \
+  g 'for p in raw-usb hardware-observe mount-observe shm-private system-observe; do snap connect frigate:$p; done; snap restart frigate' \
     > "$OUT/v5-connect.txt" 2>&1
   g 'snap connections frigate' > "$OUT/connections-after-connect.txt" 2>&1
-  for p in raw-usb hardware-observe mount-observe shm-private; do
+  for p in raw-usb hardware-observe mount-observe shm-private system-observe; do
     s=$(plug_slot "$p" "$OUT/connections-after-connect.txt"); { [ -n "$s" ] && [ "$s" != - ]; } || notcon="$notcon $p"
   done
   if poll "$(scaled 600)" 10 services_up; then
     printf '%s\n' "$SVC" > "$OUT/v5-services.txt"
     if [ -z "$notcon" ]; then
-      pass "V5 install: 4 plugs connected; go2rtc/frigate/nginx/certsync active, logrotate enabled+timer; /version=$VER"
+      pass "V5 install: 5 plugs connected; go2rtc/frigate/nginx/certsync active, logrotate enabled+timer; /version=$VER"
     else
       fail "V5 install: services up and /version=$VER, but not connected:$notcon"
     fi

@@ -109,5 +109,24 @@ PRE="{ L 0 attempt; L 2 login_ok; LA 9 on; LD 100 99 77 5 5 5 5; L 3010 attempt;
 check "aud: exit 0" 0 "$(rc ad)"
 check "aud: two sessions since, the older one left out; a string, a missing key, a string number and a seventh key (review M2: exactly the six) each counted as bad, never summed" 1 "$(O ad | grep -c '^ledger cam1: .* aud_since=n:2,anchor_ms_max:12,skew_ms:-8..40,rebases:1,one:300,zero:0,windows:3,bad:4$')"
 check "aud: a switch-off ledger (no aud) reads -" 1 "$(O ad | grep -c '^ledger cam2: .* aud_since=-$')"
+# W-38 §5.3: the causes line (at, net, vid since --since); the first line and the exit code are unchanged
+LC() { printf '{"t":%s,"ev":"%s","dur":1.0,"why":"%s"%s}\n' "$(( E + $1 ))" "$2" "$3" "$4"; }   # LC <off> <ev> <why> <,extra json>
+NET1=',"at":"media.read","net":{"ts":1,"lr":10000,"rtt":3,"rtx":0,"si":2000,"ooo":30},"vid":{"au":100,"idr":5,"kg":25000,"sk":3,"dr":1}'
+NET0=',"net":{"ts":1,"lr":5,"rtt":3,"rtx":0,"si":1000,"ooo":900}'
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LC 500 session_end fin '$NET0'; L 1000 attempt; L 1002 login_ok; LC 1010 session_end rst ',\"at\":\"keyframe.read\"'; L 2000 attempt; L 2002 login_ok; L 2009 published; LC 2900 session_end tmo '$NET1'; L 3000 attempt; L 3002 login_ok; L 3009 published; printf '{\"t\":%s,\"ev\":\"net_fail\",\"dur\":1.0,\"at\":\"login\",\"net\":{\"ts\":2,\"lr\":9000,\"rtt\":3,\"rtx\":0,\"si\":3000,\"ooo\":60},\"vid\":{\"au\":50,\"idr\":2,\"kg\":100,\"sk\":4,\"dr\":2}}\n' \$(( E + 3050 )); printf '{\"t\":%s,\"ev\":\"stop\",\"dur\":1.0,\"net\":\"x\",\"vid\":{\"au\":1}}\n' \$(( E + 3100 )); } > $S/cam1.ledger; { L 0 attempt; L 2 login_ok; L 9 published; } > $S/cam2.ledger" run cz -- --since $((E + 1000))
+check "causes: exit 0" 0 "$(rc cz)"
+check "causes: cam1's line, the older net left out, a bad net and a bad vid counted" \
+  "ledger cam1 causes: at_since=net_fail@login:1,session_end+rst@keyframe.read:1,session_end+tmo@media.read:1 net_since=n:2,ooo_pm:18,lr_ge9s:2,ts:1:1,ts:2:1,bad:1 vid_since=n:2,kg_ge20s:1,sk:7,dr:3,bad:1" \
+  "$(O cz | grep '^ledger cam1 causes:')"
+check "causes: right after the camera's first line" "ledger cam1 causes:" "$(O cz | sed -n 2p | cut -d' ' -f1-3)"
+check "causes: a ledger without the fields reads -" "ledger cam2 causes: at_since=- net_since=- vid_since=-" "$(O cz | grep '^ledger cam2 causes:')"
+check "causes: the old fixtures' first lines are unchanged (a)" 1 "$(O a | sed -n 1p | grep -c '^ledger cam1: attempts=2 ')"
+# W-38 §5.3: a net or vid is summed only with exactly its keys, each an int: a bool and an extra key are bad (one at a
+# time, so each rule stands alone); a kg of exactly 20000 is a 20 s gap
+LN() { printf '{"t":%s,"ev":"session_end","dur":1.0,"net":{"ts":1,"lr":%s,"rtt":3,"rtx":0,"si":1000,"ooo":10%s},"vid":{"au":9,"idr":1,"kg":%s,"sk":%s,"dr":0%s}}\n' "$(( E + $1 ))" "$2" "$3" "$4" "$5" "$6"; }   # LN <off> <lr> <,extra net> <kg> <sk> <,extra vid>
+PRE="{ L 0 attempt; L 2 login_ok; L 9 published; LN 100 5 '' 20000 1 ''; LN 200 true '' 19999 true ''; LN 300 5 ',\"x\":0' 19999 1 ',\"x\":0'; } > $S/cam1.ledger" run cv --
+check "causes: a bool and a seventh key are bad, never summed; kg 20000 counts" \
+  "ledger cam1 causes: at_since=- net_since=n:1,ooo_pm:10,lr_ge9s:0,ts:1:1,bad:2 vid_since=n:1,kg_ge20s:1,sk:1,dr:0,bad:2" \
+  "$(O cv | grep '^ledger cam1 causes:')"
 [ "$fail" = 0 ] && echo "ezviz-ledger.test: all ok" || echo "ezviz-ledger.test: FAILURES"
 exit "$fail"

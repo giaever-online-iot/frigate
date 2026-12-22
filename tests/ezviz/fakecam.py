@@ -33,6 +33,9 @@ LOGIN_FAMILY = 0x5A000000          # hcnetsdk/api.py L502
 CONTROL_FAMILY = 0x63000000        # hcnetsdk/constants.py L208 (1660944384)
 CMD_MEDIA, CMD_KEEPALIVE = 0x30000, 0x30006
 CMD_LOGOUT = 0x10100                             # W-34 D8: the library's LAN logout (sd_session.py)
+# W-38 D3: the plan's step names in order (session.py L440-503); a copy of camera.STEP_NAMES (self-contained)
+PLAN_STEPS = ("control-0", "control-1", "control-2", "control-3", "control-4", "control-5", "control-111050",
+              "play-login", "media", "keyframe")
 PREFIX_LEN, USER_LEN = 20, 48      # 8+4+8: authentication.py L334-339, api.py L504-506, wire_crypto.py L157-161
 SERIAL = b"TESTCAM-0001"           # made-up; R2 body[4:48] (discovery.py L441)
 SSRC = b"\x55\x66\x77\x88"
@@ -80,6 +83,28 @@ def rtp_payloads(nal: bytes, max_payload: int = MAX_RTP_PAYLOAD) -> list:
     chunks = [rest[k:k + size] for k in range(0, len(rest), size)]
     return [ind + bytes([t | (0x80 if n == 0 else 0) | (0x40 if n == len(chunks) - 1 else 0)]) + c
             for n, c in enumerate(chunks)]
+
+
+def _nal(t: int, size: int) -> bytes:
+    """W-38 --gop-s: a plausible HEVC NAL of `size` bytes, shaped like fixtures.hevc_nal (layer 0, tid 1, first slice)."""
+    return bytes([t << 1, 1, 0x80]) + b"\x5a" * (size - 3)
+
+
+def gop(first_type: int, n: int) -> list:
+    """W-38 --gop-s: one GOP of n access units, [VPS, SPS, PPS, keyframe of 7000 bytes] then n - 1 of [TRAIL(600)]."""
+    return [[_nal(32, 24), _nal(33, 40), _nal(34, 12), _nal(first_type, 7000)]] + [[_nal(1, 600)]] * (n - 1)
+
+
+SKIP_WHERE = ("first-cont", "mid", "last", "single")      # W-38 --skip-pkt
+
+
+def skip_index(where: str, pkts: list, nal: bytes):
+    """W-38 --skip-pkt: the index of the packet left out if this NAL is of the kind `where` counts, else None."""
+    if where == "single":
+        return 0 if len(pkts) == 1 and (nal[0] >> 1) & 0x3F < 32 else None
+    if len(pkts) < 2:
+        return None
+    return {"first-cont": 1, "mid": len(pkts) // 2, "last": len(pkts) - 1}[where]
 
 
 def descriptor_ext(stream_type: int, pt: int = 96) -> bytes:
@@ -192,17 +217,29 @@ class Server:
                  desc_stream_type=None, real_shape: bool = False, no_video_after_s=None, audio=None,
                  audio_shared: bool = False, audio_gaps=(), no_desc43: bool = False, desc43_change_at=None,
                  bad_aac_every: int = 0, desc43_sessions=(), logout_mode: str = "ack", slow_steps_s: float = 0.0,
-                 audio_steps: str = "1024", audio_first_late: float = 0.0, holds=(), video_gap=None):
+                 audio_steps: str = "1024", audio_first_late: float = 0.0, holds=(), video_gap=None,
+                 reset_step=None, gop_s=None, cra: bool = False, skip_pkt=None):
         self.code = code.encode()
         self.aus = access_units(split_nals(Path(es).read_bytes()))
         if not self.aus:
             raise ValueError("no NAL units in the clip")
+        self.aus_later = self.aus                     # W-38: the AUs after the first len(self.aus), repeating
+        if gop_s is not None:                         # W-38 --gop-s: synthetic GOPs replace the clip
+            n = round(gop_s * fps)
+            if n < 1:
+                raise ValueError(gop_s)
+            self.aus = gop(19, n)
+            self.aus_later = gop(21, n) if cra else self.aus
+        self.skip_pkt = skip_pkt                      # W-38: (where, every) or None
         self.stats_path = Path(stats_path) if stats_path else None
         self.reject, self.no_media = reject, no_media
         self.silent_before_challenge, self.silent_after_login = silent_before_challenge, silent_after_login
         self.close_after_s, self.stall_after_s = close_after_s, stall_after_s
         self.rst_after_s = rst_after_s
         self.video_gap = tuple(video_gap) if video_gap else None     # W-37: (at, len) on media session 1
+        if reset_step is not None and reset_step not in PLAN_STEPS:
+            raise ValueError(reset_step)
+        self.reset_step = reset_step                  # W-38 D3: RST that step's socket after its first frame
         self.ledger_at_accept, self.fps = ledger_at_accept, fps
         self.desc_stream_type = desc_stream_type      # None: no 0x45 descriptors (the legacy PT 96 route)
         self.real_shape = real_shape
@@ -226,9 +263,14 @@ class Server:
                        "attempt_on_disk_at_accept": [], "no_video_at": None, "logouts": 0}
         if self.audio_aus:                            # only then, so the reject test's exact key list stays
             self._stats.update(audio_bodies=0, audio_after_no_video=0)
+        if gop_s is not None:                         # W-38: likewise
+            self._stats.update(aus_sent=0)
+        if skip_pkt is not None:
+            self._stats.update(pkts_skipped=0)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._sessions = set()
+        self._steps = {}                              # W-38 D3: session id -> control connections seen (no logout)
         self._socks, self._threads = set(), []
         self._lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -364,7 +406,14 @@ class Server:
             self._event("logins_rejected")
         sock.sendall(frame(sid + SERIAL.ljust(44, b"\x00"), field_4=auth_seed))
 
+    def _reset_here(self, sid: bytes) -> bool:
+        """W-38 D3: count a session's control connection (its first frame); True if it is the --reset-step one."""
+        with self._lock:
+            n = self._steps[sid] = self._steps.get(sid, 0) + 1
+        return self.reset_step is not None and n <= len(PLAN_STEPS) and PLAN_STEPS[n - 1] == self.reset_step
+
     def _control(self, sock, fields, body) -> None:
+        first = True
         while True:
             with self._lock:
                 known = body[4:8] in self._sessions
@@ -381,6 +430,11 @@ class Server:
                         self._sessions.discard(body[4:8])   # the camera forgets the session
                 sock.sendall(frame(field_8=1 if self.logout_mode == "ack" else 0))
                 return None
+            if first:                                # a logout is not counted (above)
+                first = False
+                if self._reset_here(body[4:8]):      # unanswered; _conn's close() then sends the RST
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    return None
             if self.silent_after_login:
                 return self._hold(sock)
             if fields[2] == CMD_MEDIA:
@@ -405,6 +459,7 @@ class Server:
         if self.audio_aus and self.real_shape:
             return self._send_media_av(sock, n)
         t0, seq, k = time.monotonic(), 0, 0
+        counted = 0                                   # W-38 --skip-pkt: NALs of the counted kind in this session
         try:
             while not self._stop.is_set():
                 elapsed = time.monotonic() - t0
@@ -439,12 +494,31 @@ class Server:
                     k += 1
                     self._stop.wait(max(0.0, t0 + k / self.fps - time.monotonic()))
                     continue
-                pkts = [p for nal in self.aus[k % len(self.aus)] for p in rtp_payloads(nal)]
+                au = self.aus[k] if k < len(self.aus) else \
+                    self.aus_later[(k - len(self.aus)) % len(self.aus_later)]
+                pkts, skipped = [], 0                 # (seq, payload); a skipped payload's seq stays used (W-38)
+                for nal in au:
+                    payloads = rtp_payloads(nal)
+                    i = skip_index(self.skip_pkt[0], payloads, nal) if self.skip_pkt else None
+                    if i is not None:
+                        counted += 1
+                        if counted % self.skip_pkt[1] != 0:
+                            i = None
+                    pkts += [(seq + len(pkts) + skipped + m, p) for m, p in enumerate(payloads)]
+                    if i is not None:
+                        del pkts[len(pkts) - len(payloads) + i]
+                        skipped += 1
                 ext = descriptor_ext(self.desc_stream_type) if self.desc_stream_type is not None else b""
-                out = b"".join(media_frame(seq + n, k * TS_STEP, n == len(pkts) - 1, p, ext if n == 0 else b"")
-                               for n, p in enumerate(pkts))
+                out = b"".join(media_frame(q, k * TS_STEP, n == len(pkts) - 1, p, ext if n == 0 else b"")
+                               for n, (q, p) in enumerate(pkts))
                 sock.sendall(out)
-                seq, k = seq + len(pkts), k + 1
+                seq, k = seq + len(pkts) + skipped, k + 1
+                if skipped:
+                    with self._lock:
+                        self._stats["pkts_skipped"] += skipped
+                        self._write_stats_locked()
+                if "aus_sent" in self._stats:
+                    self._event("aus_sent")
                 self._stop.wait(max(0.0, t0 + k / self.fps - time.monotonic()))
         except OSError:
             pass
@@ -539,6 +613,14 @@ def desc43_sessions(v: str) -> list:
     return out
 
 
+def skip_pkt(v: str) -> tuple:
+    """--skip-pkt WHERE:N."""
+    where, _, n = v.partition(":")
+    if where not in SKIP_WHERE or not n.isdigit() or int(n) < 1:
+        raise ValueError(v)
+    return where, int(n)
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=0)
@@ -584,9 +666,25 @@ def parse_args(argv=None):
     lo.add_argument("--logout-close", dest="logout_mode", action="store_const", const="close")
     ap.set_defaults(logout_mode="ack")
     ap.add_argument("--slow-steps-s", type=float, default=0.0, help="W-34 D14: a pause before each bare control reply")
+    ap.add_argument("--reset-step", choices=PLAN_STEPS, metavar="NAME",
+                    help="W-38 D3: reset that plan step's socket (SO_LINGER 0) after its first frame, unanswered")
+    ap.add_argument("--gop-s", type=float, metavar="S",
+                    help="W-38: synthetic GOPs of S s ([VPS, SPS, PPS, IDR 7000 B], then TRAIL 600 B) instead of the clip")
+    ap.add_argument("--cra", action="store_true", help="W-38: with --gop-s, every GOP after the first starts with a CRA")
+    ap.add_argument("--skip-pkt", type=skip_pkt, metavar="WHERE:N",
+                    help="W-38: leave out one packet of every Nth NAL of a kind (first-cont, mid, last, single); "
+                         "its sequence number stays used")
     a = ap.parse_args(argv)
     if a.audio and not a.real_shape:                 # m7: the AAC body exists only in the real shape; say so, exit 2
         ap.error("--audio needs --real-shape")
+    if a.gop_s is not None and a.real_shape:         # W-38: the synthetic GOPs are the non-real-shape path only
+        ap.error("--gop-s does not go with --real-shape")
+    if a.cra and a.gop_s is None:                    # W-38: the CRA is a synthetic-GOP feature
+        ap.error("--cra needs --gop-s")
+    if a.skip_pkt is not None and a.real_shape:      # W-38: the packet skipper counts the synthetic path's NALs only
+        ap.error("--skip-pkt cannot be used with --real-shape")
+    if a.skip_pkt is not None and a.skip_pkt[1] < 2:  # W-38: N=1 would skip the first counted NAL; no session would publish
+        ap.error("--skip-pkt WHERE:N needs N >= 2")
     return a
 
 
@@ -603,7 +701,8 @@ def main(argv=None) -> int:
                  no_video_after_s=a.no_video_after_s, audio=a.audio, audio_shared=a.audio_shared, audio_gaps=gaps,
                  no_desc43=a.no_desc43, desc43_change_at=a.desc43_change_at, bad_aac_every=a.bad_aac_every,
                  desc43_sessions=a.desc43_sessions, logout_mode=a.logout_mode, slow_steps_s=a.slow_steps_s,
-                 audio_steps=a.audio_steps, audio_first_late=a.audio_first_late, holds=a.hold, video_gap=a.video_gap)
+                 audio_steps=a.audio_steps, audio_first_late=a.audio_first_late, holds=a.hold, video_gap=a.video_gap,
+                 reset_step=a.reset_step, gop_s=a.gop_s, cra=a.cra, skip_pkt=a.skip_pkt)
     if a.port_file:
         tmp = Path(a.port_file + ".tmp")
         tmp.write_text(f"{srv.port}\n")

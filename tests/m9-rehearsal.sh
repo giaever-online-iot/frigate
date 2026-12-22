@@ -87,6 +87,7 @@ install_snap() {  # install_snap <file> <label>: install or refresh (a refresh r
   snap install --dangerous "$1" >/dev/null || { fail_ "snap install ($2)"; return 1; }
   snap connect "$S:gpu-2604" mesa-2604:gpu-2604 2>/dev/null || true
   snap connect "$S:mount-observe" 2>/dev/null || true
+  snap connect "$S:system-observe" 2>/dev/null || true
   snap start "$S.frigate" >/dev/null 2>&1 || true   # phase A leaves frigate stopped into the refresh
   wait_api 300 || { fail_ "API up after install ($2)"; return 1; }
   if version_is 0.18.2; then assert_vec0_loaded "$m" "$2"; fi

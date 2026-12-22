@@ -4,6 +4,7 @@ A session starts at an "attempt" record; its login_ok, published and first end r
 Phase: P1 no login_ok, P2 login_ok but no published, P3 published. Only an auth_fail latches (W-33 D2: no latch row).
 The auth_fail check and the ladder count only what lies after the last "unlatch" record (plan P6); the ceiling and the
 spacing count every "attempt" record and nothing else (rev 5 nit 2), future-dated ones included (Review Focus 1).
+W-38 D6: the flap ladder waits after a short live session (`_flap_end`).
 """
 from dataclasses import dataclass
 
@@ -63,6 +64,23 @@ def _effect(s: dict) -> str:
     return "rung"                                      # E14-E16
 
 
+def _wasted(s: dict) -> bool:
+    """W-38 D6: a login that gave less than FLAP_SHORT_S of video before a camera-side end (T-END rung): a short live
+    session or a failed start. stop, unknown_end and auth_fail never are."""
+    return (s["end"] is not None and _effect(s) == "rung"
+            and (s["published"] is None or s["end"]["t"] - s["published"] < C.FLAP_SHORT_S))
+
+
+def _flap_end(sess: list) -> float:
+    """W-38 D6: only after a short live session, FLAP_S[u-1] from its end (repeating the last), u = the wasted logins
+    whose attempt lies in the WINDOW_S up to that end, the session itself included. A long session does not reset u."""
+    if not sess or sess[-1]["published"] is None or not _wasted(sess[-1]):
+        return 0.0
+    e = sess[-1]["end"]["t"]
+    u = sum(1 for s in sess if _wasted(s) and e - C.WINDOW_S < s["a"] <= e)
+    return e + C.FLAP_S[min(u, len(C.FLAP_S)) - 1]
+
+
 def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> Decision:
     n = limits.logins_per_hour
     recs = list(records)
@@ -110,7 +128,7 @@ def decide(records: list, now: float, *, latch_file: bool, limits: Limits) -> De
     window = [a for a in attempts if a > now - C.WINDOW_S]
     spacing = attempts[-1] + C.SPACING_S if attempts else 0.0
     cap = attempts[-n] + C.WINDOW_S if len(window) >= n else 0.0
-    next_allowed = max(now, spacing, cap, wait_end)
+    next_allowed = max(now, spacing, cap, wait_end, _flap_end(sess))
     allow = not latched and next_allowed <= now
     cls = "latched" if latched else ("ok" if allow else "budget_wait")
     return Decision(allow, cls, next_allowed, len(window), synthetic, latch_now)

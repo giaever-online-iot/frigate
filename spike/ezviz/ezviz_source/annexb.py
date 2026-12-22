@@ -179,6 +179,9 @@ class Reassembler:
         self._adv_seen = False         # payloads.py:1141-1143: a packet on an announced video PT was seen
         self._ev96 = 0                 # payloads.py:1144-1150: HEVC evidence frames on PT 96
         self._held = deque(maxlen=HOLD_MAX)   # (media, pkt) on PT 96 while the promotion is undecided
+        self.sk = 0                    # W-38 D17: RTP packets missing on the video route (_count_seq)
+        self.dr = 0                    # W-38 D17: NALs thrown away whole with no packet missing (fu_cap, plausible, short)
+        self._seq = {}                 # W-38 D17: payload type -> the last sequence number counted
 
     def pts_seen(self) -> set:
         return set(self._pts)
@@ -189,7 +192,23 @@ class Reassembler:
 
     def _no(self, reason: str) -> list:
         self.drop = reason
+        if reason in ("fu_cap", "plausible", "short"):
+            self.dr += 1               # W-38 D17
         return []
+
+    def _count_seq(self, pkt) -> None:
+        """W-38 §5.2a sk: per payload type, the step from the last sequence number, mod 2^16. 1 adds 0; 2..1001 add
+        step-1 on the video route (or PT 96 while held); 0 or >= 32768 (repeat, step back) add 0 and keep the last;
+        1002..32767 (renumbering) add 0 and move it."""
+        last = self._seq.get(pkt.pt)
+        if last is not None:
+            step = (pkt.seq - last) & 0xFFFF
+            if step == 0 or step >= 0x8000:
+                return
+            video = self._is_hevc_route(pkt.pt) or (pkt.pt == DEFAULT_PT and self._promotable(*self._routes()))
+            if 2 <= step <= 1001 and video:
+                self.sk += step - 1
+        self._seq[pkt.pt] = pkt.seq
 
     def _learn(self, ext: bytes) -> None:
         # rtp.py:520-544: walk the header-extension TLVs for 0x45 (stream type byte 2, payload type byte 3)
@@ -255,6 +274,7 @@ class Reassembler:
         else:
             media = pkt.payload
         self._track(pkt, media)
+        self._count_seq(pkt)           # W-38 R13: before the parameter-carrier check, which skips video-sequence numbers
         # packets.py:~262-265: bodies starting 00 01 / 00 02 are parameter-frame carriers, skipped (payloads.py:~802)
         if len(media) > 4 and media[:2] in (b"\x00\x01", b"\x00\x02"):
             return self._no("param")
@@ -334,12 +354,17 @@ class AccessUnits:
     is_idr is True when some VCL NAL in the AU is IDR_W_RADL (19) or IDR_N_LP (20); a CRA or BLA is not an
     IDR (C16: the publish point is the first complete IDR access unit). An AU ends when the next NAL starts
     a new picture, so push() returns an AU one picture late; flush() returns the pending one.
+
+    last_irap (W-38 R12) is True when some VCL NAL in the AU the last push_ts/flush_ts returned is type 16-21 (BLA, IDR
+    or CRA): unlike is_idr it counts a CRA. It is False before any AU.
     """
 
     def __init__(self):
         self._nals = []
         self._has_vcl = False
         self._idr = False
+        self._irap = False             # W-38 R12: some VCL NAL in the pending AU is type 16-21
+        self.last_irap = False         # W-38 R12: whether the AU the last push_ts/flush_ts returned held one
         self._size = 0
         self._ts = None                # the AU's ts: its first VCL NAL's (else its first NAL's), for push_ts
 
@@ -362,7 +387,7 @@ class AccessUnits:
         self._nals.append(START + nal)
         self._size += len(nal) + 4
         if len(self._nals) > AU_MAX_NALS or self._size > AU_MAX_BYTES:
-            self._nals, self._has_vcl, self._idr, self._size, self._ts = [], False, False, 0, None
+            self._nals, self._has_vcl, self._idr, self._irap, self._size, self._ts = [], False, False, False, 0, None
             return out
         if vcl and not self._has_vcl:
             self._ts = ts                                     # the first VCL NAL's ts wins
@@ -371,11 +396,13 @@ class AccessUnits:
         if vcl:
             self._has_vcl = True
             self._idr = self._idr or t in (19, 20)
+            self._irap = self._irap or 16 <= t <= 21
         return out
 
     def flush_ts(self) -> list:
         if not self._nals:
             return []
         au = (b"".join(self._nals), self._idr, self._ts)
-        self._nals, self._has_vcl, self._idr, self._size, self._ts = [], False, False, 0, None
+        self.last_irap = self._irap
+        self._nals, self._has_vcl, self._idr, self._irap, self._size, self._ts = [], False, False, False, 0, None
         return [au]

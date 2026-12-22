@@ -102,6 +102,21 @@ class FakeCamTests(unittest.TestCase):
         for flag, mode in (("--logout-nak", "nak"), ("--logout-close", "close")):
             self.assertEqual(fakecam.parse_args(["--code", CODE, "--es", "x", flag]).logout_mode, mode)
 
+    def test_w38_argument_refusals(self):                                 # parse only: no server starts
+        base = ["--code", CODE, "--es", "x"]
+        for argv, why in ((["--cra"], "--cra needs --gop-s"),
+                          (["--gop-s", "2", "--real-shape"], "--gop-s does not go with --real-shape"),
+                          (["--skip-pkt", "mid:2", "--real-shape"], "--skip-pkt cannot be used with --real-shape"),
+                          (["--skip-pkt", "mid:1"], "--skip-pkt WHERE:N needs N >= 2")):
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                    fakecam.parse_args(base + argv)
+                self.assertEqual(e.exception.code, 2)
+                self.assertIn("error: " + why, err.getvalue())
+        a = fakecam.parse_args(base + ["--gop-s", "2", "--cra", "--skip-pkt", "mid:2"])
+        self.assertEqual((a.gop_s, a.cra, a.skip_pkt), (2.0, True, ("mid", 2)))
+
     def test_wrong_code_is_rejected(self):
         s = self.server()
         with self.assertRaisesRegex(PyEzvizError, "HCNetSDK command-port login failed"):
